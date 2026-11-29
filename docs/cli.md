@@ -397,11 +397,11 @@ answered, steered and stopped there as usual.
   session started outside Codeg is imported from that directory (the current
   one by default) the first time it is named.
 - **One agent process per session.** When Codeg already has the session
-  open — in a tab, on another client, for another run — the turn runs on that
-  connection. Its permission requests and questions are then left to whoever
-  has it open, whatever `--permissions` says, and a notice says so. Otherwise
-  Codeg opens the session for the run and lets it go once the run is over,
-  unless a window took it over meanwhile.
+  open — in a tab, on another client — the turn runs on that connection, and
+  its permission requests and questions are left to whoever has it open
+  there, whatever `--permissions` says; a notice says so. Otherwise Codeg
+  opens the session for the run, and lets it go once the last run on it is
+  over, unless a window took it over meanwhile.
 - **Queued while it is busy.** While a turn runs on the session — a turn
   held open for background work included — the prompt waits for it to end,
   as a message queued in the composer does, and a `notice` says it is
