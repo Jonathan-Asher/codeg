@@ -3264,8 +3264,20 @@ impl CliRunService {
 
     async fn final_text(&self, inner: &RunInner) -> Option<String> {
         let state = inner.root_state.as_ref()?;
-        let text = state.read().await.last_assistant_text.clone();
-        text.filter(|t| !t.trim().is_empty())
+        let s = state.read().await;
+        // The run's own turn's reply only: a connection the run shares keeps
+        // the reply of the turn before it until its next turn ends — which a
+        // turn the agent never finished (it exited, it was cancelled) does
+        // not.
+        if inner
+            .turns_before_prompt
+            .is_some_and(|before| s.turns_completed <= before)
+        {
+            return None;
+        }
+        s.last_assistant_text
+            .clone()
+            .filter(|t| !t.trim().is_empty())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6152,6 +6164,30 @@ mod tests {
             !commands.iter().any(|c| c == "disconnect" || c == "cancel"),
             "the window's connection stays the window's: {commands:?}"
         );
+    }
+
+    /// A turn that never ends — the agent exits mid-way — has no reply:
+    /// never the one the shared connection kept from the turn before.
+    #[tokio::test]
+    async fn a_session_run_never_reports_the_reply_of_the_turn_before() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        h.tab("tab", cid, "sess-1", false).await;
+        h.state("tab").await.write().await.last_assistant_text =
+            Some("the window's own answer".into());
+        let started = h.start_session("sess-1").await;
+        h.until_command("tab", "prompt:review it").await;
+        h.emit(
+            "tab",
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Disconnected,
+            },
+        )
+        .await;
+        let result = result_of(&h.drain(&started.run_id).await);
+        assert_eq!(result.subtype, Subtype::ErrorDuringExecution);
+        assert_eq!(result.error.unwrap().code, "agent_exited");
+        assert_eq!(result.result, None, "not the turn before's");
     }
 
     /// A session another process runs is refused before anything happens.
