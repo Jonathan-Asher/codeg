@@ -17,6 +17,7 @@ codeg-cli --assistant code-reviewer "Review the latest commit"
 - [Commands](#commands)
 - [Several agents at once](#several-agents-at-once)
 - [Detached runs](#detached-runs)
+- [Continuing a conversation](#continuing-a-conversation)
 - [Permissions](#permissions)
 - [Output](#output)
 - [Exit codes](#exit-codes)
@@ -219,6 +220,9 @@ Global options:
 | Option | |
 | --- | --- |
 | `-p`, `--prompt TEXT` | The prompt. `-` reads it from stdin. It can also be the last argument |
+| `--prompt-file FILE` | Read the prompt from `FILE` |
+| `--session ID` | Run the prompt as the next turn of an existing conversation: a Codeg conversation id, or the agent's own session id. See [Continuing a conversation](#continuing-a-conversation) |
+| `--fork ID` | Fork an existing conversation into a new one, and run the prompt there |
 | `-w`, `--workspace DIR` (`--cd`, `-C`) | Where the agent works. By default the current directory; a relative path is taken from it. With `--url`, a path on the server's machine: required, and sent as written |
 | `-a`, `--agent SLUG` | The agent: `claude_code`, `codex`, … (`codeg-cli agents`). Again for another run: see [Several agents at once](#several-agents-at-once) |
 | `-A`, `--assistant NAME\|ID` | Run as an assistant: its agent, settings and instructions (`codeg-cli assistants`). A number is an id before it is a name |
@@ -236,6 +240,7 @@ Global options:
 | `--open` | Open the conversation in the desktop app once it exists, and bring it to the front. Desktop app only |
 | `--no-stdin` | Never read stdin |
 | `--detach` | Return once the agent has the prompt, printing the run's id. See [Detached runs](#detached-runs) |
+| `--wait` | Wait until the turn has ended, a turn held open for background work included, and exit with its exit code. What a run does anyway; written out, it rules out `--detach` |
 | `--worktree`, `--worktree=NAME` | Run in a new git worktree of the workspace's repository, on branch `cli/NAME`. See below |
 
 With neither `-a` nor `-A`, the run uses the workspace's default agent, when
@@ -370,6 +375,57 @@ codeg-cli result "$run" --wait 30m -o review.md
 
 The same `result` collects a run whose `codeg-cli` gave up on its Codeg —
 exit code 4, `runtime_lost` — once that Codeg answers again.
+
+## Continuing a conversation
+
+`--session ID` sends the prompt as the next turn of a conversation Codeg
+already has, instead of starting one. `ID` is the conversation's id (the
+number in `codeg://session/214`) or the agent's own session id:
+
+```bash
+codeg-cli run --session 9f1e2d3c-… --prompt-file brief.txt \
+  --model opus --effort xhigh --mode bypassPermissions --wait > run.log
+```
+
+The turn is an ordinary one: it shows in the conversation as it runs, in the
+window and on every client of the same Codeg, and the conversation can be
+answered, steered and stopped there as usual.
+
+- **Its agent and its directory are the conversation's.** `--agent`,
+  `--assistant`, `--worktree`, `--output-schema` and `--title` do not go with
+  it. `-w` only says where to look for a session Codeg has not listed yet: a
+  session started outside Codeg is imported from that directory (the current
+  one by default) the first time it is named.
+- **One agent process per session.** When Codeg already has the session
+  open — in a tab, on another client — the turn runs on that connection, and
+  its permission requests and questions are left to whoever has it open
+  there, whatever `--permissions` says; a notice says so. Otherwise Codeg
+  opens the session for the run, and lets it go once the last run on it is
+  over, unless a window took it over meanwhile.
+- **Queued while it is busy.** While a turn runs on the session — a turn
+  held open for background work included — the prompt waits for it to end,
+  as a message queued in the composer does, and a `notice` says it is
+  queued. Runs on one conversation go one at a time, oldest first.
+  `--timeout` counts the wait; a run stopped while it waits leaves the turn it
+  waited behind alone.
+- **Never next to another writer.** A session that a process outside Codeg
+  is running — `claude --resume … -p`, a terminal — is refused with
+  `session_running_elsewhere` (exit code 1) and its process id, before
+  anything is sent; so is one that such a process takes up while the run
+  waits its turn. Claude Code only: it is the agent that says which process
+  runs which session.
+
+`--fork ID` first forks the conversation into a new one, as Fork in the
+sidebar does — at its latest finished reply — and runs the prompt there. The
+original is left as it is. `--title` names the fork.
+
+`--model`, `--effort`, `--mode` and `-c` are applied to the session before
+the prompt is sent, and stay in effect for it afterwards, as a choice made in
+the composer does.
+
+The result's `conversation_id` and `session_id` are the conversation's (with
+`--fork`, the fork's). With `--detach`, the run's id is printed once the run
+is queued.
 
 ## Permissions
 
@@ -579,6 +635,10 @@ change. `next_steps` are commands or actions to try, when there are any.
 | `ambiguous_run` | `error_usage` | More than one run starts that way: `next_steps` lists them |
 | `bad_nonce` | `error_usage` | A request no `codeg-cli` sends |
 | `bad_output_schema` | `error_usage` | `--output-schema` names a file that cannot be read, or is not a JSON Schema whose root takes objects |
+| `prompt_file_unreadable` | `error_usage` | `--prompt-file` names a file that cannot be read as text |
+| `bad_session`, `unknown_session` | `error_usage` | `--session` or `--fork` names no conversation Codeg has, by its id or by its session id, and none was found to import |
+| `session_not_started` | `error_usage` | The conversation has no agent session yet |
+| `session_decides_agent`, `session_option_unsupported` | `error_usage` | `--session` with an option the conversation decides: `--agent`, `--assistant`, `--worktree`, `--output-schema`, `--title` |
 | `output_unwritable` | `error_during_execution` | The reply could not be written to `-o FILE` |
 | `agent_not_installed` | `error_during_execution` | The agent is not installed: `codeg-cli agents` says how to install it |
 | `agent_unavailable` | `error_during_execution` | The agent is disabled in Codeg's settings, or its settings cannot be read |
@@ -590,6 +650,10 @@ change. `next_steps` are commands or actions to try, when there are any.
 | `automation_busy`, `automation_failed`, `automations_unavailable` | `error_during_execution` | The automation is running already, or could not be started or read |
 | `install_failed`, `agent_not_found_after_install` | `error_during_execution` | The install failed, or what it installed cannot be found where Codeg looks |
 | `cancelled` | `error_during_execution` | The run was cancelled in Codeg |
+| `session_running_elsewhere` | `error_during_execution` | `--session` or `--fork`: a process outside Codeg runs the session. Nothing was sent |
+| `session_history_lost` | `error_during_execution` | The agent no longer has the session's history |
+| `session_open_timeout` | `error_during_execution` | The session did not open within 10 minutes |
+| `fork_failed` | `error_during_execution` | `--fork`: the agent could not fork the session |
 | `run_stopped`, `run_lost` | `error_during_execution` | The run stopped before its prompt was sent |
 | `stop_<reason>` | `error_during_execution` | The turn ended for another reason than finishing: `stop_max_tokens`, `stop_refusal`, `stop_max_turn_requests`, … |
 | `too_many_reservations` | `error_during_execution` | Too many runs are being set up on that Codeg at once. Try again shortly |

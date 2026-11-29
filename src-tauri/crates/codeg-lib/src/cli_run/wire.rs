@@ -45,6 +45,9 @@ pub mod capability {
     /// `outputSchema` in `cli_run_start`, and `structured_output` in the
     /// result.
     pub const OUTPUT_SCHEMA: &str = "output_schema";
+    /// `session` and `fork` in `cli_run_start`: a turn on an existing
+    /// conversation, or on a fork of one, instead of a new conversation.
+    pub const SESSION: &str = "session";
 }
 
 /// The exit code of `codeg-cli result` for a run that has not settled within
@@ -169,6 +172,17 @@ pub struct StartRequest {
     /// (`--output-schema`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<serde_json::Value>,
+    /// Run the prompt as the next turn of this existing conversation — a
+    /// codeg conversation id, or the agent's own session id — instead of
+    /// starting one (`--session`). Its agent and its directory decide where
+    /// it runs; `workspace` only says where to look for a session codeg has
+    /// not listed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// With `session`: fork that conversation into a new one first, and run
+    /// the prompt there (`--fork`). The original is left as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
 }
 
 /// The worktree a run was given (`--worktree`): where it is, and its branch.
@@ -888,5 +902,19 @@ mod tests {
         assert_eq!(req.permissions, PermissionPolicy::Deny);
         assert!(!req.open);
         assert_eq!(req.prompt, vec![PromptBlock::Text { text: "hi".into() }]);
+        assert_eq!(req.session, None, "a new conversation unless asked");
+        assert!(!req.fork);
+
+        let continued: StartRequest = serde_json::from_value(serde_json::json!({
+            "runId": "r", "workspace": "", "prompt": [{"type": "text", "text": "go on"}],
+            "permissions": "allow", "session": "9f1e2d3c-aaaa", "fork": true
+        }))
+        .unwrap();
+        assert_eq!(continued.session.as_deref(), Some("9f1e2d3c-aaaa"));
+        assert!(continued.fork);
+        // An ordinary start says nothing of either: older runtimes read it as
+        // they always did.
+        let json = serde_json::to_value(&req).unwrap();
+        assert!(json.get("session").is_none() && json.get("fork").is_none());
     }
 }

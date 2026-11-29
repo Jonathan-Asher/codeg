@@ -425,6 +425,30 @@ pub struct RunArgs {
     #[arg(value_name = "PROMPT")]
     pub prompt_arg: Option<String>,
 
+    /// Read the prompt from FILE.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["prompt", "prompt_arg"])]
+    pub prompt_file: Option<PathBuf>,
+
+    /// Run the prompt as the next turn of an existing conversation: a Codeg
+    /// conversation id, or the agent's own session id. It runs in that
+    /// conversation's agent and directory; while a turn runs on it, the
+    /// prompt waits for that turn to end.
+    #[arg(
+        long,
+        value_name = "ID",
+        conflicts_with_all = ["agent", "assistant", "worktree", "output_schema", "title", "fork"]
+    )]
+    pub session: Option<String>,
+
+    /// Fork an existing conversation (a conversation id or a session id) into
+    /// a new one, and run the prompt there. The original is left as it is.
+    #[arg(
+        long,
+        value_name = "ID",
+        conflicts_with_all = ["agent", "assistant", "worktree", "output_schema"]
+    )]
+    pub fork: Option<String>,
+
     /// The agent to run: claude_code, codex, … (`codeg-cli agents`). Each -a
     /// and -A is a run of its own: `-a codex -a claude_code` runs the prompt
     /// twice.
@@ -510,6 +534,12 @@ pub struct RunArgs {
     /// run goes on. `codeg-cli result RUN` collects it.
     #[arg(long)]
     pub detach: bool,
+
+    /// Wait until the turn has ended — a turn held open for background work
+    /// included — and exit with its exit code. What a run does unless
+    /// --detach is given; written out, it rules --detach out.
+    #[arg(long, conflicts_with = "detach")]
+    pub wait: bool,
 
     /// Run in a new git worktree next to the repository, on branch cli/NAME
     /// (default: the start of the run's id). It stays for you to review.
@@ -619,6 +649,58 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::parse_from(std::iter::once("codeg-cli").chain(args.iter().copied()))
+    }
+
+    /// The shape an orchestrator dispatches with: the next turn of a session,
+    /// its prompt from a file, waiting for the turn to end.
+    #[test]
+    fn a_turn_on_an_existing_session_parses() {
+        let cli = parse(&[
+            "run",
+            "--session",
+            "611646f9-ebee-4b31-b873-b40dc0b7181a",
+            "--prompt-file",
+            "brief.txt",
+            "--model",
+            "opus",
+            "--effort",
+            "xhigh",
+            "--mode",
+            "bypassPermissions",
+            "--wait",
+        ])
+        .unwrap();
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("run");
+        };
+        assert_eq!(
+            run.session.as_deref(),
+            Some("611646f9-ebee-4b31-b873-b40dc0b7181a")
+        );
+        assert_eq!(run.prompt_file, Some(PathBuf::from("brief.txt")));
+        assert!(run.wait && !run.detach);
+        assert!(run.targets.is_empty());
+        let cli = parse(&["--fork", "214", "--title", "round 2", "-p", "go on"]).unwrap();
+        assert_eq!(cli.run.fork.as_deref(), Some("214"));
+        assert_eq!(cli.run.title.as_deref(), Some("round 2"));
+    }
+
+    /// The conversation decides what these would: refused at parse time.
+    #[test]
+    fn a_session_run_refuses_what_its_conversation_decides() {
+        for args in [
+            &["--session", "s", "-a", "codex", "-p", "x"][..],
+            &["--session", "s", "-A", "reviewer", "-p", "x"],
+            &["--session", "s", "--worktree", "-p", "x"],
+            &["--session", "s", "--title", "t", "-p", "x"],
+            &["--session", "s", "--fork", "s", "-p", "x"],
+            &["--fork", "s", "-a", "codex", "-p", "x"],
+            &["--session", "s", "--wait", "--detach", "-p", "x"],
+            &["--prompt-file", "f", "-p", "x"],
+            &["--prompt-file", "f", "x"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

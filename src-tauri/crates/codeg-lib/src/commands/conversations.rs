@@ -551,6 +551,21 @@ pub async fn import_local_conversations(
 /// surface, not work to serialize.
 static IMPORT_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Import the sessions under folder `folder_id` that codeg has not listed
+/// yet, as the whole-folder import does: for `codeg-cli run --session` naming
+/// a session started outside codeg. Waits for an import in progress instead
+/// of refusing — a script, not a person, is asking.
+pub(crate) async fn import_folder_sessions(
+    conn: &sea_orm::DatabaseConnection,
+    folder_id: i32,
+    folder_path: &str,
+) -> Result<(), crate::db::error::DbError> {
+    let _guard = IMPORT_GUARD.lock().await;
+    import_service::import_local_conversations(conn, folder_id, folder_path)
+        .await
+        .map(|_| ())
+}
+
 /// The DB's stored string for an [`AgentType`] (its snake_case serde name) —
 /// the same conversion `import_one` uses for the `agent_type` column.
 fn agent_type_db_str(at: &AgentType) -> String {
