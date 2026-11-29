@@ -185,6 +185,11 @@ pub(super) async fn prepare(
             capability::OUTPUT_SCHEMA,
             "--output-schema",
         ),
+        (
+            args.session.is_some() || args.fork.is_some(),
+            capability::SESSION,
+            "--session and --fork",
+        ),
     ];
     for (needed, cap, what) in needs {
         if needed && !conn.has(cap) {
@@ -262,6 +267,8 @@ pub(super) fn start_request(
         open: args.open,
         worktree,
         output_schema: prepared.output_schema.clone(),
+        session: args.session.clone().or_else(|| args.fork.clone()),
+        fork: args.fork.is_some(),
     }
 }
 
@@ -348,7 +355,8 @@ async fn drive_loop(
         run_ref.agent = Some(started.agent.clone());
         run_ref.assistant = started.assistant.clone();
         run_ref.worktree = started.worktree.clone();
-        if args.detach {
+        // `--wait` is the default spelled out (clap keeps it from --detach).
+        if args.detach && !args.wait {
             // The prompt is with the agent (what a successful start means):
             // the run goes on without this command.
             return Ok(Driven::Detached(init_event(started, &request.workspace)));
@@ -583,10 +591,17 @@ pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
 
 async fn read_prompt(args: &RunArgs) -> Result<Vec<PromptBlock>, Failure> {
     let readable = !args.no_stdin && stdin::is_readable();
-    let given = args.prompt.clone().or_else(|| args.prompt_arg.clone());
+    let from_file = match &args.prompt_file {
+        Some(path) => Some(read_prompt_file(path)?),
+        None => None,
+    };
+    let stdin_asked = from_file.is_none();
+    let given = from_file
+        .or_else(|| args.prompt.clone())
+        .or_else(|| args.prompt_arg.clone());
     let mut blocks = Vec::new();
     match given.as_deref() {
-        Some("-") => {
+        Some("-") if stdin_asked => {
             if !readable {
                 return Err(no_stdin_failure());
             }
@@ -628,6 +643,29 @@ async fn read_prompt(args: &RunArgs) -> Result<Vec<PromptBlock>, Failure> {
         .collect())
 }
 
+/// `--prompt-file FILE`: UTF-8 text of at most the prompt's limit.
+fn read_prompt_file(path: &Path) -> Result<String, Failure> {
+    let unreadable = |why: String| {
+        Failure::usage(
+            "prompt_file_unreadable",
+            format!("--prompt-file {}: {why}", path.display()),
+        )
+    };
+    let size = std::fs::metadata(path)
+        .map_err(|e| unreadable(e.to_string()))?
+        .len();
+    if size > MAX_PROMPT_BYTES as u64 {
+        return Err(Failure::usage(
+            "prompt_too_large",
+            format!(
+                "--prompt-file {}: {size} bytes; the prompt may be 10 MiB at most",
+                path.display()
+            ),
+        ));
+    }
+    std::fs::read_to_string(path).map_err(|e| unreadable(e.to_string()))
+}
+
 fn no_stdin_failure() -> Failure {
     Failure::usage(
         "no_prompt",
@@ -646,6 +684,11 @@ fn no_stdin_failure() -> Failure {
 /// belongs to the server's machine: required, and sent untouched, since this
 /// machine's rules may not even read it as absolute (`C:\repo` from Linux).
 fn workspace(args: &RunArgs, remote: bool) -> Result<String, Failure> {
+    // `--session` runs where its conversation does; the workspace only says
+    // where to look for a session the remote codeg has not listed yet.
+    if remote && (args.session.is_some() || args.fork.is_some()) {
+        return Ok(args.workspace.clone().unwrap_or_default());
+    }
     if remote {
         return args.workspace.clone().ok_or_else(|| {
             Failure::usage(
@@ -895,6 +938,76 @@ mod tests {
             std::env::current_dir().unwrap(),
             "the current directory by default"
         );
+    }
+
+    /// `--prompt-file`: the file's text is the prompt, a `-` in it included;
+    /// a file that cannot be read is a usage error before anything is sent.
+    #[tokio::test]
+    async fn a_prompt_file_is_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let brief = dir.path().join("brief.txt");
+        std::fs::write(&brief, "From the orchestrator: do the job\n").unwrap();
+        let args = RunArgs {
+            prompt_file: Some(brief),
+            no_stdin: true,
+            ..RunArgs::default()
+        };
+        assert_eq!(
+            read_prompt(&args).await.unwrap(),
+            vec![PromptBlock::Text {
+                text: "From the orchestrator: do the job\n".into()
+            }]
+        );
+        let dash = dir.path().join("dash.txt");
+        std::fs::write(&dash, "-").unwrap();
+        let args = RunArgs {
+            prompt_file: Some(dash),
+            no_stdin: true,
+            ..RunArgs::default()
+        };
+        assert_eq!(
+            read_prompt(&args).await.unwrap(),
+            vec![PromptBlock::Text { text: "-".into() }],
+            "a file is never stdin"
+        );
+        for (path, code) in [
+            (dir.path().join("missing.txt"), "prompt_file_unreadable"),
+            (dir.path().to_path_buf(), "prompt_file_unreadable"),
+        ] {
+            let args = RunArgs {
+                prompt_file: Some(path),
+                no_stdin: true,
+                ..RunArgs::default()
+            };
+            let err = read_prompt(&args).await.unwrap_err();
+            assert_eq!(err.subtype, Subtype::ErrorUsage);
+            assert_eq!(err.code, code);
+        }
+        let empty = dir.path().join("empty.txt");
+        std::fs::write(&empty, "  \n").unwrap();
+        let args = RunArgs {
+            prompt_file: Some(empty),
+            no_stdin: true,
+            ..RunArgs::default()
+        };
+        assert_eq!(read_prompt(&args).await.unwrap_err().code, "empty_prompt");
+    }
+
+    /// `--session` over `--url` needs no `-w`: the conversation knows where
+    /// it runs.
+    #[test]
+    fn a_remote_session_run_needs_no_workspace() {
+        let args = RunArgs {
+            session: Some("214".into()),
+            ..RunArgs::default()
+        };
+        assert_eq!(workspace(&args, true).unwrap(), "");
+        let args = RunArgs {
+            fork: Some("214".into()),
+            workspace: Some("/srv/repo".into()),
+            ..RunArgs::default()
+        };
+        assert_eq!(workspace(&args, true).unwrap(), "/srv/repo");
     }
 
     #[test]

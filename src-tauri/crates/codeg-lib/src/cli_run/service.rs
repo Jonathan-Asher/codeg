@@ -29,12 +29,14 @@ use tokio::sync::{broadcast, watch, Mutex, Notify, RwLock};
 
 use crate::acp::connection::SetterOutcome;
 use crate::acp::manager::ConnectionManager;
+use crate::acp::outside_writer::OutsideWriter;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::QuestionAnswer;
 use crate::acp::session_state::TurnStatusWriter;
 use crate::acp::types::{
-    AcpEvent, ConnectionStatus, EventEnvelope, PermissionAnswerOrigin, PermissionOptionInfo,
-    PromptInputBlock, SessionConfigKindInfo, SessionConfigOptionInfo,
+    AcpEvent, AttachPhase, ConnectionStatus, EventEnvelope, ForkToNewConversationInfo,
+    PermissionAnswerOrigin, PermissionOptionInfo, PromptInputBlock, SessionConfigKindInfo,
+    SessionConfigOptionInfo,
 };
 use crate::acp::{InternalEventBus, SessionState};
 use crate::db::entities::conversation::{self, ConversationStatus};
@@ -120,9 +122,42 @@ pub trait SessionOpener: Send + Sync {
 /// ([`ManagerLauncher`]); tests stand in a scripted connection.
 #[async_trait::async_trait]
 pub trait AgentLauncher: Send + Sync {
-    /// The agent's launch environment. Fails when the agent is disabled or
-    /// not installed — never installs it.
-    async fn environment(&self, agent: AgentType) -> Result<BTreeMap<String, String>, CliError>;
+    /// The agent's launch environment — for reopening agent session
+    /// `session` when one is given. Fails when the agent is disabled or not
+    /// installed — never installs it.
+    async fn environment(
+        &self,
+        agent: AgentType,
+        session: Option<&str>,
+    ) -> Result<BTreeMap<String, String>, CliError>;
+
+    /// A connection on an existing conversation's agent session
+    /// (`--session`): the one codeg already has on it — a tab's, a warm one,
+    /// one still opening — or else one resumed for the run. Never a second
+    /// agent process for one session.
+    async fn resume(&self, target: ResumeTarget) -> Result<ResumedConnection, CliError>;
+
+    /// The process codeg did not start that runs agent session `session_id`
+    /// now, if one does (`acp::outside_writer`): a `claude -p --resume` an
+    /// orchestrator started, a terminal.
+    async fn outside_writer(
+        &self,
+        agent: AgentType,
+        session_id: &str,
+        env: &BTreeMap<String, String>,
+    ) -> Option<OutsideWriter>;
+
+    /// Fork conversation `conversation_id` into a new one, at its latest
+    /// finished reply, as the sidebar's Fork does (`--fork`).
+    async fn fork(
+        &self,
+        conversation_id: i32,
+        emitter: EventEmitter,
+    ) -> Result<ForkToNewConversationInfo, CliError>;
+
+    /// List the sessions on disk under folder `folder_id` (at `path`) that
+    /// codeg does not know yet, as the folder import does.
+    async fn import_sessions(&self, folder_id: i32, path: &str) -> Result<(), CliError>;
 
     /// The run's root connection, marked with `seed` from the moment it
     /// exists.
@@ -139,6 +174,37 @@ pub trait AgentLauncher: Send + Sync {
     ) -> Result<String, CliError>;
 }
 
+/// Where a `--session` run's turn goes: the conversation, its agent session,
+/// and how to reopen it when nothing has it open.
+pub struct ResumeTarget {
+    pub agent: AgentType,
+    pub conversation_id: i32,
+    pub session_id: String,
+    pub working_dir: String,
+    pub env: BTreeMap<String, String>,
+    pub emitter: EventEmitter,
+}
+
+/// The connection a `--session` run got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumedConnection {
+    pub connection_id: String,
+    /// It was there before the run: someone may be using it — a tab, another
+    /// run. The run never lets it go; whether it may answer its cards is
+    /// decided by who holds it (`CliRunService::connect_session`).
+    pub existing: bool,
+    /// Nobody has it open: a warm or pre-opened copy that was parked.
+    pub unclaimed: bool,
+}
+
+/// How long a `--session` run waits for a session to open: a long transcript
+/// can take minutes to load.
+const RESUME_WAIT: Duration = Duration::from_secs(10 * 60);
+
+/// How often a queued run looks again at the turn it waits behind, besides
+/// the events that wake it.
+const QUEUE_RECHECK: Duration = Duration::from_millis(250);
+
 /// The launch chain UI sessions and automations use.
 pub struct ManagerLauncher {
     db: AppDatabase,
@@ -146,13 +212,48 @@ pub struct ManagerLauncher {
     data_dir: PathBuf,
 }
 
+/// A connect that failed, as the run reports it.
+fn resume_error(e: crate::acp::error::AcpError) -> CliError {
+    use crate::acp::error::AcpError;
+    match e {
+        AcpError::SessionRunningElsewhere { pid, .. } => running_elsewhere(pid, None),
+        AcpError::HistoryUnavailable(why) => CliError::execution("session_history_lost", why),
+        other => CliError::execution("agent_spawn_failed", other.to_string()),
+    }
+}
+
+/// `--session` on a session another process runs: refused, saying which.
+fn running_elsewhere(pid: u32, status: Option<&str>) -> CliError {
+    CliError::execution(
+        "session_running_elsewhere",
+        format!(
+            "this session is running in another process outside Codeg (pid {pid}{}), such as \
+             `claude --resume … -p` or a terminal; Codeg will not write to it next to that \
+             process. Nothing was sent.",
+            status.map(|s| format!(", {s}")).unwrap_or_default()
+        ),
+    )
+    .with_next_steps([
+        format!("wait until process {pid} has finished, then run this again"),
+        format!("ps -o pid,etime,command -p {pid}   (what it is)"),
+    ])
+}
+
 #[async_trait::async_trait]
 impl AgentLauncher for ManagerLauncher {
-    async fn environment(&self, agent: AgentType) -> Result<BTreeMap<String, String>, CliError> {
-        let env =
-            crate::commands::acp::build_session_runtime_env(&self.db, agent, None, &self.data_dir)
-                .await
-                .map_err(|e| CliError::execution("agent_unavailable", e.to_string()))?;
+    async fn environment(
+        &self,
+        agent: AgentType,
+        session: Option<&str>,
+    ) -> Result<BTreeMap<String, String>, CliError> {
+        let env = crate::commands::acp::build_session_runtime_env(
+            &self.db,
+            agent,
+            session,
+            &self.data_dir,
+        )
+        .await
+        .map_err(|e| CliError::execution("agent_unavailable", e.to_string()))?;
         // The same check, and the same "no install" rule, as a UI connect.
         crate::commands::acp::verify_agent_installed(agent)
             .await
@@ -190,6 +291,157 @@ impl AgentLauncher for ManagerLauncher {
             )
             .await
             .map_err(|e| CliError::execution("agent_spawn_failed", e.to_string()))
+    }
+
+    async fn resume(&self, target: ResumeTarget) -> Result<ResumedConnection, CliError> {
+        let ResumeTarget {
+            agent,
+            conversation_id,
+            session_id,
+            working_dir,
+            env,
+            emitter,
+        } = target;
+        // One the conversation is bound to, or one that has its session open
+        // — in any directory: resuming it elsewhere would close that one.
+        let existing = match self
+            .manager
+            .find_connection_by_conversation_id(conversation_id)
+            .await
+        {
+            Some(id) => Some(id),
+            None => {
+                self.manager
+                    .find_connection_by_external_id(&session_id, agent)
+                    .await
+            }
+        };
+        if let Some(id) = existing {
+            if let Some(state) = self.manager.get_state(&id).await {
+                let (live, unclaimed) = {
+                    let s = state.read().await;
+                    (
+                        !matches!(
+                            s.status,
+                            ConnectionStatus::Disconnected | ConnectionStatus::Error
+                        ),
+                        s.parked || s.speculative,
+                    )
+                };
+                if live {
+                    wait_attached(&self.manager, &id).await?;
+                    return Ok(ResumedConnection {
+                        connection_id: id,
+                        existing: true,
+                        unclaimed,
+                    });
+                }
+            }
+        }
+        // As a connect does: no agent for a session whose history is gone,
+        // and the conversation's own mode and options to reopen it with.
+        crate::commands::lost_history::refuse_lost_history(
+            &self.db.conn,
+            agent,
+            Some(&session_id),
+            &env,
+        )
+        .await
+        .map_err(resume_error)?;
+        let (mode, config) = crate::commands::acp::resolve_connect_selector_prefs(
+            &self.db.conn,
+            agent,
+            Some(&session_id),
+            None,
+            BTreeMap::new(),
+        )
+        .await;
+        // The dedup can still hand back one that appeared meanwhile; the
+        // outside-writer gate refuses a second writer next to a process
+        // codeg did not start.
+        let outcome = self
+            .manager
+            .spawn_agent_with_outcome(
+                agent,
+                Some(working_dir),
+                Some(session_id),
+                env,
+                CLI_OWNER_LABEL.to_string(),
+                emitter,
+                mode,
+                config,
+            )
+            .await
+            .map_err(resume_error)?;
+        wait_attached(&self.manager, &outcome.connection_id).await?;
+        let unclaimed = match self.manager.get_state(&outcome.connection_id).await {
+            Some(state) if outcome.reused => {
+                let s = state.read().await;
+                s.parked || s.speculative
+            }
+            _ => false,
+        };
+        Ok(ResumedConnection {
+            connection_id: outcome.connection_id,
+            existing: outcome.reused,
+            unclaimed,
+        })
+    }
+
+    async fn outside_writer(
+        &self,
+        agent: AgentType,
+        session_id: &str,
+        env: &BTreeMap<String, String>,
+    ) -> Option<OutsideWriter> {
+        self.manager.outside_writer_of(agent, session_id, env).await
+    }
+
+    async fn fork(
+        &self,
+        conversation_id: i32,
+        emitter: EventEmitter,
+    ) -> Result<ForkToNewConversationInfo, CliError> {
+        crate::commands::acp::acp_fork_conversation_core(
+            &self.manager,
+            &self.db,
+            &self.data_dir,
+            conversation_id,
+            CLI_OWNER_LABEL.to_string(),
+            emitter,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::acp::error::AcpError::HistoryUnavailable(why) => {
+                CliError::execution("session_history_lost", why)
+            }
+            other => CliError::execution("fork_failed", other.to_string()),
+        })
+    }
+
+    async fn import_sessions(&self, folder_id: i32, path: &str) -> Result<(), CliError> {
+        crate::commands::conversations::import_folder_sessions(&self.db.conn, folder_id, path)
+            .await
+            .map_err(|e| CliError::execution("workspace_unavailable", e.to_string()))
+    }
+}
+
+/// Wait until the session on `conn` accepts prompts.
+async fn wait_attached(manager: &ConnectionManager, conn: &str) -> Result<(), CliError> {
+    match manager.wait_until_attached(conn, RESUME_WAIT).await {
+        Some(AttachPhase::Ready) => Ok(()),
+        Some(AttachPhase::Failed) | None => Err(CliError::execution(
+            "agent_exited",
+            "the session could not be opened: the agent ended before it was ready",
+        )),
+        Some(phase) => Err(CliError::execution(
+            "session_open_timeout",
+            format!(
+                "the session was still opening ({}) after {} minutes",
+                phase.as_str(),
+                RESUME_WAIT.as_secs() / 60
+            ),
+        )),
     }
 }
 
@@ -352,6 +604,27 @@ struct RunInner {
     /// The root connection's `turns_completed` when the prompt went out: the
     /// run's turn has ended once the counter moved past it.
     turns_before_prompt: Option<u64>,
+    /// A `--session` run: its conversation was there before it, so the row
+    /// is the run's to settle only once the run's own prompt went out.
+    existing_conversation: bool,
+    /// The run's prompt is with the agent.
+    prompt_sent: bool,
+    /// How the run holds its root connection, so how it lets it go.
+    hold: Hold,
+}
+
+/// How a run holds its root connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// Spawned for the run alone: disconnected once the run is over.
+    Own,
+    /// Opened for `--session` runs (or a parked copy they took over):
+    /// released once the last of them is over, unless a window took it over
+    /// meanwhile — then it is the window's.
+    Opened,
+    /// Codeg had it before the run, a tab's most likely: never let go by the
+    /// run, and its cards are left for whoever holds it.
+    Borrowed,
 }
 
 struct Run {
@@ -449,6 +722,13 @@ pub struct CliRunService {
     opener: OnceLock<Arc<dyn SessionOpener>>,
     registry: StdMutex<Registry>,
     installs: Arc<super::agent_install::AgentInstalls>,
+    /// `--session` runs on one conversation go one at a time, oldest first:
+    /// each holds its conversation's slot from before it connects until its
+    /// prompt is out — and a run letting its connection go takes it too, so
+    /// that no run is handed a connection being let go.
+    queues: StdMutex<HashMap<i32, Arc<Mutex<()>>>>,
+    /// The connections held as [`Hold::Opened`], and by how many runs.
+    opened: StdMutex<HashMap<String, OpenedConnection>>,
 }
 
 impl CliRunService {
@@ -501,6 +781,8 @@ impl CliRunService {
             opener: OnceLock::new(),
             registry: StdMutex::new(Registry::default()),
             installs: Arc::default(),
+            queues: StdMutex::new(HashMap::new()),
+            opened: StdMutex::new(HashMap::new()),
         })
     }
 
@@ -522,6 +804,7 @@ impl CliRunService {
             capability::AUTOMATIONS.to_string(),
             capability::AGENT_INSTALL.to_string(),
             capability::OUTPUT_SCHEMA.to_string(),
+            capability::SESSION.to_string(),
         ];
         if self.opener.get().is_some() {
             caps.push(capability::OPEN_SESSION.to_string());
@@ -716,6 +999,11 @@ impl CliRunService {
         req: StartRequest,
         launch_guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<StartResponse, CliError> {
+        if let Some(session_ref) = req.session.clone() {
+            return self
+                .launch_session(run, req, session_ref, launch_guard)
+                .await;
+        }
         let outcome = self.launch_steps(run, req).await;
         if let Err(err) = &outcome {
             self.fail_launch(run, err).await;
@@ -812,7 +1100,7 @@ impl CliRunService {
         }
         let assistant_selects = !config_prefs.is_empty() || mode_pref.is_some();
 
-        let runtime_env = self.launcher.environment(agent_type).await?;
+        let runtime_env = self.launcher.environment(agent_type, None).await?;
         self.check_stopped(run).await?;
 
         // `--worktree`: made once the agent is known to be there to work in
@@ -987,22 +1275,7 @@ impl CliRunService {
             let launch = inner.launch.clone();
             run.push(&mut inner, EventBody::Session { session_id, launch });
             if let Some(requested) = narrowed_from {
-                run.push(
-                    &mut inner,
-                    EventBody::Notice {
-                        severity: "warning".into(),
-                        title: format!(
-                            "--permissions {} narrowed to {}",
-                            requested.as_str(),
-                            policy.as_str()
-                        ),
-                        message: Some(
-                            "this run was started from inside another CLI run, and a nested \
-                             run never gets a wider policy than the run it came from"
-                                .into(),
-                        ),
-                    },
-                );
+                run.push(&mut inner, narrowed_notice(requested, policy));
             }
             for notice in notices {
                 run.push(&mut inner, notice);
@@ -1039,6 +1312,611 @@ impl CliRunService {
             workspace: Some(working_dir),
             worktree: worktree.as_ref().map(RunWorktree::info),
         })
+    }
+
+    // ── a turn on an existing conversation (`--session`, `--fork`) ───────────
+
+    /// `--session` / `--fork`: the run's turn goes to an existing
+    /// conversation, or to a fork of one. What can be settled at once —
+    /// which conversation, that no other process runs it, the fork — is
+    /// settled here, under the launch lock, and the start answers with the
+    /// run's `init`. The rest is [`Self::deliver`]'s: opening the session,
+    /// waiting behind a turn that is running, the selections and the prompt.
+    /// It keeps the launch lock until the prompt is out, so that a stop
+    /// meanwhile never cancels a turn that is not the run's.
+    async fn launch_session(
+        self: &Arc<Self>,
+        run: &Arc<Run>,
+        req: StartRequest,
+        session_ref: String,
+        launch_guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<StartResponse, CliError> {
+        let target = match self.prepare_session(run, &req, &session_ref).await {
+            Ok(target) => target,
+            Err(err) => {
+                self.fail_launch(run, &err).await;
+                drop(launch_guard);
+                return Err(err);
+            }
+        };
+        let link = wire::session_link(target.conversation_id);
+        let agent = target.agent.as_wire().into_owned();
+        {
+            let mut inner = run.inner.lock().await;
+            inner.conversation_id = Some(target.conversation_id);
+            inner.existing_conversation = true;
+            inner.policy = target.policy;
+            inner.reporting = true;
+            run.push(
+                &mut inner,
+                EventBody::Init {
+                    conversation_id: target.conversation_id,
+                    folder_id: target.folder_id,
+                    agent: agent.clone(),
+                    assistant: None,
+                    workspace: target.working_dir.clone(),
+                    link: link.clone(),
+                    worktree: None,
+                },
+            );
+            if let Some(requested) = target.narrowed_from {
+                run.push(&mut inner, narrowed_notice(requested, target.policy));
+            }
+        }
+        if req.open {
+            if let Some(opener) = self.opener.get() {
+                opener.open_conversation(target.conversation_id);
+            }
+        }
+        let response = StartResponse {
+            run_id: run.id.clone(),
+            conversation_id: target.conversation_id,
+            folder_id: target.folder_id,
+            // Not known yet: the session is opened by the delivery.
+            connection_id: String::new(),
+            agent,
+            assistant: None,
+            link,
+            workspace: Some(target.working_dir.clone()),
+            worktree: None,
+        };
+        let svc = Arc::clone(self);
+        let delivered = Arc::clone(run);
+        tokio::spawn(async move {
+            // The conversation's slot is the delivery's own and is given back
+            // when it returns, before the failure is settled: letting the
+            // connection go takes the slot again.
+            let outcome = svc.deliver(&delivered, &req, &target).await;
+            if let Err(err) = &outcome {
+                svc.fail_launch(&delivered, err).await;
+            }
+            drop(launch_guard);
+        });
+        Ok(response)
+    }
+
+    /// The conversation a `--session` run continues — after `--fork`, the
+    /// fork — with the checks that need no agent: the options that do not go
+    /// with it, the conversation itself, the caller's policy ceiling, the
+    /// agent's environment, and no process outside codeg running it.
+    async fn prepare_session(
+        &self,
+        run: &Arc<Run>,
+        req: &StartRequest,
+        session_ref: &str,
+    ) -> Result<SessionTarget, CliError> {
+        prompt_blocks(&req.prompt)?;
+        if req.agent.is_some() || req.assistant.is_some() {
+            return Err(CliError::usage(
+                "session_decides_agent",
+                "--session and --fork run the conversation's own agent: leave out --agent and \
+                 --assistant",
+            ));
+        }
+        for (given, flag) in [
+            (req.worktree.is_some(), "--worktree"),
+            (req.output_schema.is_some(), "--output-schema"),
+            (req.title.is_some() && !req.fork, "--title"),
+        ] {
+            if given {
+                return Err(CliError::usage(
+                    "session_option_unsupported",
+                    format!(
+                        "{flag} does not go with --session: the conversation already has its \
+                         directory, its tools and its name"
+                    ),
+                ));
+            }
+        }
+        if req.open && self.opener.get().is_none() {
+            return Err(CliError::usage(
+                "open_unsupported",
+                "--open needs a desktop runtime; this one cannot open sessions",
+            ));
+        }
+        let source = self.find_session(session_ref, &req.workspace).await?;
+        let agent = source.agent_type;
+        run.inner.lock().await.agent = Some(agent.as_wire().into_owned());
+        let Some(session_id) = source.external_id.clone().filter(|s| !s.trim().is_empty()) else {
+            return Err(CliError::usage(
+                "session_not_started",
+                format!(
+                    "conversation {} has no agent session yet, so there is nothing to continue",
+                    source.id
+                ),
+            ));
+        };
+        // A nested run keeps its caller's ceiling; nothing here is tagged
+        // with the run, so its depth is not recorded.
+        let (_, policy, narrowed_from) =
+            self.nesting(req.caller.as_deref(), req.permissions).await?;
+        let env = self.launcher.environment(agent, Some(&session_id)).await?;
+        if let Some(writer) = self.launcher.outside_writer(agent, &session_id, &env).await {
+            return Err(running_elsewhere(writer.pid, writer.status.as_deref()));
+        }
+        self.check_stopped(run).await?;
+
+        let (conversation_id, folder_id, session_id, env) = if req.fork {
+            let forked = self.launcher.fork(source.id, self.emitter.clone()).await?;
+            if let Some(title) = req
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                let title: String = title.chars().take(200).collect();
+                if let Err(e) =
+                    conversation_service::update_title(&self.db.conn, forked.conversation_id, title)
+                        .await
+                {
+                    tracing::warn!("[cli] run {}: could not name the fork: {e}", run.id);
+                }
+                crate::commands::conversations::emit_conversation_upsert(
+                    &self.emitter,
+                    &self.db.conn,
+                    forked.conversation_id,
+                )
+                .await;
+            }
+            let env = self
+                .launcher
+                .environment(agent, Some(&forked.forked_session_id))
+                .await?;
+            (
+                forked.conversation_id,
+                forked.folder_id,
+                forked.forked_session_id,
+                env,
+            )
+        } else {
+            (source.id, source.folder_id, session_id, env)
+        };
+        let working_dir = conversation_service::working_dir_of(&self.db.conn, conversation_id)
+            .await
+            .map_err(|e| CliError::execution("workspace_unavailable", e.to_string()))?
+            .ok_or_else(|| {
+                CliError::execution(
+                    "workspace_unavailable",
+                    format!("conversation {conversation_id}'s folder is gone"),
+                )
+            })?;
+        Ok(SessionTarget {
+            agent,
+            conversation_id,
+            folder_id,
+            session_id,
+            working_dir,
+            env,
+            policy,
+            narrowed_from,
+        })
+    }
+
+    /// The conversation `session_ref` names: a codeg conversation id, or the
+    /// agent's own session id. A session started outside codeg that codeg has
+    /// not listed yet is imported from the workspace's folder first, as the
+    /// import does, and looked for again.
+    async fn find_session(
+        &self,
+        session_ref: &str,
+        workspace: &str,
+    ) -> Result<crate::models::conversation::DbConversationSummary, CliError> {
+        let unavailable = |e: String| CliError::execution("workspace_unavailable", e);
+        let session_ref = session_ref.trim();
+        if session_ref.is_empty() {
+            return Err(CliError::usage(
+                "bad_session",
+                "--session and --fork take a conversation id or an agent session id",
+            ));
+        }
+        if let Some(found) = self.session_by_ref(session_ref).await? {
+            return Ok(found);
+        }
+        let imported = match validate_workspace(workspace) {
+            Ok(workspace) if session_ref.parse::<i32>().is_err() => {
+                let folder = folder_service::ensure_folder_for_path(&self.db.conn, &workspace)
+                    .await
+                    .map_err(|e| unavailable(e.to_string()))?;
+                self.launcher
+                    .import_sessions(folder.id, &folder.path)
+                    .await?;
+                Some(workspace)
+            }
+            _ => None,
+        };
+        if let Some(found) = self.session_by_ref(session_ref).await? {
+            crate::commands::conversations::emit_conversation_upsert(
+                &self.emitter,
+                &self.db.conn,
+                found.id,
+            )
+            .await;
+            return Ok(found);
+        }
+        Err(CliError::usage(
+            "unknown_session",
+            match imported {
+                Some(workspace) => format!(
+                    "no conversation in this codeg is {session_ref:?}, by its id or by its agent's \
+                     session id, and no session of that id was found under {workspace}"
+                ),
+                None => format!(
+                    "no conversation in this codeg is {session_ref:?}, by its id or by its agent's \
+                     session id"
+                ),
+            },
+        )
+        .with_next_steps([
+            "-w DIR   (the directory the session was started in, to import it from)".to_string(),
+        ]))
+    }
+
+    async fn session_by_ref(
+        &self,
+        session_ref: &str,
+    ) -> Result<Option<crate::models::conversation::DbConversationSummary>, CliError> {
+        conversation_service::find_live_by_session_ref(&self.db.conn, session_ref)
+            .await
+            .map_err(|e| CliError::execution("workspace_unavailable", e.to_string()))
+    }
+
+    /// Open the session, wait for the turn running on it to end, apply the
+    /// selections and send the prompt — holding the conversation's slot, so
+    /// that `--session` runs on one conversation go one at a time, oldest
+    /// first. A turn started from a window while the run waits goes first,
+    /// and the run waits for it too: the same as a message queued in the
+    /// composer.
+    async fn deliver(
+        self: &Arc<Self>,
+        run: &Arc<Run>,
+        req: &StartRequest,
+        target: &SessionTarget,
+    ) -> Result<(), CliError> {
+        let prompt = prompt_blocks(&req.prompt)?;
+        let slot = self.queue_slot(target.conversation_id);
+        let _slot = self.unless_stopped(run, slot.lock_owned()).await?;
+        self.check_stopped(run).await?;
+
+        let (resumed, state) = loop {
+            let resumed = self
+                .launcher
+                .resume(ResumeTarget {
+                    agent: target.agent,
+                    conversation_id: target.conversation_id,
+                    session_id: target.session_id.clone(),
+                    working_dir: target.working_dir.clone(),
+                    env: target.env.clone(),
+                    emitter: self.emitter.clone(),
+                })
+                .await?;
+            let Some(state) = self.manager.get_state(&resumed.connection_id).await else {
+                return Err(CliError::execution(
+                    "agent_exited",
+                    "the agent process ended while the session was opening",
+                ));
+            };
+            // The connection of the run that started this conversation, which
+            // ends it once that run is over: open the session afresh after.
+            if resumed.existing
+                && self
+                    .owned_by_another_run(run, &resumed.connection_id, &state)
+                    .await
+            {
+                self.until_gone(run, &resumed.connection_id).await?;
+                continue;
+            }
+            break (resumed, state);
+        };
+        let conn = resumed.connection_id.clone();
+        let hold = self.take_hold(&conn, &resumed, &state).await;
+        let left_to_holder = {
+            let mut inner = run.inner.lock().await;
+            inner.connection_id = Some(conn.clone());
+            inner.root_state = Some(Arc::clone(&state));
+            inner.hold = hold;
+            // A connection someone else holds — a tab, most likely — answers
+            // its cards to them, whatever this run's policy says.
+            let left = hold == Hold::Borrowed && inner.policy != PermissionPolicy::Wait;
+            if left {
+                inner.policy = PermissionPolicy::Wait;
+            }
+            left
+        };
+        self.check_stopped(run).await?;
+
+        let mut queued_said = false;
+        let mut session_said = false;
+        loop {
+            // Behind the running turn, if there is one.
+            if !queued_said && is_busy(&state).await {
+                queued_said = true;
+                let mut inner = run.inner.lock().await;
+                run.push(
+                    &mut inner,
+                    EventBody::Notice {
+                        severity: "info".into(),
+                        title: "queued: the session is running a turn; the prompt goes out when \
+                                it ends"
+                            .into(),
+                        message: None,
+                    },
+                );
+            }
+            self.until_idle(run, &state).await?;
+            // Another process may have taken the session up meanwhile.
+            if let Some(writer) = self
+                .launcher
+                .outside_writer(target.agent, &target.session_id, &target.env)
+                .await
+            {
+                return Err(running_elsewhere(writer.pid, writer.status.as_deref()));
+            }
+            let notices = self
+                .apply_selections(run, &conn, &state, target.agent, req, None)
+                .await?;
+            // Subscribed before the prompt goes out, so nothing of its turn
+            // is missed; dropped again if a turn got in first.
+            let rx = state.read().await.event_stream().subscribe();
+            {
+                let mut inner = run.inner.lock().await;
+                if inner.stop.is_some() || inner.phase == Phase::Settled {
+                    return Err(CliError::execution(
+                        "run_stopped",
+                        "the run was stopped before its prompt was sent",
+                    ));
+                }
+                inner.phase = Phase::Running;
+                inner.turns_before_prompt = Some(state.read().await.turns_completed);
+                if !session_said {
+                    session_said = true;
+                    let session_id = state
+                        .read()
+                        .await
+                        .external_id
+                        .clone()
+                        .or_else(|| Some(target.session_id.clone()));
+                    inner.session_id = session_id.clone();
+                    let launch = inner.launch.clone();
+                    run.push(&mut inner, EventBody::Session { session_id, launch });
+                    if left_to_holder {
+                        run.push(
+                            &mut inner,
+                            EventBody::Notice {
+                                severity: "warning".into(),
+                                title: "--permissions: left to the window that has this session \
+                                        open"
+                                    .into(),
+                                message: Some(
+                                    "Codeg already had this session open, so its permission \
+                                     requests and questions wait for whoever has it open there"
+                                        .into(),
+                                ),
+                            },
+                        );
+                    }
+                    for notice in notices {
+                        run.push(&mut inner, notice);
+                    }
+                }
+            }
+            match self
+                .manager
+                .send_prompt_linked_with_suffix(
+                    &self.db,
+                    &conn,
+                    prompt.clone(),
+                    Some(target.folder_id),
+                    Some(target.conversation_id),
+                    None,
+                    Vec::new(),
+                )
+                .await
+            {
+                Ok(_) => {
+                    run.inner.lock().await.prompt_sent = true;
+                    let svc = Arc::clone(self);
+                    let pumped = Arc::clone(run);
+                    let pumped_state = Arc::clone(&state);
+                    let conn = conn.clone();
+                    tokio::spawn(async move { svc.pump(pumped, conn, pumped_state, rx).await });
+                    return Ok(());
+                }
+                // A turn got in first (a window's, an automation's): wait for
+                // it as well.
+                Err(crate::acp::error::AcpError::TurnInProgress) => {
+                    let mut inner = run.inner.lock().await;
+                    inner.phase = Phase::Starting;
+                    inner.turns_before_prompt = None;
+                }
+                Err(e) => return Err(CliError::execution("prompt_failed", e.to_string())),
+            }
+        }
+    }
+
+    /// Wait until no turn runs on the connection — a held one, kept open for
+    /// background work, included.
+    async fn until_idle(
+        &self,
+        run: &Run,
+        state: &Arc<RwLock<SessionState>>,
+    ) -> Result<(), CliError> {
+        loop {
+            self.check_stopped(run).await?;
+            if matches!(
+                state.read().await.status,
+                ConnectionStatus::Disconnected | ConnectionStatus::Error
+            ) {
+                return Err(CliError::execution(
+                    "agent_exited",
+                    "the agent process ended before the prompt could be sent",
+                ));
+            }
+            if !is_busy(state).await {
+                return Ok(());
+            }
+            tokio::time::sleep(QUEUE_RECHECK).await;
+        }
+    }
+
+    /// Whether `conn` is the root connection of another run of this service
+    /// that spawned it for itself ([`Hold::Own`]): that run ends it when it
+    /// is over.
+    async fn owned_by_another_run(
+        &self,
+        run: &Run,
+        conn: &str,
+        state: &Arc<RwLock<SessionState>>,
+    ) -> bool {
+        let tagged = state
+            .read()
+            .await
+            .cli_run
+            .as_ref()
+            .map(|t| t.run_id.clone());
+        let Some(other) = tagged
+            .filter(|id| *id != run.id)
+            .and_then(|id| self.run(&id))
+        else {
+            return false;
+        };
+        let inner = other.inner.lock().await;
+        inner.hold == Hold::Own && inner.connection_id.as_deref() == Some(conn)
+    }
+
+    /// Wait until connection `conn` is gone.
+    async fn until_gone(&self, run: &Run, conn: &str) -> Result<(), CliError> {
+        loop {
+            self.check_stopped(run).await?;
+            match self.manager.get_state(conn).await {
+                None => return Ok(()),
+                Some(state) => {
+                    if matches!(
+                        state.read().await.status,
+                        ConnectionStatus::Disconnected | ConnectionStatus::Error
+                    ) {
+                        return Ok(());
+                    }
+                }
+            }
+            tokio::time::sleep(QUEUE_RECHECK).await;
+        }
+    }
+
+    /// `fut`, unless the run is stopped first.
+    async fn unless_stopped<T>(
+        &self,
+        run: &Run,
+        fut: impl std::future::Future<Output = T>,
+    ) -> Result<T, CliError> {
+        tokio::pin!(fut);
+        loop {
+            tokio::select! {
+                done = &mut fut => return Ok(done),
+                _ = tokio::time::sleep(QUEUE_RECHECK) => self.check_stopped(run).await?,
+            }
+        }
+    }
+
+    fn queue_slot(&self, conversation_id: i32) -> Arc<Mutex<()>> {
+        let mut queues = self.queues.lock().expect("queues");
+        // Slots nobody holds or waits for are dropped as others are taken.
+        queues.retain(|_, slot| Arc::strong_count(slot) > 1);
+        Arc::clone(queues.entry(conversation_id).or_default())
+    }
+
+    /// How a `--session` run holds the connection it got. Called under the
+    /// conversation's slot, which a run letting an [`Hold::Opened`]
+    /// connection go takes too.
+    async fn take_hold(
+        &self,
+        conn: &str,
+        resumed: &ResumedConnection,
+        state: &Arc<RwLock<SessionState>>,
+    ) -> Hold {
+        let viewed_at = {
+            let mut s = state.write().await;
+            if resumed.unclaimed {
+                // In use now: no longer a pre-open the lifecycle may close.
+                s.speculative = false;
+            }
+            s.last_viewed_at
+        };
+        let mut opened = self.opened.lock().expect("opened");
+        if let Some(entry) = opened.get_mut(conn) {
+            // Another run opened it and is not done with it yet.
+            entry.runs += 1;
+            return Hold::Opened;
+        }
+        if resumed.existing && !resumed.unclaimed {
+            return Hold::Borrowed;
+        }
+        opened.insert(conn.to_string(), OpenedConnection { runs: 1, viewed_at });
+        Hold::Opened
+    }
+
+    /// Let the run's root connection go, as its [`Hold`] says.
+    async fn let_go(&self, conn: &str, hold: Hold, conversation_id: Option<i32>) {
+        match hold {
+            Hold::Own => {
+                let _ = self.manager.disconnect(conn).await;
+            }
+            Hold::Borrowed => {}
+            Hold::Opened => {
+                // Under the slot: a run taking this connection meanwhile has
+                // either counted itself in already, or comes after.
+                let slot = conversation_id.map(|cid| self.queue_slot(cid));
+                let _slot = match &slot {
+                    Some(slot) => Some(Arc::clone(slot).lock_owned().await),
+                    None => None,
+                };
+                let last = {
+                    let mut opened = self.opened.lock().expect("opened");
+                    match opened.get(conn).map(|entry| entry.runs) {
+                        Some(runs) if runs > 1 => {
+                            if let Some(entry) = opened.get_mut(conn) {
+                                entry.runs = runs - 1;
+                            }
+                            None
+                        }
+                        Some(_) => opened.remove(conn),
+                        None => None,
+                    }
+                };
+                let Some(entry) = last else {
+                    return;
+                };
+                let Some(state) = self.manager.get_state(conn).await else {
+                    return;
+                };
+                // A window that opened the conversation meanwhile shares this
+                // connection: it is the window's now.
+                if state.read().await.last_viewed_at != entry.viewed_at {
+                    return;
+                }
+                // Kept warm, or while background work runs; otherwise ended.
+                let _ = self.manager.release(conn).await;
+            }
+        }
     }
 
     /// A `notice` for each result `submit_result` refuses, until the run
@@ -1082,23 +1960,31 @@ impl CliRunService {
     /// row, and settle the run with the launch's error (unless a stop already
     /// settled it).
     async fn fail_launch(&self, run: &Arc<Run>, err: &CliError) {
-        let (conn, conversation_id, worktree) = {
+        let (conn, conversation_id, worktree, hold, owns_row) = {
             let inner = run.inner.lock().await;
             (
                 inner.connection_id.clone(),
                 inner.conversation_id,
                 inner.worktree.clone(),
+                inner.hold,
+                inner.owns_row(),
             )
         };
         if let Some(conn) = conn {
-            let _ = self.manager.disconnect(&conn).await;
+            self.let_go(&conn, hold, conversation_id).await;
         }
-        if let Some(cid) = conversation_id {
-            self.converge_cancelled(cid).await;
-        } else if let Some(worktree) = worktree {
-            // Nothing ran in it, and no conversation points at it.
-            super::worktree::remove(&worktree).await;
-            run.inner.lock().await.worktree = None;
+        match (conversation_id, worktree) {
+            (Some(cid), _) => {
+                if owns_row {
+                    self.converge_cancelled(cid).await;
+                }
+            }
+            (None, Some(worktree)) => {
+                // Nothing ran in it, and no conversation points at it.
+                super::worktree::remove(&worktree).await;
+                run.inner.lock().await.worktree = None;
+            }
+            (None, None) => {}
         }
         let mut inner = run.inner.lock().await;
         if inner.phase == Phase::Settled {
@@ -1605,6 +2491,10 @@ impl CliRunService {
                 }
                 Err(RecvError::Closed) => {
                     self.connection_lost(&run).await;
+                    // Gone already; this only counts the run out of it.
+                    if run.inner.lock().await.hold == Hold::Opened {
+                        self.let_go_root(&run).await;
+                    }
                     return;
                 }
             };
@@ -1635,6 +2525,11 @@ impl CliRunService {
         conn: &str,
         env: &EventEnvelope,
     ) -> Option<TurnEnd> {
+        // The end of a turn before the run's: a run queued behind it
+        // subscribes before its prompt goes out, and may still hear it.
+        if matches!(env.payload, AcpEvent::TurnComplete { .. }) && !self.is_runs_turn(run).await {
+            return None;
+        }
         match &env.payload {
             AcpEvent::TurnComplete { stop_reason, .. } => {
                 self.settle_turn(run, stop_reason).await;
@@ -1671,6 +2566,35 @@ impl CliRunService {
             }
         }
         None
+    }
+
+    /// Whether the turn that just ended on the root connection is the run's:
+    /// the connection's turn count moved past the one its prompt went out at
+    /// (the state takes an event before it is broadcast).
+    async fn is_runs_turn(&self, run: &Run) -> bool {
+        let (before, state) = {
+            let inner = run.inner.lock().await;
+            (inner.turns_before_prompt, inner.root_state.clone())
+        };
+        match (before, state) {
+            (Some(before), Some(state)) => state.read().await.turns_completed > before,
+            _ => true,
+        }
+    }
+
+    /// The run's root connection, let go as the run holds it.
+    async fn let_go_root(&self, run: &Run) {
+        let (conn, hold, conversation_id) = {
+            let inner = run.inner.lock().await;
+            (
+                inner.connection_id.clone(),
+                inner.hold,
+                inner.conversation_id,
+            )
+        };
+        if let Some(conn) = conn {
+            self.let_go(&conn, hold, conversation_id).await;
+        }
     }
 
     /// The connection ended before its turn did.
@@ -1754,7 +2678,8 @@ impl CliRunService {
                 }
             }
         }
-        let _ = self.manager.disconnect(conn).await;
+        let hold = run.inner.lock().await.hold;
+        self.let_go(conn, hold, conversation_id).await;
     }
 
     /// The fallback's write of a turn's conversation status: one conditional
@@ -2438,7 +3363,7 @@ impl CliRunService {
         // Checked, read and settled under one hold of the run's lock: a turn
         // that ends on its own meanwhile cannot settle in between, leaving
         // this stop to cancel a run that already succeeded.
-        let (conn, conversation_id) = {
+        let stopped = {
             let mut inner = run.inner.lock().await;
             if inner.phase == Phase::Settled {
                 return;
@@ -2465,16 +3390,24 @@ impl CliRunService {
                 pending.filter(|p| !p.is_empty()),
             )
             .await;
-            (inner.connection_id.clone(), inner.conversation_id)
+            (
+                inner.connection_id.clone(),
+                inner.conversation_id,
+                inner.hold,
+                inner.owns_row(),
+            )
         };
-        if let Some(conn) = &conn {
+        let (conn, conversation_id, hold, owns_turn) = stopped;
+        // Only the run's own turn is cancelled: not one a `--session` run was
+        // still waiting behind.
+        if let (Some(conn), true) = (&conn, owns_turn) {
             let _ = self.manager.cancel(&self.db.conn, conn).await;
         }
-        if let Some(cid) = conversation_id {
+        if let (Some(cid), true) = (conversation_id, owns_turn) {
             self.converge_cancelled(cid).await;
         }
         if let Some(conn) = &conn {
-            let _ = self.manager.disconnect(conn).await;
+            self.let_go(conn, hold, conversation_id).await;
         }
     }
 
@@ -2794,13 +3727,70 @@ impl RunInner {
             result: None,
             settled_at: None,
             turns_before_prompt: None,
+            existing_conversation: false,
+            prompt_sent: false,
+            hold: Hold::Own,
         }
+    }
+
+    /// Whether the conversation's row and its running turn are the run's to
+    /// settle and to cancel: a new conversation's always, an existing one's
+    /// once the run's prompt went out.
+    fn owns_row(&self) -> bool {
+        !self.existing_conversation || self.prompt_sent
     }
 }
 
 struct TurnEnd {
     seq: u64,
     stop_reason: String,
+}
+
+/// Where a `--session` run's turn goes, as its launch settled it.
+struct SessionTarget {
+    agent: AgentType,
+    conversation_id: i32,
+    folder_id: i32,
+    session_id: String,
+    working_dir: String,
+    env: BTreeMap<String, String>,
+    /// The run's policy, after its caller's ceiling.
+    policy: PermissionPolicy,
+    narrowed_from: Option<PermissionPolicy>,
+}
+
+/// A connection `--session` runs opened ([`Hold::Opened`]).
+struct OpenedConnection {
+    /// The runs not done with it yet.
+    runs: usize,
+    /// When a window last showed it, as of the first run taking it: a later
+    /// time means a window has it open now.
+    viewed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Whether a turn runs on the connection: one codeg started (its gate is
+/// held), or one the agent runs by itself — a turn held open for background
+/// work reads as prompting until it ends, too.
+async fn is_busy(state: &Arc<RwLock<SessionState>>) -> bool {
+    let s = state.read().await;
+    s.turn_in_flight || s.status == ConnectionStatus::Prompting
+}
+
+/// The `notice` of a run whose `--permissions` its caller narrowed.
+fn narrowed_notice(requested: PermissionPolicy, policy: PermissionPolicy) -> EventBody {
+    EventBody::Notice {
+        severity: "warning".into(),
+        title: format!(
+            "--permissions {} narrowed to {}",
+            requested.as_str(),
+            policy.as_str()
+        ),
+        message: Some(
+            "this run was started from inside another CLI run, and a nested run never gets a \
+             wider policy than the run it came from"
+                .into(),
+        ),
+    }
 }
 
 /// The subtype and error a stop settles a run with.
@@ -3151,6 +4141,53 @@ mod tests {
         /// Whether the agent "was given" `submit_result` when its run has an
         /// `--output-schema` — as codeg-mcp's injection decides.
         result_tool: bool,
+        /// For forks and imports: the database the service uses.
+        db: AppDatabase,
+        /// Sessions a process outside codeg runs (`--session` refuses them).
+        outside: StdMutex<HashSet<String>>,
+        /// The sessions `resume` opened, in order.
+        resumed: StdMutex<Vec<String>>,
+        /// The conversations `fork` forked.
+        forked: StdMutex<Vec<i32>>,
+        /// The workspaces sessions were imported from.
+        imports: StdMutex<Vec<String>>,
+        /// A session the next import "finds" (the workspace is not
+        /// checked): the session id gets a row.
+        importable: StdMutex<Option<(String, String)>>,
+    }
+
+    impl ScriptedLauncher {
+        /// Record the commands `conn` is sent, and answer its setters.
+        fn serve(&self, conn: String, mut rx: tokio::sync::mpsc::Receiver<ConnectionCommand>) {
+            let commands = Arc::clone(&self.commands);
+            let changed = Arc::clone(&self.changed);
+            let answer = Arc::clone(&self.answer);
+            tokio::spawn(async move {
+                while let Some(cmd) = rx.recv().await {
+                    commands
+                        .lock()
+                        .unwrap()
+                        .push((conn.clone(), describe(&cmd)));
+                    changed.notify_waiters();
+                    match cmd {
+                        ConnectionCommand::SetConfigOption { ref reply, .. }
+                        | ConnectionCommand::SetMode { ref reply, .. }
+                            if reply.is_some() =>
+                        {
+                            let outcome = answer(&cmd);
+                            match cmd {
+                                ConnectionCommand::SetConfigOption { reply, .. }
+                                | ConnectionCommand::SetMode { reply, .. } => {
+                                    let _ = reply.expect("checked").send(outcome);
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
     }
 
     fn describe(cmd: &ConnectionCommand) -> String {
@@ -3192,8 +4229,131 @@ mod tests {
         async fn environment(
             &self,
             _agent: AgentType,
+            _session: Option<&str>,
         ) -> Result<BTreeMap<String, String>, CliError> {
             Ok(BTreeMap::new())
+        }
+
+        /// As the manager's: a connection bound to the conversation or open
+        /// on its session is handed back; else a new one "resumes" it.
+        async fn resume(&self, target: ResumeTarget) -> Result<ResumedConnection, CliError> {
+            self.resumed.lock().unwrap().push(target.session_id.clone());
+            let existing = match self
+                .manager
+                .find_connection_by_conversation_id(target.conversation_id)
+                .await
+            {
+                Some(id) => Some(id),
+                None => {
+                    self.manager
+                        .find_connection_by_external_id(&target.session_id, target.agent)
+                        .await
+                }
+            };
+            if let Some(id) = existing {
+                let state = self.manager.get_state(&id).await.expect("state");
+                let s = state.read().await;
+                if !matches!(
+                    s.status,
+                    ConnectionStatus::Disconnected | ConnectionStatus::Error
+                ) {
+                    return Ok(ResumedConnection {
+                        connection_id: id.clone(),
+                        existing: true,
+                        unclaimed: s.parked || s.speculative,
+                    });
+                }
+            }
+            let id = format!("conn-{}", self.spawned.lock().unwrap().len() + 1);
+            let rx = self
+                .manager
+                .insert_test_connection_live(
+                    &id,
+                    target.agent,
+                    Some(PathBuf::from(&target.working_dir)),
+                    target.emitter,
+                )
+                .await;
+            {
+                let state = self.manager.get_state(&id).await.expect("state");
+                let mut s = state.write().await;
+                s.external_id = Some(target.session_id.clone());
+                s.config_options = self.options.clone();
+                s.selectors_ready = true;
+            }
+            self.spawned.lock().unwrap().push(id.clone());
+            self.serve(id.clone(), rx);
+            Ok(ResumedConnection {
+                connection_id: id,
+                existing: false,
+                unclaimed: false,
+            })
+        }
+
+        async fn outside_writer(
+            &self,
+            _agent: AgentType,
+            session_id: &str,
+            _env: &BTreeMap<String, String>,
+        ) -> Option<OutsideWriter> {
+            self.outside
+                .lock()
+                .unwrap()
+                .contains(session_id)
+                .then_some(OutsideWriter {
+                    pid: 4242,
+                    started_at: None,
+                    status: Some("busy".into()),
+                })
+        }
+
+        /// A new row on a copy of the session, as the sidebar's Fork leaves.
+        async fn fork(
+            &self,
+            conversation_id: i32,
+            _emitter: EventEmitter,
+        ) -> Result<ForkToNewConversationInfo, CliError> {
+            self.forked.lock().unwrap().push(conversation_id);
+            let source = conversation_service::get_by_id(&self.db.conn, conversation_id)
+                .await
+                .expect("the source row");
+            let original = source.external_id.clone().expect("a session");
+            let forked_session_id = format!("{original}-fork");
+            let row = conversation_service::create(
+                &self.db.conn,
+                source.folder_id,
+                source.agent_type,
+                Some("[Fork] the original".into()),
+                None,
+            )
+            .await
+            .expect("the fork's row");
+            set_external_id(&self.db, row.id, &forked_session_id).await;
+            Ok(ForkToNewConversationInfo {
+                forked_session_id,
+                original_session_id: original,
+                conversation_id: row.id,
+                folder_id: source.folder_id,
+                title: Some("[Fork] the original".into()),
+            })
+        }
+
+        async fn import_sessions(&self, folder_id: i32, path: &str) -> Result<(), CliError> {
+            self.imports.lock().unwrap().push(path.to_string());
+            let found = self.importable.lock().unwrap().clone();
+            if let Some((_, session)) = found {
+                let row = conversation_service::create(
+                    &self.db.conn,
+                    folder_id,
+                    AgentType::ClaudeCode,
+                    None,
+                    None,
+                )
+                .await
+                .expect("the imported row");
+                set_external_id(&self.db, row.id, &session).await;
+            }
+            Ok(())
         }
 
         async fn spawn(
@@ -3210,7 +4370,7 @@ mod tests {
                 let _ = gate.acquire().await.expect("gate").forget();
             }
             let id = format!("conn-{}", self.spawned.lock().unwrap().len() + 1);
-            let mut rx = self
+            let rx = self
                 .manager
                 .insert_test_connection_live(&id, agent, Some(PathBuf::from(working_dir)), emitter)
                 .await;
@@ -3230,37 +4390,22 @@ mod tests {
                 }
             }
             self.spawned.lock().unwrap().push(id.clone());
-            let commands = Arc::clone(&self.commands);
-            let changed = Arc::clone(&self.changed);
-            let answer = Arc::clone(&self.answer);
-            let conn = id.clone();
-            tokio::spawn(async move {
-                while let Some(cmd) = rx.recv().await {
-                    commands
-                        .lock()
-                        .unwrap()
-                        .push((conn.clone(), describe(&cmd)));
-                    changed.notify_waiters();
-                    match cmd {
-                        ConnectionCommand::SetConfigOption { ref reply, .. }
-                        | ConnectionCommand::SetMode { ref reply, .. }
-                            if reply.is_some() =>
-                        {
-                            let outcome = answer(&cmd);
-                            match cmd {
-                                ConnectionCommand::SetConfigOption { reply, .. }
-                                | ConnectionCommand::SetMode { reply, .. } => {
-                                    let _ = reply.expect("checked").send(outcome);
-                                }
-                                _ => unreachable!(),
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            });
+            self.serve(id.clone(), rx);
             Ok(id)
         }
+    }
+
+    /// Bind row `conversation_id` to agent session `external_id`.
+    async fn set_external_id(db: &AppDatabase, conversation_id: i32, external_id: &str) {
+        use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+        let row = conversation::Entity::find_by_id(conversation_id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .expect("row");
+        let mut active = row.into_active_model();
+        active.external_id = Set(Some(external_id.to_string()));
+        active.update(&db.conn).await.expect("bound");
     }
 
     struct Harness {
@@ -3305,6 +4450,14 @@ mod tests {
                 gate: script.gate,
                 dead_on_arrival: script.dead_on_arrival,
                 result_tool: script.result_tool,
+                db: AppDatabase {
+                    conn: db.conn.clone(),
+                },
+                outside: StdMutex::new(HashSet::new()),
+                resumed: StdMutex::new(Vec::new()),
+                forked: StdMutex::new(Vec::new()),
+                imports: StdMutex::new(Vec::new()),
+                importable: StdMutex::new(None),
             });
             let svc = CliRunService::with_launcher(
                 &db,
@@ -3351,6 +4504,8 @@ mod tests {
                 open: false,
                 worktree: None,
                 output_schema: None,
+                session: None,
+                fork: false,
             }
         }
 
@@ -3432,13 +4587,119 @@ mod tests {
         }
 
         async fn row_status(&self, conversation_id: i32) -> ConversationStatus {
+            self.row(conversation_id).await.status
+        }
+
+        async fn row(&self, conversation_id: i32) -> conversation::Model {
             use sea_orm::EntityTrait;
             conversation::Entity::find_by_id(conversation_id)
                 .one(&self.db.conn)
                 .await
                 .unwrap()
                 .expect("row")
-                .status
+        }
+
+        async fn row_count(&self) -> usize {
+            use sea_orm::EntityTrait;
+            conversation::Entity::find()
+                .all(&self.db.conn)
+                .await
+                .unwrap()
+                .len()
+        }
+
+        fn workspace_path(&self) -> String {
+            self.workspace.path().to_string_lossy().into_owned()
+        }
+
+        /// A conversation in the workspace, on agent session `session`.
+        async fn conversation(&self, session: &str) -> i32 {
+            let folder =
+                folder_service::ensure_folder_for_path(&self.db.conn, &self.workspace_path())
+                    .await
+                    .expect("folder");
+            let row = conversation_service::create(
+                &self.db.conn,
+                folder.id,
+                AgentType::ClaudeCode,
+                Some("the worker".into()),
+                None,
+            )
+            .await
+            .expect("row");
+            set_external_id(&self.db, row.id, session).await;
+            row.id
+        }
+
+        /// `--session SESSION --permissions allow`.
+        fn session_request(&self, run_id: &str, session: &str) -> StartRequest {
+            StartRequest {
+                agent: None,
+                session: Some(session.to_string()),
+                ..self.request(run_id, PermissionPolicy::Allow)
+            }
+        }
+
+        async fn start_with(&self, edit: impl FnOnce(&mut StartRequest)) -> StartResponse {
+            let run_id = self.svc.reserve().expect("reserve").run_id;
+            let mut req = self.request(&run_id, PermissionPolicy::Allow);
+            req.agent = None;
+            edit(&mut req);
+            self.svc.start(req).await.expect("the run starts")
+        }
+
+        async fn start_session(&self, session: &str) -> StartResponse {
+            let run_id = self.svc.reserve().expect("reserve").run_id;
+            self.svc
+                .start(self.session_request(&run_id, session))
+                .await
+                .expect("the run starts")
+        }
+
+        /// A window's connection on conversation `conversation_id`: bound to
+        /// it with its session open, and running a turn when `busy`.
+        async fn tab(&self, id: &str, conversation_id: i32, session: &str, busy: bool) {
+            let rx = self
+                .manager
+                .insert_test_connection_live(
+                    id,
+                    AgentType::ClaudeCode,
+                    Some(self.workspace.path().to_path_buf()),
+                    self.emitter.clone(),
+                )
+                .await;
+            {
+                let state = self.state(id).await;
+                let mut s = state.write().await;
+                s.conversation_id = Some(conversation_id);
+                s.external_id = Some(session.to_string());
+                s.selectors_ready = true;
+                s.last_viewed_at = Some(chrono::Utc::now());
+                if busy {
+                    s.turn_in_flight = true;
+                    s.status = ConnectionStatus::Prompting;
+                }
+            }
+            self.launcher.serve(id.to_string(), rx);
+        }
+
+        /// The turn on `conn` ends, as the connection loop ends one.
+        async fn end_turn(&self, conn: &str) {
+            self.emit(conn, turn_complete("end_turn")).await;
+            self.emit(
+                conn,
+                AcpEvent::StatusChanged {
+                    status: ConnectionStatus::Connected,
+                },
+            )
+            .await;
+        }
+
+        fn prompts(&self, conn: &str) -> Vec<String> {
+            self.commands(conn)
+                .into_iter()
+                .filter(|c| c.starts_with("prompt:"))
+                .collect()
         }
     }
 
@@ -4805,5 +6066,299 @@ mod tests {
         assert_eq!(shell_word("code-reviewer"), "code-reviewer");
         assert_eq!(shell_word("Code Reviewer"), "'Code Reviewer'");
         assert_eq!(shell_word("it's"), r"'it'\''s'");
+    }
+
+    // ── `--session` and `--fork` ─────────────────────────────────────────────
+
+    /// The run is the next turn of the conversation: no new row, the turn on
+    /// a connection that resumed its session, and that connection let go
+    /// once the run is over, since nobody else holds it.
+    #[tokio::test]
+    async fn a_session_run_is_the_next_turn_of_its_conversation() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        let started = h.start_session("sess-1").await;
+        assert_eq!(started.conversation_id, cid);
+        assert_eq!(started.link, format!("codeg://session/{cid}"));
+        assert_eq!(h.launcher.resumed.lock().unwrap().clone(), ["sess-1"]);
+        h.until_command("conn-1", "prompt:review it").await;
+
+        h.emit("conn-1", reply("done")).await;
+        h.end_turn("conn-1").await;
+        let events = h.drain(&started.run_id).await;
+        assert_eq!(
+            types(&events),
+            ["init", "session", "message_delta", "result"]
+        );
+        let result = result_of(&events);
+        assert_eq!(result.subtype, Subtype::Success);
+        assert_eq!(result.result.as_deref(), Some("done"));
+        assert_eq!(result.conversation_id, Some(cid));
+        assert_eq!(result.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(h.row_count().await, 1, "no conversation of its own");
+        h.until_command("conn-1", "disconnect").await;
+        assert_eq!(h.row_status(cid).await, ConversationStatus::PendingReview);
+    }
+
+    /// While a window runs a turn on the session, the run waits for it, as a
+    /// message queued in the composer does — and leaves the window's
+    /// connection, and its cards, to the window.
+    #[tokio::test]
+    async fn a_session_run_queues_behind_the_turn_a_window_is_running() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        h.tab("tab", cid, "sess-1", true).await;
+        // By the conversation's id this time.
+        let started = h.start_session(&cid.to_string()).await;
+        assert_eq!(started.conversation_id, cid);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(h.prompts("tab").is_empty(), "nothing goes in mid-turn");
+        assert!(
+            h.launcher.spawned.lock().unwrap().is_empty(),
+            "no second agent for the session"
+        );
+
+        h.end_turn("tab").await;
+        h.until_command("tab", "prompt:review it").await;
+        h.emit("tab", reply("after you")).await;
+        h.end_turn("tab").await;
+        let events = h.drain(&started.run_id).await;
+        assert_eq!(
+            types(&events),
+            [
+                "init",
+                "notice",
+                "session",
+                "notice",
+                "message_delta",
+                "result"
+            ]
+        );
+        assert!(
+            matches!(&events[1].body, EventBody::Notice { title, .. } if title.starts_with("queued")),
+            "{:?}",
+            events[1]
+        );
+        let result = result_of(&events);
+        assert_eq!(result.subtype, Subtype::Success);
+        assert_eq!(result.result.as_deref(), Some("after you"));
+
+        // A card on the window's connection is the window's to answer.
+        let held = h.svc.run(&started.run_id).expect("kept");
+        assert_eq!(held.inner.lock().await.policy, PermissionPolicy::Wait);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let commands = h.commands("tab");
+        assert!(
+            !commands.iter().any(|c| c == "disconnect" || c == "cancel"),
+            "the window's connection stays the window's: {commands:?}"
+        );
+    }
+
+    /// A session another process runs is refused before anything happens.
+    #[tokio::test]
+    async fn a_session_another_process_runs_is_refused() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        h.launcher
+            .outside
+            .lock()
+            .unwrap()
+            .insert("sess-1".to_string());
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let err = h
+            .svc
+            .start(h.session_request(&run_id, "sess-1"))
+            .await
+            .expect_err("refused");
+        assert_eq!(err.body.subtype, Subtype::ErrorDuringExecution);
+        assert_eq!(err.body.error.code, "session_running_elsewhere");
+        assert!(
+            err.body.error.message.contains("pid 4242"),
+            "{:?}",
+            err.body
+        );
+        assert!(
+            h.launcher.resumed.lock().unwrap().is_empty(),
+            "never opened"
+        );
+        let row = h.row(cid).await;
+        let result = result_of(&h.drain(&run_id).await);
+        assert_eq!(result.error.unwrap().code, "session_running_elsewhere");
+        assert_eq!(row.status, h.row_status(cid).await, "the row as it was");
+    }
+
+    /// A process that takes the session up while the run waits its turn is
+    /// noticed before the prompt goes out.
+    #[tokio::test]
+    async fn an_outside_writer_that_comes_while_the_run_waits_stops_it() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        h.tab("tab", cid, "sess-1", true).await;
+        let started = h.start_session("sess-1").await;
+        h.launcher
+            .outside
+            .lock()
+            .unwrap()
+            .insert("sess-1".to_string());
+        h.end_turn("tab").await;
+        let result = result_of(&h.drain(&started.run_id).await);
+        assert_eq!(result.error.unwrap().code, "session_running_elsewhere");
+        assert!(h.prompts("tab").is_empty());
+    }
+
+    /// `--fork`: the run's turn goes to a new conversation forked from the
+    /// original, which stays as it was.
+    #[tokio::test]
+    async fn a_fork_run_continues_a_fork_and_leaves_the_original() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        let before = h.row(cid).await;
+        let started = h
+            .start_with(|req| {
+                req.session = Some("sess-1".into());
+                req.fork = true;
+                req.title = Some("round 2".into());
+            })
+            .await;
+        assert_ne!(started.conversation_id, cid);
+        assert_eq!(h.launcher.forked.lock().unwrap().clone(), [cid]);
+        assert_eq!(h.launcher.resumed.lock().unwrap().clone(), ["sess-1-fork"]);
+        h.until_command("conn-1", "prompt:review it").await;
+        h.end_turn("conn-1").await;
+        let result = result_of(&h.drain(&started.run_id).await);
+        assert_eq!(result.subtype, Subtype::Success);
+        assert_eq!(result.conversation_id, Some(started.conversation_id));
+        assert_eq!(result.session_id.as_deref(), Some("sess-1-fork"));
+        let fork = h.row(started.conversation_id).await;
+        assert_eq!(fork.title.as_deref(), Some("round 2"));
+        assert!(fork.title_locked);
+        let after = h.row(cid).await;
+        assert_eq!(after.status, before.status);
+        assert_eq!(after.external_id, before.external_id);
+    }
+
+    /// A run stopped while it waits its turn never touches the turn it was
+    /// waiting behind, nor the conversation's row.
+    #[tokio::test]
+    async fn a_queued_run_that_is_cancelled_leaves_the_running_turn_alone() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        h.tab("tab", cid, "sess-1", true).await;
+        let status = h.row_status(cid).await;
+        let started = h.start_session("sess-1").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        h.svc
+            .cancel(&started.run_id, CancelReason::Timeout)
+            .await
+            .unwrap();
+        let result = result_of(&h.drain(&started.run_id).await);
+        assert_eq!(result.subtype, Subtype::ErrorTimeout);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let commands = h.commands("tab");
+        assert!(
+            !commands
+                .iter()
+                .any(|c| c == "cancel" || c == "disconnect" || c.starts_with("prompt:")),
+            "{commands:?}"
+        );
+        assert_eq!(h.row_status(cid).await, status);
+        assert!(
+            h.state("tab").await.read().await.turn_in_flight,
+            "still running"
+        );
+    }
+
+    /// Two runs on one conversation go one after the other, on one
+    /// connection, which is let go after the second.
+    #[tokio::test]
+    async fn session_runs_on_one_conversation_go_one_at_a_time() {
+        let h = Harness::new().await;
+        let cid = h.conversation("sess-1").await;
+        let first = h.start_session("sess-1").await;
+        h.until_command("conn-1", "prompt:review it").await;
+        let second = h
+            .start_with(|req| {
+                req.session = Some("sess-1".into());
+                req.prompt = vec![PromptBlock::Text {
+                    text: "and then".into(),
+                }];
+            })
+            .await;
+        assert_eq!(second.conversation_id, cid);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(h.prompts("conn-1").len(), 1, "the second waits its turn");
+
+        h.emit("conn-1", reply("one")).await;
+        h.end_turn("conn-1").await;
+        assert_eq!(
+            result_of(&h.drain(&first.run_id).await).result.as_deref(),
+            Some("one")
+        );
+        h.until_command("conn-1", "prompt:and then").await;
+        assert!(
+            !h.commands("conn-1").iter().any(|c| c == "disconnect"),
+            "not let go while the second uses it"
+        );
+        h.emit("conn-1", reply("two")).await;
+        h.end_turn("conn-1").await;
+        let second_result = result_of(&h.drain(&second.run_id).await);
+        assert_eq!(second_result.result.as_deref(), Some("two"));
+        h.until_command("conn-1", "disconnect").await;
+        assert_eq!(h.launcher.spawned.lock().unwrap().len(), 1, "one agent");
+    }
+
+    /// A session codeg has not listed yet is imported from the workspace and
+    /// found; one that is nowhere is a usage error.
+    #[tokio::test]
+    async fn an_unlisted_session_is_imported_from_the_workspace() {
+        let h = Harness::new().await;
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let err = h
+            .svc
+            .start(h.session_request(&run_id, "nowhere"))
+            .await
+            .expect_err("unknown");
+        assert_eq!(err.body.subtype, Subtype::ErrorUsage);
+        assert_eq!(err.body.error.code, "unknown_session");
+        assert_eq!(h.launcher.imports.lock().unwrap().len(), 1, "looked once");
+
+        *h.launcher.importable.lock().unwrap() = Some((String::new(), "sess-new".into()));
+        let started = h.start_session("sess-new").await;
+        h.until_command("conn-1", "prompt:review it").await;
+        assert_eq!(
+            h.row(started.conversation_id).await.external_id.as_deref(),
+            Some("sess-new")
+        );
+    }
+
+    /// What does not go with `--session` is refused before anything happens.
+    #[tokio::test]
+    async fn a_session_run_refuses_what_its_conversation_decides() {
+        let h = Harness::new().await;
+        h.conversation("sess-1").await;
+        type Edit = Box<dyn Fn(&mut StartRequest)>;
+        let cases: Vec<(&str, Edit)> = vec![
+            (
+                "session_decides_agent",
+                Box::new(|r: &mut StartRequest| r.agent = Some("codex".into())),
+            ),
+            (
+                "session_option_unsupported",
+                Box::new(|r: &mut StartRequest| r.worktree = Some(String::new())),
+            ),
+            (
+                "session_option_unsupported",
+                Box::new(|r: &mut StartRequest| r.title = Some("x".into())),
+            ),
+        ];
+        for (code, edit) in cases {
+            let run_id = h.svc.reserve().unwrap().run_id;
+            let mut req = h.session_request(&run_id, "sess-1");
+            edit(&mut req);
+            let err = h.svc.start(req).await.expect_err("refused");
+            assert_eq!(err.body.subtype, Subtype::ErrorUsage, "{code}");
+            assert_eq!(err.body.error.code, code);
+        }
+        assert!(h.launcher.resumed.lock().unwrap().is_empty());
     }
 }
