@@ -31,6 +31,13 @@
 //! and hands the Codex reading it gets on the way back here
 //! ([`observe_codex_live_snapshot`]), so the bars move as soon as a reset
 //! lands.
+//!
+//! * **Grok — asked.** Grok answers its own `_x.ai/billing` ACP method with
+//!   the plan's credit use for the current period and its pay-as-you-go and
+//!   prepaid balances. Asking means starting `grok agent stdio` for a moment,
+//!   so only the Subscription usage page does it ([`providers`]); the newest
+//!   answer is kept here ([`observe_grok_snapshot`]) and rides every report,
+//!   which is how the status bar shows it too.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -65,6 +72,7 @@ const PERSISTED_VERSION: u32 = 1;
 pub enum PlanUsageAgent {
     ClaudeCode,
     Codex,
+    Grok,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -89,6 +97,8 @@ pub enum PlanUsageSource {
     Transcript,
     /// A live reading saved before codeg last restarted, not yet superseded.
     Saved,
+    /// Asked of the agent through its own method (Grok's `_x.ai/billing`).
+    Asked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +120,38 @@ pub struct PlanUsageWindow {
     pub observed_at: Option<i64>,
 }
 
+/// What a balance is counted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanUsageBalanceUnit {
+    /// US dollars.
+    Usd,
+    /// The provider's own credits (Codex's), not money.
+    Credits,
+}
+
+/// Money or credits beside the windows: Grok's pay-as-you-go spending and
+/// prepaid credits, Codex's purchased credits. Only what the source states
+/// is filled; nothing is derived.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanUsageBalance {
+    /// `pay_as_you_go` and `prepaid` (Grok), `credits` (Codex).
+    pub id: String,
+    pub unit: PlanUsageBalanceUnit,
+    /// What is left to spend.
+    #[serde(default)]
+    pub remaining: Option<f64>,
+    /// Spent so far against `limit`.
+    #[serde(default)]
+    pub used: Option<f64>,
+    /// The cap `used` counts against; `0` allows none.
+    #[serde(default)]
+    pub limit: Option<f64>,
+    /// No cap at all.
+    #[serde(default)]
+    pub unlimited: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanUsageSnapshot {
     pub agent: PlanUsageAgent,
@@ -120,6 +162,9 @@ pub struct PlanUsageSnapshot {
     /// Epoch seconds the newest numbers were observed at.
     pub observed_at: i64,
     pub source: PlanUsageSource,
+    /// Balances the source states beside its windows; empty for most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub balances: Vec<PlanUsageBalance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -343,6 +388,7 @@ pub(crate) fn merge_claude_snapshot(
         status: update.status.or_else(|| previous.and_then(|s| s.status)),
         observed_at,
         source: PlanUsageSource::Live,
+        balances: Vec::new(),
     }
 }
 
@@ -678,6 +724,42 @@ pub(crate) fn codex_snapshot_from_rate_limits(
         status: limited.then(|| "limited".to_string()),
         observed_at,
         source: PlanUsageSource::Transcript,
+        balances: codex_credits(rate_limits.get("credits")).into_iter().collect(),
+    })
+}
+
+/// A number Codex may write as a JSON number or as a decimal string
+/// (`"balance": "0"`).
+fn number_or_string(value: &Value) -> Option<f64> {
+    let n = match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }?;
+    n.is_finite().then_some(n)
+}
+
+/// Codex's purchased credits (`rate_limits.credits: {has_credits,
+/// unlimited, balance}`). Left out for an account that has none and can't
+/// buy past its plan — the usual case, and nothing to show.
+fn codex_credits(credits: Option<&Value>) -> Option<PlanUsageBalance> {
+    let credits = credits.filter(|v| v.is_object())?;
+    let unlimited = credits.get("unlimited").and_then(Value::as_bool) == Some(true);
+    let has_credits = credits.get("has_credits").and_then(Value::as_bool) == Some(true);
+    let balance = credits
+        .get("balance")
+        .and_then(number_or_string)
+        .map(|b| b.max(0.0));
+    if !unlimited && !has_credits && balance.is_none_or(|b| b <= 0.0) {
+        return None;
+    }
+    Some(PlanUsageBalance {
+        id: "credits".into(),
+        unit: PlanUsageBalanceUnit::Credits,
+        remaining: if unlimited { None } else { balance },
+        used: None,
+        limit: None,
+        unlimited,
     })
 }
 
@@ -843,6 +925,27 @@ async fn codex_scan(force: bool) -> CodexScan {
     scan
 }
 
+// ─── Grok (asked) ───────────────────────────────────────────────────────
+
+/// The newest answer Grok gave its billing method. Process-wide, like the
+/// limits it describes; filled by [`providers`] when the page asks.
+static GROK_STORE: Mutex<Option<PlanUsageSnapshot>> = Mutex::new(None);
+
+/// Keep a Grok reading and push it to every window.
+pub fn observe_grok_snapshot(emitter: &EventEmitter, snapshot: PlanUsageSnapshot) {
+    *GROK_STORE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(snapshot.clone());
+    emit_event(emitter, PLAN_USAGE_CHANGED_EVENT, &snapshot);
+}
+
+pub(crate) fn grok_snapshot() -> Option<PlanUsageSnapshot> {
+    GROK_STORE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
 // ─── Entry points ───────────────────────────────────────────────────────
 
 /// Every agent's latest plan usage. `force` skips the Codex cache (the
@@ -851,7 +954,7 @@ async fn codex_scan(force: bool) -> CodexScan {
 pub async fn get_plan_usage_core(force: bool) -> Result<PlanUsageReport, AppCommandError> {
     let (codex, pool) = tokio::join!(codex_scan(force), usage_pool::report_reading(force));
     let codex_snapshot = newest_codex_snapshot(codex.snapshot, codex_live_snapshot());
-    let snapshots = [claude_snapshot(), codex_snapshot]
+    let snapshots = [claude_snapshot(), codex_snapshot, grok_snapshot()]
         .into_iter()
         .flatten()
         .collect();
@@ -868,6 +971,9 @@ pub async fn get_plan_usage_core(force: bool) -> Result<PlanUsageReport, AppComm
 pub async fn get_plan_usage(force: Option<bool>) -> Result<PlanUsageReport, AppCommandError> {
     get_plan_usage_core(force.unwrap_or(false)).await
 }
+
+pub(crate) mod grok;
+pub mod providers;
 
 #[cfg(test)]
 mod tests {
@@ -1335,6 +1441,89 @@ mod tests {
             read_tail(&path, 1_000).unwrap(),
             "first line\nsecond\nthird\n"
         );
+    }
+
+    #[test]
+    fn codex_credits_show_only_when_there_are_some() {
+        let limits = |credits: Value| {
+            json!({
+                "primary": {"used_percent": 28.0, "window_minutes": 10080, "resets_at": 1_796_158_811},
+                "credits": credits,
+                "plan_type": "prolite",
+            })
+        };
+        // The usual account: no credits, none to buy past the plan.
+        let s = codex_snapshot_from_rate_limits(
+            &limits(json!({"has_credits": false, "unlimited": false, "balance": "0"})),
+            1,
+        )
+        .unwrap();
+        assert!(s.balances.is_empty());
+
+        let s = codex_snapshot_from_rate_limits(
+            &limits(json!({"has_credits": true, "unlimited": false, "balance": "125.5"})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            s.balances,
+            vec![PlanUsageBalance {
+                id: "credits".into(),
+                unit: PlanUsageBalanceUnit::Credits,
+                remaining: Some(125.5),
+                used: None,
+                limit: None,
+                unlimited: false,
+            }]
+        );
+
+        let s = codex_snapshot_from_rate_limits(
+            &limits(json!({"has_credits": true, "unlimited": true, "balance": null})),
+            1,
+        )
+        .unwrap();
+        assert!(s.balances[0].unlimited);
+        assert_eq!(s.balances[0].remaining, None);
+
+        // A numeric balance, and no credits object at all.
+        let s = codex_snapshot_from_rate_limits(
+            &limits(json!({"has_credits": false, "balance": 40})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(s.balances[0].remaining, Some(40.0));
+        let s = codex_snapshot_from_rate_limits(&limits(json!(null)), 1).unwrap();
+        assert!(s.balances.is_empty());
+    }
+
+    #[test]
+    fn a_grok_reading_rides_the_report() {
+        let snapshot = grok::snapshot_from_billing(
+            &json!({"config": {"creditUsagePercent": 64.0, "prepaidBalance": {"val": 250}}}),
+            11,
+        )
+        .unwrap();
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["agent"], "grok");
+        assert_eq!(value["source"], "asked");
+        assert_eq!(
+            value["balances"],
+            json!([{
+                "id": "prepaid",
+                "unit": "usd",
+                "remaining": 2.5,
+                "used": null,
+                "limit": null,
+                "unlimited": false,
+            }])
+        );
+        // A snapshot saved before balances existed still reads.
+        let older: PlanUsageSnapshot = serde_json::from_value(json!({
+            "agent": "codex", "windows": [], "plan_label": null, "status": null,
+            "observed_at": 1, "source": "transcript",
+        }))
+        .unwrap();
+        assert!(older.balances.is_empty());
     }
 
     #[test]

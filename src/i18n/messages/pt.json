@@ -8361,7 +8361,7 @@
   },
   "PlanUsage": {
     "title": "Uso da assinatura",
-    "subtitle": "Quanto dos limites dos seus planos do Claude Code e do Codex já foi usado e quanto resta.",
+    "subtitle": "Quanto dos limites dos seus planos do Claude Code, Codex e Grok já foi usado e quanto resta.",
     "refresh": "Atualizar",
     "loadFailed": "Não foi possível carregar o uso",
     "privacyNote": "Os dados vêm dos próprios agentes: o Claude Code informa seus limites durante um turno no codeg, e o Codex os registra nos logs de sessão. O codeg nunca faz login em nenhum provedor nem lê suas credenciais.",
@@ -8385,7 +8385,8 @@
       "claudeLive": "Dos turnos do Claude Code no codeg",
       "claudeSaved": "Última leitura salva antes de o codeg reiniciar",
       "codexLog": "Do log de sessão mais recente do Codex",
-      "codexLive": "Lido diretamente do Codex"
+      "codexLive": "Lido diretamente do Codex",
+      "grokAsked": "Consultado ao próprio Grok, pela sua própria leitura de faturamento"
     },
     "window": {
       "session5h": "Sessão de 5 horas",
@@ -8394,7 +8395,10 @@
       "weeklyModel": "Semanal · {model}",
       "weeklyWithExtra": "Semanal, incl. uso adicional",
       "extraUsage": "Uso adicional",
-      "other": "Janela {label}"
+      "other": "Janela {label}",
+      "monthly": "Mensal",
+      "daily": "Diário",
+      "creditPeriod": "Período atual"
     },
     "empty": {
       "claudeTitle": "Ainda sem leitura",
@@ -8402,7 +8406,9 @@
       "codexNoSessionsTitle": "Nenhuma sessão do Codex encontrada",
       "codexNoSessionsHint": "Procuramos em {dir}. Os limites aparecem aqui depois que você usar o Codex.",
       "codexNoLimitsTitle": "Nenhum limite nas sessões recentes do Codex",
-      "codexNoLimitsHint": "O Codex só registra os limites do plano quando você entra com o ChatGPT; sessões com chave de API não os informam."
+      "codexNoLimitsHint": "O Codex só registra os limites do plano quando você entra com o ChatGPT; sessões com chave de API não os informam.",
+      "grokTitle": "Ainda sem leitura",
+      "grokHint": "Abra Uso da assinatura para consultar o Grok sobre o uso do plano."
     },
     "preview": {
       "percent": "{percent}%",
@@ -8645,6 +8651,46 @@
         "elsewhere": "O Claude oferece as redefinições do limite de uso no app de terminal do Claude Code e em claude.ai.",
         "open": "Abrir o uso em claude.ai",
         "hint": "Ou execute <code>/limit-reset</code> no Claude Code."
+      }
+    },
+    "balance": {
+      "payg": "Pagamento por uso",
+      "paygOff": "Desativado",
+      "paygUsed": "{used} de {limit} usados",
+      "left": "Restam {amount}",
+      "prepaid": "Créditos pré-pagos",
+      "none": "Nenhum",
+      "credits": "Créditos",
+      "unlimited": "Ilimitados"
+    },
+    "grok": {
+      "privacyNote": "O Grok é consultado pelo seu próprio método de faturamento: o codeg inicia o Grok por um instante, e o Grok entra com o próprio login.",
+      "asking": "Consultando o Grok…",
+      "askingHint": "O Grok é iniciado por um instante para ler o uso do plano.",
+      "notSignedInTitle": "O Grok não está conectado",
+      "notSignedInHint": "Entre no Grok nesta máquina (execute grok login) e atualize.",
+      "teamTitle": "Gerenciado pela sua equipe",
+      "teamHint": "Sua equipe mede o uso do Grok, por isso o Grok não mostra aqui o uso do plano.",
+      "unsupportedTitle": "Este Grok não informa o uso",
+      "unsupportedHint": "Esta versão do Grok não tem leitura de faturamento. Atualize o Grok e depois atualize a página.",
+      "notInstalledTitle": "O Grok não está instalado",
+      "notInstalledHint": "Instale o Grok em Configurações, Agentes.",
+      "failedTitle": "Não foi possível consultar o Grok",
+      "failedHint": "O Grok respondeu: {message}",
+      "failedHintBare": "Tente Atualizar daqui a pouco.",
+      "olderReading": "{problem} há {duration}. Mostrando a última resposta."
+    },
+    "unreported": {
+      "title": "Outras assinaturas",
+      "hint": "Agentes que o codeg executou nos últimos 30 dias e que não informam a outros apps os limites nem o saldo do plano. O uso mostrado é a contagem do próprio codeg a partir dos registros de sessão.",
+      "unknown": "Limites desconhecidos",
+      "usage": "{week} tokens em 7 dias · {month} em 30 dias · {sessions, plural, one {# sessão} other {# sessões}}",
+      "lastUsed": "último uso há {duration}",
+      "reason": {
+        "pi": "O Pi usa chaves de API dos provedores, e nenhum deles informa saldo pelo Pi. Confira o console de cada provedor.",
+        "gemini": "O Gemini CLI mostra sua cota só na própria tela /stats e não a informa a outros apps.",
+        "opencode": "O OpenCode não informa a outros apps os limites nem o saldo dos seus provedores.",
+        "other": "Este agente não informa a outros apps os limites nem o saldo do plano."
       }
     }
   },

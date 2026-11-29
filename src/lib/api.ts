@@ -277,6 +277,7 @@ import type {
   PlanUsagePool,
   PlanUsagePoolReserve,
   PlanUsageReport,
+  ProviderUsageReport,
   PlanUsageSnapshot,
   UseLimitResetResult,
   ClaudeAuthStatus,
@@ -4957,6 +4958,20 @@ export const PLAN_USAGE_CHANGED_EVENT = "plan-usage://changed"
  *  Codex session logs instead of reusing the backend's one-minute cache. */
 export async function getPlanUsage(force = false): Promise<PlanUsageReport> {
   return getTransport().call("get_plan_usage", { force })
+}
+
+/** The providers whose limits are asked for rather than reported: Grok,
+ *  through its own billing method, plus the agents codeg ran lately that
+ *  report none. Asking starts Grok for a moment, hence the longer timeout;
+ *  `force` asks again instead of reusing the backend's two-minute answer. */
+export async function getProviderUsage(
+  force = false
+): Promise<ProviderUsageReport> {
+  return getTransport().call(
+    "get_provider_usage",
+    { force },
+    { timeoutMs: 90_000 }
+  )
 }
 
 /** Codex's usage-limit resets (Claude Code offers its own only in its apps;

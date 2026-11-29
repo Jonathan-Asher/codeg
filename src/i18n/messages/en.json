@@ -8361,7 +8361,7 @@
   },
   "PlanUsage": {
     "title": "Subscription usage",
-    "subtitle": "How much of your Claude Code and Codex plan limits is used, and how much is left.",
+    "subtitle": "How much of your Claude Code, Codex and Grok plan limits is used, and how much is left.",
     "refresh": "Refresh",
     "loadFailed": "Couldn't load usage",
     "privacyNote": "Readings come from the agents themselves: Claude Code reports its limits during a turn in codeg, and Codex records them in its session logs. codeg never signs in to either provider or reads your credentials.",
@@ -8385,7 +8385,8 @@
       "claudeLive": "From Claude Code turns in codeg",
       "claudeSaved": "Last reading saved before codeg restarted",
       "codexLog": "From the newest Codex session log",
-      "codexLive": "Read from Codex itself"
+      "codexLive": "Read from Codex itself",
+      "grokAsked": "Asked of Grok itself, through its own billing read"
     },
     "window": {
       "session5h": "5-hour session",
@@ -8394,7 +8395,10 @@
       "weeklyModel": "Weekly · {model}",
       "weeklyWithExtra": "Weekly, incl. extra usage",
       "extraUsage": "Extra usage",
-      "other": "{label} window"
+      "other": "{label} window",
+      "monthly": "Monthly",
+      "daily": "Daily",
+      "creditPeriod": "Current period"
     },
     "empty": {
       "claudeTitle": "No reading yet",
@@ -8402,7 +8406,9 @@
       "codexNoSessionsTitle": "No Codex sessions found",
       "codexNoSessionsHint": "Looked in {dir}. Limits appear here after you use Codex.",
       "codexNoLimitsTitle": "No limits in recent Codex sessions",
-      "codexNoLimitsHint": "Codex records plan limits only when signed in with ChatGPT; sessions that use an API key don't report them."
+      "codexNoLimitsHint": "Codex records plan limits only when signed in with ChatGPT; sessions that use an API key don't report them.",
+      "grokTitle": "No reading yet",
+      "grokHint": "Open Subscription usage to ask Grok for its plan's usage."
     },
     "preview": {
       "percent": "{percent}%",
@@ -8645,6 +8651,46 @@
         "elsewhere": "Claude offers its usage-limit resets in Claude Code's terminal app and on claude.ai.",
         "open": "Open claude.ai usage",
         "hint": "Or run <code>/limit-reset</code> in Claude Code."
+      }
+    },
+    "balance": {
+      "payg": "Pay-as-you-go",
+      "paygOff": "Off",
+      "paygUsed": "{used} of {limit} used",
+      "left": "{amount} left",
+      "prepaid": "Prepaid credits",
+      "none": "None",
+      "credits": "Credits",
+      "unlimited": "Unlimited"
+    },
+    "grok": {
+      "privacyNote": "Grok is asked through its own billing method: codeg starts Grok for a moment, and Grok signs in with its own login.",
+      "asking": "Asking Grok…",
+      "askingHint": "Grok is started for a moment to read its plan's usage.",
+      "notSignedInTitle": "Grok isn't signed in",
+      "notSignedInHint": "Sign in to Grok on this machine (run grok login), then refresh.",
+      "teamTitle": "Managed by your team",
+      "teamHint": "Your team meters Grok's use, so Grok shows no plan usage here.",
+      "unsupportedTitle": "This Grok can't report usage",
+      "unsupportedHint": "This Grok version has no billing read. Update Grok, then refresh.",
+      "notInstalledTitle": "Grok isn't installed",
+      "notInstalledHint": "Install Grok in Settings, Agents.",
+      "failedTitle": "Couldn't ask Grok",
+      "failedHint": "Grok said: {message}",
+      "failedHintBare": "Try Refresh in a moment.",
+      "olderReading": "{problem} {duration} ago. Showing its last answer."
+    },
+    "unreported": {
+      "title": "Other subscriptions",
+      "hint": "Agents codeg ran in the last 30 days that don't report their plan's limits or balance to other apps. The usage shown is codeg's own count from their session logs.",
+      "unknown": "Limits unknown",
+      "usage": "{week} tokens in 7 days · {month} in 30 days · {sessions, plural, one {# session} other {# sessions}}",
+      "lastUsed": "last used {duration} ago",
+      "reason": {
+        "pi": "Pi runs on provider API keys, and none of its providers report a balance through Pi. Check each provider's own console.",
+        "gemini": "Gemini CLI shows its quota only on its own /stats screen and doesn't report it to other apps.",
+        "opencode": "OpenCode doesn't report its providers' limits or balances to other apps.",
+        "other": "This agent doesn't report its plan's limits or balance to other apps."
       }
     }
   },

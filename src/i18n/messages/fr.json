@@ -8361,7 +8361,7 @@
   },
   "PlanUsage": {
     "title": "Utilisation de l'abonnement",
-    "subtitle": "Part utilisée et restante des limites de vos forfaits Claude Code et Codex.",
+    "subtitle": "La part utilisée des limites de tes forfaits Claude Code, Codex et Grok, et ce qu'il reste.",
     "refresh": "Actualiser",
     "loadFailed": "Impossible de charger l'utilisation",
     "privacyNote": "Les données viennent des agents eux-mêmes : Claude Code signale ses limites pendant un tour dans codeg, et Codex les consigne dans ses journaux de session. codeg ne se connecte jamais à un fournisseur et ne lit jamais vos identifiants.",
@@ -8385,7 +8385,8 @@
       "claudeLive": "Issu des tours Claude Code dans codeg",
       "claudeSaved": "Dernière mesure enregistrée avant le redémarrage de codeg",
       "codexLog": "Issu du journal de session Codex le plus récent",
-      "codexLive": "Lu directement dans Codex"
+      "codexLive": "Lu directement dans Codex",
+      "grokAsked": "Demandé à Grok lui-même, via sa propre lecture de facturation"
     },
     "window": {
       "session5h": "Session de 5 heures",
@@ -8394,7 +8395,10 @@
       "weeklyModel": "Hebdomadaire · {model}",
       "weeklyWithExtra": "Hebdomadaire, utilisation supplémentaire incluse",
       "extraUsage": "Utilisation supplémentaire",
-      "other": "Fenêtre {label}"
+      "other": "Fenêtre {label}",
+      "monthly": "Mensuel",
+      "daily": "Quotidien",
+      "creditPeriod": "Période en cours"
     },
     "empty": {
       "claudeTitle": "Aucune mesure pour l'instant",
@@ -8402,7 +8406,9 @@
       "codexNoSessionsTitle": "Aucune session Codex trouvée",
       "codexNoSessionsHint": "Recherche effectuée dans {dir}. Les limites apparaîtront ici après une utilisation de Codex.",
       "codexNoLimitsTitle": "Aucune limite dans les sessions Codex récentes",
-      "codexNoLimitsHint": "Codex n'enregistre les limites du forfait qu'avec une connexion ChatGPT ; les sessions qui utilisent une clé API ne les signalent pas."
+      "codexNoLimitsHint": "Codex n'enregistre les limites du forfait qu'avec une connexion ChatGPT ; les sessions qui utilisent une clé API ne les signalent pas.",
+      "grokTitle": "Pas encore de relevé",
+      "grokHint": "Ouvre Utilisation de l'abonnement pour demander à Grok l'utilisation de son forfait."
     },
     "preview": {
       "percent": "{percent} %",
@@ -8645,6 +8651,46 @@
         "elsewhere": "Claude propose ses réinitialisations de la limite d'utilisation dans l'app de terminal de Claude Code et sur claude.ai.",
         "open": "Ouvrir l'utilisation sur claude.ai",
         "hint": "Ou lancez <code>/limit-reset</code> dans Claude Code."
+      }
+    },
+    "balance": {
+      "payg": "Paiement à l'usage",
+      "paygOff": "Désactivé",
+      "paygUsed": "{used} sur {limit} utilisés",
+      "left": "Reste {amount}",
+      "prepaid": "Crédits prépayés",
+      "none": "Aucun",
+      "credits": "Crédits",
+      "unlimited": "Illimités"
+    },
+    "grok": {
+      "privacyNote": "Grok est interrogé via sa propre méthode de facturation : codeg lance Grok un instant, et Grok se connecte avec sa propre session.",
+      "asking": "Interrogation de Grok…",
+      "askingHint": "Grok est lancé un instant pour lire l'utilisation de son forfait.",
+      "notSignedInTitle": "Grok n'est pas connecté",
+      "notSignedInHint": "Connecte-toi à Grok sur cette machine (lance grok login), puis actualise.",
+      "teamTitle": "Géré par ton équipe",
+      "teamHint": "Ton équipe mesure l'utilisation de Grok, donc Grok n'affiche pas ici l'utilisation du forfait.",
+      "unsupportedTitle": "Ce Grok ne peut pas indiquer son utilisation",
+      "unsupportedHint": "Cette version de Grok n'a pas de lecture de facturation. Mets Grok à jour, puis actualise.",
+      "notInstalledTitle": "Grok n'est pas installé",
+      "notInstalledHint": "Installe Grok dans Réglages, Agents.",
+      "failedTitle": "Impossible d'interroger Grok",
+      "failedHint": "Grok a répondu : {message}",
+      "failedHintBare": "Réessaie Actualiser dans un instant.",
+      "olderReading": "{problem} il y a {duration}. Sa dernière réponse est affichée."
+    },
+    "unreported": {
+      "title": "Autres abonnements",
+      "hint": "Les agents que codeg a lancés ces 30 derniers jours et qui ne communiquent pas aux autres apps les limites ni le solde de leur forfait. L'utilisation affichée est le décompte de codeg d'après leurs journaux de session.",
+      "unknown": "Limites inconnues",
+      "usage": "{week} tokens sur 7 jours · {month} sur 30 jours · {sessions, plural, one {# session} other {# sessions}}",
+      "lastUsed": "utilisé il y a {duration}",
+      "reason": {
+        "pi": "Pi fonctionne avec les clés API des fournisseurs, et aucun d'eux n'indique de solde via Pi. Consulte la console de chaque fournisseur.",
+        "gemini": "Gemini CLI n'affiche son quota que sur son propre écran /stats et ne le communique pas aux autres apps.",
+        "opencode": "OpenCode ne communique pas aux autres apps les limites ni le solde de ses fournisseurs.",
+        "other": "Cet agent ne communique pas aux autres apps les limites ni le solde de son forfait."
       }
     }
   },

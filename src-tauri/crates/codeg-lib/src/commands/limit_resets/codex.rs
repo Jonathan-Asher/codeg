@@ -304,6 +304,13 @@ pub(crate) fn snapshot_from_rate_limits(
         "secondary": window("secondary"),
         "plan_type": limits.get("planType").cloned().unwrap_or(Value::Null),
         "rate_limit_reached_type": limits.get("rateLimitReachedType").cloned().unwrap_or(Value::Null),
+        "credits": limits.get("credits").filter(|c| c.is_object()).map(|c| {
+            json!({
+                "has_credits": c.get("hasCredits").cloned().unwrap_or(Value::Null),
+                "unlimited": c.get("unlimited").cloned().unwrap_or(Value::Null),
+                "balance": c.get("balance").cloned().unwrap_or(Value::Null),
+            })
+        }),
     });
     let mut snapshot = plan_usage::codex_snapshot_from_rate_limits(&rollout_shape, observed_at)?;
     snapshot.source = PlanUsageSource::Live;

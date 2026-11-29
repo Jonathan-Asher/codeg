@@ -2240,6 +2240,10 @@ pub fn build_router_with_srn(
             "/get_plan_usage",
             post(handlers::plan_usage::get_plan_usage),
         )
+        .route(
+            "/get_provider_usage",
+            post(handlers::plan_usage::get_provider_usage),
+        )
         // ─── Usage-limit resets ───
         .route(
             "/get_limit_resets",
