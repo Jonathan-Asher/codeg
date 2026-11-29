@@ -515,7 +515,6 @@ function useUnreportedReason(agentType: string): string {
     case "gemini":
       return t("unreported.reason.gemini")
     case "open_code":
-    case "opencode":
       return t("unreported.reason.opencode")
     default:
       return t("unreported.reason.other")
