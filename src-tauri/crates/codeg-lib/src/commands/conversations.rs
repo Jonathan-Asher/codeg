@@ -3793,6 +3793,12 @@ pub async fn delete_conversation_with_cleanup_core(
         conversation_id,
     )
     .await;
+    // So does its shared composer draft.
+    crate::commands::conversation_drafts::cleanup_conversation_draft_for_deleted_conversation(
+        conn,
+        conversation_id,
+    )
+    .await;
     if let Some(folder_id) = folder_id {
         retire_chat_folder_if_unused(conn, folder_id).await;
     }

@@ -487,6 +487,13 @@ pub struct PreparedPromptsChange {
     pub conversation_id: i32,
 }
 
+/// A conversation's shared composer draft changed (a client saved what the
+/// user is typing, or a send cleared it). The payload is the whole draft
+/// (`ConversationDraftInfo`): every client showing that conversation applies
+/// it, unless it came from itself (`clientId`) or the user has unsaved edits
+/// there, in which case it asks first. The others ignore it.
+pub const CONVERSATION_DRAFT_CHANGED_EVENT: &str = "conversation-draft://changed";
+
 /// Global side-channel for assistant definitions. Assistants are edited in the
 /// settings window but drawn in every window and client — the mention panel,
 /// delegation cards, sub-session rows.

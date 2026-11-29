@@ -2147,6 +2147,15 @@ pub fn build_router_with_srn(
             "/quick_messages_reorder",
             post(handlers::quick_messages::quick_messages_reorder),
         )
+        // ─── Composer drafts shared by this server's clients ───
+        .route(
+            "/get_conversation_draft",
+            post(handlers::conversation_drafts::get_conversation_draft),
+        )
+        .route(
+            "/set_conversation_draft",
+            post(handlers::conversation_drafts::set_conversation_draft),
+        )
         // ─── Prepared prompts (a conversation's Prompts tab) ───
         .route(
             "/list_prepared_prompts",

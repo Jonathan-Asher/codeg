@@ -5,6 +5,7 @@ pub mod background;
 pub mod canvas;
 pub mod chat_channel;
 pub mod conversation;
+pub mod conversation_draft;
 pub mod folder;
 pub mod message;
 pub mod model_provider;
@@ -35,6 +36,9 @@ pub use conversation::{
     HistoryUnavailableReason, ImportFolderOutcome, ImportResult, ImportSelectedResult,
     LimitPause, ScanFolder, ScanResult, ScanSession, ScanSessionStatus, SelectedSessionKey,
     SessionStats, SidebarData,
+};
+pub use conversation_draft::{
+    ConversationDraftInfo, ConversationDraftSaveResult, ConversationDraftSaveStatus,
 };
 pub use folder::{
     FolderCommandInfo, FolderDetail, FolderGroupDetail, FolderHistoryEntry, OpenedTab,
