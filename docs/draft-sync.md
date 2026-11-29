@@ -40,7 +40,9 @@ was ever saved.
 → `{ "status": "saved" | "unchanged" | "conflict", "draft": { … } }`
 
 - `saved`: stored as `rev + 1` and broadcast.
-- `unchanged`: the draft already says this; nothing written.
+- `unchanged`: the draft already says this; nothing written. The same text
+  from a client that sends no document (the iPhone) counts as the same, so it
+  never wipes a desktop's badges or conflicts over nothing.
 - `conflict`: `baseRev` is not the current revision (another device saved
   meanwhile); nothing written, `draft` is the newer one.
 - `force: true` saves whatever the revision. Clients use it only to clear the

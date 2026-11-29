@@ -134,7 +134,9 @@ pub async fn save(
     }
     let current = get(conn, conversation_id).await?;
     let shown = current.clone().unwrap_or_else(|| empty(conversation_id));
-    let same = shown.text == write.text && shown.doc == write.doc;
+    // A text-only client (the iPhone) saying what the draft already says
+    // leaves the desktop's document alone.
+    let same = shown.text == write.text && (write.doc.is_none() || shown.doc == write.doc);
     if same {
         return Ok(DraftSave::Unchanged(shown));
     }
@@ -324,6 +326,19 @@ mod tests {
         );
         assert_eq!(with_doc.rev, 2);
         assert_eq!(with_doc.doc.as_deref(), Some(r#"{"type":"doc"}"#));
+
+        // The same text from a client that has no document: nothing changes,
+        // whatever revision it last saw.
+        match save(&db.conn, conv, typed("see", 0, "phone"))
+            .await
+            .unwrap()
+        {
+            DraftSave::Unchanged(row) => {
+                assert_eq!(row.rev, 2);
+                assert_eq!(row.doc.as_deref(), Some(r#"{"type":"doc"}"#));
+            }
+            other => panic!("expected no change, got {other:?}"),
+        }
     }
 
     #[tokio::test]
