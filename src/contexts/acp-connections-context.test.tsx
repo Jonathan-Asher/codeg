@@ -156,6 +156,7 @@ vi.mock("@/lib/selector-prefs-storage", () => ({
   getSavedPrefsForConnect: () => ({ modeId: undefined, configValues: {} }),
   saveModePreference: vi.fn(),
   saveConfigPreference: vi.fn(),
+  sessionOnlyDefaults: () => null,
 }))
 
 vi.mock("@/lib/snapshot-denormalize", () => ({

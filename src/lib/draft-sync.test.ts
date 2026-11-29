@@ -11,6 +11,11 @@ import type { ConversationDraft, ConversationDraftSaveResult } from "./types"
 
 const CONV = 7
 
+/** The last item, without `Array.prototype.at` (the project targets ES2020). */
+function last<T>(items: readonly T[]): T | undefined {
+  return items[items.length - 1]
+}
+
 /** A server that keeps the draft the way `conversation_draft_service` does. */
 function fakeServer(initial: Partial<ConversationDraft> | null = null) {
   let draft: ConversationDraft | null = initial
@@ -188,7 +193,7 @@ describe("opening a conversation", () => {
     await settle()
     expect(composer.text).toBe("desk's")
     expect(server.saves).toHaveLength(0)
-    expect(notices.at(-1)).toEqual({
+    expect(last(notices)).toEqual({
       deviceName: "iPhone",
       deviceKind: "ios",
       cleared: false,
@@ -202,7 +207,7 @@ describe("opening a conversation", () => {
     await controller.attach()
     await settle(0)
     expect(notices).toEqual([])
-    expect(server.saves.at(-1)).toMatchObject({
+    expect(last(server.saves)).toMatchObject({
       text: "fix the build",
       baseRev: 5,
     })
@@ -288,7 +293,7 @@ describe("another device's draft", () => {
     type("check the build") // not saved yet
     controller.receive(server.otherDeviceSaves("check the logs"))
     expect(composer.text).toBe("check the build")
-    expect(notices.at(-1)?.deviceName).toBe("iPhone")
+    expect(last(notices)?.deviceName).toBe("iPhone")
     type("check the build now")
     await settle()
     expect(server.saves.map((s) => s.text)).toEqual(["check the"])
@@ -302,7 +307,7 @@ describe("another device's draft", () => {
     controller.receive(server.otherDeviceSaves("theirs"))
     controller.takeRemote()
     expect(composer.text).toBe("theirs")
-    expect(notices.at(-1)).toBeNull()
+    expect(last(notices)).toBeNull()
     // In sync now: the next remote change applies live.
     controller.receive(server.otherDeviceSaves("theirs, again"))
     expect(composer.text).toBe("theirs, again")
@@ -317,9 +322,9 @@ describe("another device's draft", () => {
     controller.receive(theirs)
     controller.keepLocal()
     await settle(0)
-    expect(notices.at(-1)).toBeNull()
+    expect(last(notices)).toBeNull()
     expect(composer.text).toBe("mine")
-    expect(server.saves.at(-1)).toMatchObject({
+    expect(last(server.saves)).toMatchObject({
       text: "mine",
       baseRev: theirs.rev,
     })
@@ -335,9 +340,9 @@ describe("another device's draft", () => {
     // missed (the desk learns from the refusal).
     server.otherDeviceSaves("phone")
     await settle()
-    expect(server.saves.at(-1)?.text).toBe("desk")
+    expect(last(server.saves)?.text).toBe("desk")
     expect(server.draft?.text).toBe("phone")
-    expect(notices.at(-1)).toMatchObject({ deviceName: "iPhone", rev: 1 })
+    expect(last(notices)).toMatchObject({ deviceName: "iPhone", rev: 1 })
   })
 
   it("ignores its own echo and anything older than what it knows", async () => {
@@ -372,7 +377,7 @@ describe("another device's draft", () => {
     type("ship it now")
     controller.receive(server.otherDeviceSaves(""))
     expect(composer.text).toBe("ship it now")
-    expect(notices.at(-1)).toMatchObject({ cleared: true })
+    expect(last(notices)).toMatchObject({ cleared: true })
   })
 })
 
@@ -389,8 +394,8 @@ describe("sending", () => {
     composer.text = ""
     controller.sent()
     await settle(0)
-    expect(notices.at(-1)).toBeNull()
-    expect(server.saves.at(-1)).toMatchObject({
+    expect(last(notices)).toBeNull()
+    expect(last(server.saves)).toMatchObject({
       text: "",
       doc: null,
       force: true,
@@ -453,12 +458,12 @@ describe("paused (a queued message is being edited)", () => {
     await controller.attach()
     type("mine")
     controller.receive(server.otherDeviceSaves("theirs"))
-    expect(notices.at(-1)).not.toBeNull()
+    expect(last(notices)).not.toBeNull()
     controller.setPaused(true)
-    expect(notices.at(-1)).toBeNull()
+    expect(last(notices)).toBeNull()
     controller.setPaused(false)
     expect(composer.text).toBe("mine")
-    expect(notices.at(-1)).toMatchObject({ deviceName: "iPhone" })
+    expect(last(notices)).toMatchObject({ deviceName: "iPhone" })
   })
 })
 
