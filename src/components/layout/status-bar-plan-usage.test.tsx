@@ -389,6 +389,42 @@ describe("StatusBarPlanUsage hover preview", () => {
     expect(within(claudeCard).getByText("No reading yet")).toBeInTheDocument()
   })
 
+  it("adds Grok once it has a reading, and never an empty Grok entry", async () => {
+    getPlanUsage.mockResolvedValue(report([claude()]))
+    await mount()
+    await hover()
+    expect(within(bubble()!).queryByRole("region", { name: "Grok" })).toBeNull()
+    expect(entry("grok")).toBeNull()
+  })
+
+  it("shows Grok's spent week beside the others", async () => {
+    const grok: PlanUsageSnapshot = {
+      agent: "grok",
+      windows: [
+        limit({
+          id: "weekly",
+          kind: "weekly",
+          label: "7d",
+          window_minutes: 10080,
+          used_percent: 100,
+          resets_at: NOW + 2 * 86_400,
+          observed_at: NOW - 60,
+        }),
+      ],
+      plan_label: null,
+      status: "limited",
+      observed_at: NOW - 60,
+      source: "asked",
+    }
+    getPlanUsage.mockResolvedValue(report([claude(), grok]))
+    await mount()
+    expect(preview()).toHaveTextContent("Claude 35%·Grok 100%")
+    expect(entry("grok")).toHaveAttribute("data-level", "critical")
+    await hover()
+    const grokCard = within(bubble()!).getByRole("region", { name: "Grok" })
+    expect(within(grokCard).getByText("100% used")).toBeInTheDocument()
+  })
+
   it("opens the full page from its link and closes", async () => {
     getPlanUsage.mockResolvedValue(report([claude()]))
     await mount()
