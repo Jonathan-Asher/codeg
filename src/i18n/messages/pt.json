@@ -2193,6 +2193,10 @@
     "title": "Manter o original como uma conversa separada ao editar",
     "description": "Editar uma mensagem anterior continua a mesma conversa a partir desse ponto. Ative para também manter a versão de antes da edição na barra lateral, com o nome “… (before edit)”."
   },
+  "DraftSyncSettings": {
+    "title": "Sincronizar rascunhos entre dispositivos",
+    "description": "Mostra o que você digita na caixa de mensagem de uma sessão nos outros dispositivos deste servidor (o iPhone, uma janela remota, um navegador), e aqui o que é digitado neles. Enviar uma mensagem esvazia o rascunho em todos os lugares. Os anexos ficam no dispositivo em que foram adicionados."
+  },
   "SearchSettings": {
     "title": "Mostrar conversas recentes ao abrir a busca",
     "description": "Sem nada digitado, a busca começa na conversa atual, com as de atividade mais recente logo abaixo, prontas para escolher com as setas e Enter. Desativado, ela espera você digitar."
@@ -4205,7 +4209,16 @@
         "btwNotReady": "As perguntas à parte /btw ficam disponíveis quando a sessão estiver conectada. Nada foi enviado.",
         "btwQueueEdit": "Uma pergunta à parte /btw não pode esperar na fila. Faça-a pela caixa de texto.",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "Assistentes"
+        "mentionGroupAssistant": "Assistentes",
+        "draftSync": {
+          "changedOn": "Rascunho alterado em {device}",
+          "clearedOn": "Rascunho esvaziado em {device}",
+          "useIt": "Usar",
+          "keepMine": "Manter o meu",
+          "deviceIos": "iPhone",
+          "deviceBrowser": "um navegador",
+          "deviceOther": "outro dispositivo"
+        }
       },
       "messageQueue": {
         "outsideWriter": "Será enviada quando o outro processo terminar e o codeg se conectar.",
@@ -11762,7 +11775,8 @@
       "system_update": "atualizar, versão, atualização",
       "system_autostart": "inicialização, itens de login, abrir ao iniciar",
       "system_language": "idioma, tradução, região",
-      "system_data": "backup, sincronizar, exportar, importar, restaurar"
+      "system_data": "backup, sincronizar, exportar, importar, restaurar",
+      "general_draft_sync": "rascunho, sincronizar, dispositivos, iPhone, celular, caixa de mensagem"
     }
   }
 }

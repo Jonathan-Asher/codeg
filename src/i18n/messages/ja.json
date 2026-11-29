@@ -2193,6 +2193,10 @@
     "title": "編集時に元の内容を別の会話として残す",
     "description": "過去のメッセージを編集すると、同じ会話がその時点から続きます。オンにすると、編集前のバージョンも「… (before edit)」という名前でサイドバーに残ります。"
   },
+  "DraftSyncSettings": {
+    "title": "デバイス間で下書きを同期",
+    "description": "セッションのメッセージ欄に入力した内容を、このサーバーの他のデバイス（iPhone、リモートウィンドウ、ブラウザ）にも表示し、そちらで入力した内容もここに表示します。メッセージを送信すると、すべての場所で下書きが消去されます。添付ファイルは追加したデバイスにのみ残ります。"
+  },
   "SearchSettings": {
     "title": "検索を開いたときに最近の会話を表示",
     "description": "何も入力していないとき、検索は現在の会話を選択した状態で開き、その下に最近アクティブだった会話を一覧表示します。矢印キーと Enter ですぐに切り替えられます。オフにすると、入力するまで何も表示しません。"
@@ -4205,7 +4209,16 @@
         "btwNotReady": "/btw のサイド質問はセッションの接続後に使えます。何も送信されていません。",
         "btwQueueEdit": "/btw のサイド質問はキューで待たせられません。入力欄から直接質問してください。",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "アシスタント"
+        "mentionGroupAssistant": "アシスタント",
+        "draftSync": {
+          "changedOn": "{device} で下書きが変更されました",
+          "clearedOn": "{device} で下書きが消去されました",
+          "useIt": "使う",
+          "keepMine": "自分のを残す",
+          "deviceIos": "iPhone",
+          "deviceBrowser": "ブラウザ",
+          "deviceOther": "別のデバイス"
+        }
       },
       "messageQueue": {
         "outsideWriter": "別のプロセスが終了し、codeg が接続すると送信されます。",
@@ -11762,7 +11775,8 @@
       "system_update": "アップグレード, バージョン, アップデート, リリース",
       "system_autostart": "起動時に開く, ログイン項目, 自動起動",
       "system_language": "言語, 翻訳, ロケール",
-      "system_data": "バックアップ, 同期, エクスポート, インポート, 復元"
+      "system_data": "バックアップ, 同期, エクスポート, インポート, 復元",
+      "general_draft_sync": "下書き, 同期, デバイス, iPhone, スマホ, 入力欄"
     }
   }
 }

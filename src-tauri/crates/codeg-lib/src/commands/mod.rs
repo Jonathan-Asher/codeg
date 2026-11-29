@@ -60,6 +60,8 @@ pub mod computer;
 pub mod computer_tools;
 pub mod config_sync;
 pub mod attention;
+/// Composer drafts shared by every client of this server (both runtimes).
+pub mod conversation_drafts;
 pub mod conversation_export;
 pub mod conversation_tags;
 pub mod message_search;

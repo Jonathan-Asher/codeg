@@ -2193,6 +2193,10 @@
     "title": "Conservar el original como conversación aparte al editar",
     "description": "Editar un mensaje anterior continúa la misma conversación desde ese punto. Actívalo para conservar también la versión previa a la edición en la barra lateral, con el nombre «… (before edit)»."
   },
+  "DraftSyncSettings": {
+    "title": "Sincronizar borradores entre dispositivos",
+    "description": "Muestra lo que escribes en el cuadro de mensaje de una sesión en los demás dispositivos de este servidor (el iPhone, una ventana remota, un navegador), y aquí lo que se escribe en ellos. Al enviar un mensaje, el borrador se vacía en todas partes. Los adjuntos se quedan en el dispositivo donde se añadieron."
+  },
   "SearchSettings": {
     "title": "Mostrar conversaciones recientes al abrir la búsqueda",
     "description": "Sin nada escrito, la búsqueda empieza en la conversación actual con las de actividad más reciente debajo, listas para elegir con las flechas e Intro. Desactivado, espera a que escribas."
@@ -4205,7 +4209,16 @@
         "btwNotReady": "Las preguntas aparte /btw se pueden hacer cuando la sesión se haya conectado. No se envió nada.",
         "btwQueueEdit": "Una pregunta aparte /btw no puede esperar en la cola. Hazla desde el cuadro de texto.",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "Asistentes"
+        "mentionGroupAssistant": "Asistentes",
+        "draftSync": {
+          "changedOn": "Borrador cambiado en {device}",
+          "clearedOn": "Borrador vaciado en {device}",
+          "useIt": "Usarlo",
+          "keepMine": "Conservar el mío",
+          "deviceIos": "iPhone",
+          "deviceBrowser": "un navegador",
+          "deviceOther": "otro dispositivo"
+        }
       },
       "messageQueue": {
         "outsideWriter": "Se envía cuando el otro proceso termine y codeg se conecte.",
@@ -11762,7 +11775,8 @@
       "system_update": "actualizar, versión, actualización",
       "system_autostart": "inicio, elementos de inicio, abrir al arrancar",
       "system_language": "idioma, traducción, región",
-      "system_data": "copia de seguridad, sincronizar, exportar, importar, restaurar"
+      "system_data": "copia de seguridad, sincronizar, exportar, importar, restaurar",
+      "general_draft_sync": "borrador, sincronizar, dispositivos, iPhone, móvil, cuadro de mensaje"
     }
   }
 }

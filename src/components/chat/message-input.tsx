@@ -79,6 +79,7 @@ import type {
   AgentSkillItem,
   AgentType,
   AvailableCommandInfo,
+  ConversationDraft,
   PromptCapabilitiesInfo,
   PromptDraft,
   PromptInputBlock,
@@ -124,6 +125,14 @@ import {
   saveMessageInputDraftV2,
   setLiveComposerContent,
 } from "@/lib/message-input-draft"
+import { sanitizeComposerDraftDoc } from "@/lib/composer-draft-sanitize"
+import type { DraftSyncContent } from "@/lib/draft-sync"
+import { useDraftSyncEnabled } from "@/lib/draft-sync-prefs"
+import {
+  conversationIdFromDraftKey,
+  useConversationDraftSync,
+} from "@/hooks/use-conversation-draft-sync"
+import { DraftSyncNoticeBar } from "@/components/chat/draft-sync-notice"
 import { rankByTextMatch } from "@/lib/fuzzy-text-match"
 import {
   RichComposer,
@@ -412,6 +421,17 @@ interface MessageInputProps {
 // path (no collision with a genuine attachment) and survives the transcript's
 // sanitize/harden pipeline, so it renders as an inert file badge, not a blocked
 // link — see {@link buildEmbeddedReferenceUri} / {@link isEmbeddedReferenceUri}.
+
+/** A shared draft's document, when it is one this composer can load (a
+ *  ProseMirror doc root); anything else falls back to the draft's text. */
+function isComposerDoc(value: unknown): value is JSONContent {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as { type?: unknown }).type === "doc"
+  )
+}
 
 /** Drop embedded-attachment reference badges from a draft document before it is
  *  persisted: their bytes live only in the in-memory `embeddedPayloadsRef` map
@@ -929,6 +949,59 @@ export function MessageInput({
     hydrateFromBlocks,
   ])
 
+  // Draft sync (`lib/draft-sync.ts`): an existing conversation's draft follows
+  // the user to this server's other clients — the iPhone, a remote window, a
+  // browser — and theirs comes here. Text only; attachments stay on this
+  // device. Bound after the restore above, so the server's draft is weighed
+  // against the one this device kept.
+  const [draftSyncEnabled] = useDraftSyncEnabled()
+  // True while another device's draft is being written into the editor: that
+  // write is not the user typing, so it is not saved back to the server.
+  const applyingRemoteDraftRef = useRef(false)
+  const readDraftForSync = useCallback((): DraftSyncContent | null => {
+    const ed = editorRef.current
+    if (!ed || !ed.getEditor()) return null
+    if (ed.isEmpty()) return { text: "", doc: null }
+    return { text: ed.getText(), doc: stripEmbeddedReferences(ed.getJSON()) }
+  }, [])
+  const applyRemoteDraft = useCallback(
+    (draft: ConversationDraft) => {
+      const ed = editorRef.current
+      if (!ed) return
+      applyingRemoteDraftRef.current = true
+      try {
+        if (draft.text === "") {
+          ed.clear()
+        } else if (isComposerDoc(draft.doc)) {
+          ed.setDoc(sanitizeComposerDraftDoc(draft.doc))
+        } else {
+          ed.setText(draft.text)
+        }
+      } finally {
+        applyingRemoteDraftRef.current = false
+      }
+      // A recalled prompt on screen is replaced: navigation ends.
+      historyIndexRef.current = null
+      historyDraftRef.current = null
+      syncComposerEmpty()
+    },
+    [syncComposerEmpty]
+  )
+  const draftSync = useConversationDraftSync({
+    conversationId: conversationIdFromDraftKey(effectiveDraftStorageKey),
+    enabled: draftSyncEnabled,
+    ready: composerReady,
+    paused: isEditingQueueItem,
+    readLocal: readDraftForSync,
+    applyRemote: applyRemoteDraft,
+  })
+  const {
+    localChanged: draftSyncLocalChanged,
+    sent: draftSyncSent,
+    takeRemote: takeRemoteDraft,
+    keepLocal: keepLocalDraft,
+  } = draftSync
+
   useEffect(() => {
     if (!injectContent || !composerReady) return
     const payload = injectContent
@@ -1038,11 +1111,14 @@ export function MessageInput({
         historyDraftRef.current = null
       }
       scheduleDraftSave()
+      // Another device's draft landing here is saved locally (above) but is
+      // not news for the server.
+      if (!applyingRemoteDraftRef.current) draftSyncLocalChanged()
     }
     syncComposerEmpty()
-    detectSlashTriggerRef.current?.()
+    if (!applyingRemoteDraftRef.current) detectSlashTriggerRef.current?.()
     setSideQuestionRefusalState(null)
-  }, [syncComposerEmpty, scheduleDraftSave])
+  }, [syncComposerEmpty, scheduleDraftSave, draftSyncLocalChanged])
 
   // Arrow-key prompt history. RichComposer only calls this from the document
   // edge, so the caret keeps moving line by line inside a multi-line entry. A
@@ -1846,7 +1922,9 @@ export function MessageInput({
     return { blocks, displayText }
   }, [attachments, skillPrefix, imagePromptBlocks, embeddedPayloadsRef])
 
-  // Clear the editor + attachments after a send / enqueue / save.
+  // Clear the editor + attachments after a send / enqueue / save. Whatever
+  // went (a queued message included) clears the shared draft on every device;
+  // a queue-edit save leaves it alone (draft sync is paused meanwhile).
   const resetComposer = useCallback(() => {
     editorRef.current?.clear()
     setComposerEmpty(true)
@@ -1854,7 +1932,8 @@ export function MessageInput({
     closeSlashMenu()
     historyIndexRef.current = null
     historyDraftRef.current = null
-  }, [clearAttachments, closeSlashMenu])
+    draftSyncSent()
+  }, [clearAttachments, closeSlashMenu, draftSyncSent])
 
   // `/btw …` is a side question, never a message: whatever the session is
   // doing, it does not go to the agent as a prompt, into the queue or into
@@ -1892,6 +1971,7 @@ export function MessageInput({
     if (effectiveDraftStorageKey) {
       clearMessageInputDraftV2(effectiveDraftStorageKey)
     }
+    draftSyncSent()
     return true
   }, [
     onSideQuestion,
@@ -1901,6 +1981,7 @@ export function MessageInput({
     disabled,
     closeSlashMenu,
     effectiveDraftStorageKey,
+    draftSyncSent,
   ])
 
   // Deliver a draft into a turn held open for background work (see
@@ -2867,6 +2948,13 @@ export function MessageInput({
                 // (see above); RichComposer explains the basis.
                 className={cn("grow", editableMinHeight)}
               />
+              {draftSync.notice && (
+                <DraftSyncNoticeBar
+                  notice={draftSync.notice}
+                  onTakeRemote={takeRemoteDraft}
+                  onKeepLocal={keepLocalDraft}
+                />
+              )}
               {sideQuestionRefusal && (
                 <p
                   role="status"

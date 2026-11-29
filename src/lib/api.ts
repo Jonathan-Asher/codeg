@@ -267,6 +267,8 @@ import type {
   OpenCodeIntegration,
   QuickMessage,
   PreparedPrompt,
+  ConversationDraft,
+  ConversationDraftSaveResult,
   OfficecliInfo,
   OfficecliSkill,
   SkillSyncReport,
@@ -4912,6 +4914,50 @@ export async function markPreparedPromptSent(
   id: number
 ): Promise<PreparedPrompt> {
   return getTransport().call("mark_prepared_prompt_sent", { id })
+}
+
+// Shared composer drafts: what the user is writing in a conversation's message
+// box, kept on the server the conversation lives on so its other clients (a
+// remote window, a browser, the iPhone) show it too. See `lib/draft-sync.ts`.
+
+/** The conversation's draft on its server; null when none was ever saved. */
+export async function getConversationDraft(
+  conversationId: number
+): Promise<ConversationDraft | null> {
+  return getTransport().call("get_conversation_draft", { conversationId })
+}
+
+export interface SetConversationDraftParams {
+  conversationId: number
+  text: string
+  /** The desktop composer's document (Tiptap JSON), or null. */
+  doc: unknown | null
+  /** The revision this client last saw; the save is refused when the draft
+   *  moved on since. */
+  baseRev: number
+  /** Save whatever the revision: a send clearing the draft. */
+  force?: boolean
+  clientId: string
+  deviceId: string
+  deviceName: string | null
+  deviceKind: string
+}
+
+/** Save the conversation's draft against the revision this client last saw. */
+export async function setConversationDraft(
+  params: SetConversationDraftParams
+): Promise<ConversationDraftSaveResult> {
+  return getTransport().call("set_conversation_draft", {
+    conversationId: params.conversationId,
+    text: params.text,
+    doc: params.doc,
+    baseRev: params.baseRev,
+    force: params.force === true,
+    clientId: params.clientId,
+    deviceId: params.deviceId,
+    deviceName: params.deviceName,
+    deviceKind: params.deviceKind,
+  })
 }
 
 // Token usage dashboard

@@ -23,6 +23,7 @@ pub mod claude_auth;
 pub mod chat_channel;
 pub mod attention;
 pub mod commit_message;
+pub mod conversation_drafts;
 pub mod conversation_export;
 pub mod message_search;
 pub mod config_sync;

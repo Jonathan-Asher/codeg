@@ -2193,6 +2193,10 @@
     "title": "Conserver l'original comme conversation distincte lors d'une modification",
     "description": "Modifier un message précédent poursuit la même conversation à partir de ce point. Activez cette option pour conserver aussi la version d'avant la modification dans la barre latérale, sous le nom « … (before edit) »."
   },
+  "DraftSyncSettings": {
+    "title": "Synchroniser les brouillons entre appareils",
+    "description": "Affiche ce que vous tapez dans la zone de message d’une session sur les autres appareils de ce serveur (l’iPhone, une fenêtre distante, un navigateur), et ici ce qui y est tapé. Envoyer un message vide le brouillon partout. Les pièces jointes restent sur l’appareil où elles ont été ajoutées."
+  },
   "SearchSettings": {
     "title": "Afficher les conversations récentes à l'ouverture de la recherche",
     "description": "Sans saisie, la recherche s'ouvre sur la conversation actuelle, avec les plus récemment actives en dessous, prêtes à être choisies avec les flèches et Entrée. Désactivé, elle attend que vous tapiez."
@@ -4205,7 +4209,16 @@
         "btwNotReady": "Les questions annexes /btw seront possibles une fois la session connectée. Rien n'a été envoyé.",
         "btwQueueEdit": "Une question annexe /btw ne peut pas attendre dans la file. Posez-la plutôt depuis la zone de saisie.",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "Assistants"
+        "mentionGroupAssistant": "Assistants",
+        "draftSync": {
+          "changedOn": "Brouillon modifié sur {device}",
+          "clearedOn": "Brouillon vidé sur {device}",
+          "useIt": "L’utiliser",
+          "keepMine": "Garder le mien",
+          "deviceIos": "l’iPhone",
+          "deviceBrowser": "un navigateur",
+          "deviceOther": "un autre appareil"
+        }
       },
       "messageQueue": {
         "outsideWriter": "Partira quand l’autre processus aura terminé et que codeg sera connecté.",
@@ -11762,7 +11775,8 @@
       "system_update": "mise à niveau, version, mise à jour",
       "system_autostart": "démarrage, éléments d’ouverture, lancer au démarrage",
       "system_language": "langue, traduction, région",
-      "system_data": "sauvegarde, synchronisation, exporter, importer, restaurer"
+      "system_data": "sauvegarde, synchronisation, exporter, importer, restaurer",
+      "general_draft_sync": "brouillon, synchroniser, appareils, iPhone, téléphone, zone de message"
     }
   }
 }
