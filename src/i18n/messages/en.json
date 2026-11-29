@@ -2193,6 +2193,10 @@
     "title": "Keep the original as a separate conversation when editing",
     "description": "Editing a past message continues the same conversation from that point. Turn this on to also keep the version before the edit in the sidebar, named \"… (before edit)\"."
   },
+  "DraftSyncSettings": {
+    "title": "Sync drafts across devices",
+    "description": "Show what you type in a session's message box on this server's other devices (the iPhone, a remote window, a browser), and what they type here. Sending a message clears it everywhere. Attachments stay on the device they were added on."
+  },
   "SearchSettings": {
     "title": "Show recent sessions when search opens",
     "description": "With nothing typed, search starts on the current session with your most recently active sessions below it, ready to pick with the arrow keys and Enter. Off, it waits until you type."
@@ -4205,7 +4209,16 @@
         "btwNotReady": "/btw side questions can be asked once the session has connected. Nothing was sent.",
         "btwQueueEdit": "A /btw side question can't wait in the queue. Ask it from the composer instead.",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "Assistants"
+        "mentionGroupAssistant": "Assistants",
+        "draftSync": {
+          "changedOn": "Draft changed on {device}",
+          "clearedOn": "Draft cleared on {device}",
+          "useIt": "Use it",
+          "keepMine": "Keep mine",
+          "deviceIos": "iPhone",
+          "deviceBrowser": "a browser",
+          "deviceOther": "another device"
+        }
       },
       "messageQueue": {
         "outsideWriter": "Sends once the other process finishes and codeg connects.",
@@ -11716,7 +11729,8 @@
       "system_update": "upgrade, version, update, release",
       "system_autostart": "startup, login items, launch at boot",
       "system_language": "locale, translation, language",
-      "system_data": "backup, sync, export, import, restore"
+      "system_data": "backup, sync, export, import, restore",
+      "general_draft_sync": "draft, sync, devices, iPhone, phone, message box, composer, continue typing"
     }
   }
 }

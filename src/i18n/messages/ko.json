@@ -2193,6 +2193,10 @@
     "title": "편집할 때 원본을 별도 대화로 유지",
     "description": "이전 메시지를 편집하면 같은 대화가 그 지점부터 이어집니다. 이 옵션을 켜면 편집 전 버전도 “… (before edit)”라는 이름으로 사이드바에 남습니다."
   },
+  "DraftSyncSettings": {
+    "title": "기기 간 초안 동기화",
+    "description": "세션 메시지 입력란에 입력한 내용을 이 서버의 다른 기기(iPhone, 원격 창, 브라우저)에도 표시하고, 그 기기에서 입력한 내용도 여기에 표시합니다. 메시지를 보내면 모든 곳의 초안이 지워집니다. 첨부 파일은 추가한 기기에만 남습니다."
+  },
   "SearchSettings": {
     "title": "검색을 열 때 최근 대화 표시",
     "description": "아무것도 입력하지 않으면 검색이 현재 대화를 선택한 채로 열리고, 그 아래에 최근 활동한 대화가 나열되어 화살표 키와 Enter로 바로 전환할 수 있습니다. 끄면 입력할 때까지 기다립니다."
@@ -4205,7 +4209,16 @@
         "btwNotReady": "/btw 곁가지 질문은 세션이 연결된 뒤에 할 수 있습니다. 아무것도 보내지 않았습니다.",
         "btwQueueEdit": "/btw 곁가지 질문은 대기열에서 기다릴 수 없습니다. 입력창에서 바로 물어보세요.",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "어시스턴트"
+        "mentionGroupAssistant": "어시스턴트",
+        "draftSync": {
+          "changedOn": "{device}에서 초안이 변경됨",
+          "clearedOn": "{device}에서 초안이 지워짐",
+          "useIt": "사용",
+          "keepMine": "내 것 유지",
+          "deviceIos": "iPhone",
+          "deviceBrowser": "브라우저",
+          "deviceOther": "다른 기기"
+        }
       },
       "messageQueue": {
         "outsideWriter": "다른 프로세스가 끝나고 codeg가 연결되면 전송됩니다.",
@@ -11716,7 +11729,8 @@
       "system_update": "업그레이드, 버전, 업데이트, 릴리스",
       "system_autostart": "시작 프로그램, 로그인 항목, 자동 실행",
       "system_language": "언어, 번역, 로케일",
-      "system_data": "백업, 동기화, 내보내기, 가져오기, 복원"
+      "system_data": "백업, 동기화, 내보내기, 가져오기, 복원",
+      "general_draft_sync": "초안, 동기화, 기기, iPhone, 휴대폰, 입력란"
     }
   }
 }

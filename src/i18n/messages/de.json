@@ -2193,6 +2193,10 @@
     "title": "Beim Bearbeiten das Original als eigene Konversation behalten",
     "description": "Das Bearbeiten einer früheren Nachricht setzt dieselbe Konversation ab dieser Stelle fort. Schalte dies ein, um die Version vor der Bearbeitung zusätzlich in der Seitenleiste zu behalten, benannt als „… (before edit)“."
   },
+  "DraftSyncSettings": {
+    "title": "Entwürfe geräteübergreifend synchronisieren",
+    "description": "Zeigt, was du im Nachrichtenfeld einer Sitzung tippst, auf den anderen Geräten dieses Servers (iPhone, Remote-Fenster, Browser) an und deren Eingaben hier. Eine gesendete Nachricht leert den Entwurf überall. Anhänge bleiben auf dem Gerät, auf dem sie hinzugefügt wurden."
+  },
   "SearchSettings": {
     "title": "Beim Öffnen der Suche letzte Konversationen anzeigen",
     "description": "Ohne Eingabe startet die Suche bei der aktuellen Konversation, darunter die zuletzt aktiven – auswählbar mit den Pfeiltasten und der Eingabetaste. Aus, wartet sie, bis du tippst."
@@ -4205,7 +4209,16 @@
         "btwNotReady": "/btw-Nebenfragen sind möglich, sobald die Sitzung verbunden ist. Es wurde nichts gesendet.",
         "btwQueueEdit": "Eine /btw-Nebenfrage kann nicht in der Warteschlange warten. Stelle sie stattdessen im Eingabefeld.",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "Assistenten"
+        "mentionGroupAssistant": "Assistenten",
+        "draftSync": {
+          "changedOn": "Entwurf auf {device} geändert",
+          "clearedOn": "Entwurf auf {device} geleert",
+          "useIt": "Übernehmen",
+          "keepMine": "Meinen behalten",
+          "deviceIos": "dem iPhone",
+          "deviceBrowser": "einem Browser",
+          "deviceOther": "einem anderen Gerät"
+        }
       },
       "messageQueue": {
         "outsideWriter": "Wird gesendet, sobald der andere Prozess fertig ist und codeg verbunden ist.",
@@ -11716,7 +11729,8 @@
       "system_update": "Upgrade, Version, Aktualisierung",
       "system_autostart": "Autostart, Anmeldeobjekte, beim Start öffnen",
       "system_language": "Sprache, Übersetzung, Gebietsschema",
-      "system_data": "Sicherung, Synchronisierung, Export, Import, Wiederherstellen"
+      "system_data": "Sicherung, Synchronisierung, Export, Import, Wiederherstellen",
+      "general_draft_sync": "Entwurf, synchronisieren, Geräte, iPhone, Handy, Nachrichtenfeld"
     }
   }
 }

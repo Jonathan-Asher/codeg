@@ -359,6 +359,12 @@ const general = onPage("general", "general")
     "EditMessageSettings.description"
   )
   .section(
+    "draft-sync",
+    "DraftSyncSettings.title",
+    "DraftSyncSettings.description",
+    { keywords: true }
+  )
+  .section(
     "mention-panel",
     "MentionPanelSettings.title",
     "MentionPanelSettings.description",

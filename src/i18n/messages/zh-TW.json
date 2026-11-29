@@ -2193,6 +2193,10 @@
     "title": "編輯訊息時將原版本保留為獨立的會話",
     "description": "編輯先前的訊息時，會從該處繼續同一個會話。開啟後，編輯前的版本也會保留在側邊欄中，名為「… (before edit)」。"
   },
+  "DraftSyncSettings": {
+    "title": "跨裝置同步草稿",
+    "description": "在此伺服器的其他裝置（iPhone、遠端視窗、瀏覽器）上顯示你在工作階段輸入框中輸入的內容，並在這裡顯示它們輸入的內容。傳送訊息後各處的草稿都會清空。附件只保留在加入它們的裝置上。"
+  },
   "SearchSettings": {
     "title": "開啟搜尋時顯示最近的會話",
     "description": "未輸入內容時，搜尋會先選取目前的會話，並在下方列出最近活躍的會話，可直接用方向鍵和 Enter 切換。關閉後，搜尋會等待你輸入。"
@@ -4205,7 +4209,16 @@
         "btwNotReady": "工作階段連線後才能提出 /btw 旁支問題。未傳送任何內容。",
         "btwQueueEdit": "/btw 旁支問題不能在佇列中等待，請直接在輸入框中提問。",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "助手"
+        "mentionGroupAssistant": "助手",
+        "draftSync": {
+          "changedOn": "草稿已在 {device} 上變更",
+          "clearedOn": "草稿已在 {device} 上清空",
+          "useIt": "使用它",
+          "keepMine": "保留我的",
+          "deviceIos": "iPhone",
+          "deviceBrowser": "瀏覽器",
+          "deviceOther": "另一台裝置"
+        }
       },
       "messageQueue": {
         "outsideWriter": "另一個行程結束且 codeg 連線後送出。",
@@ -11716,7 +11729,8 @@
       "system_update": "升級, 版本, 更新, 發行",
       "system_autostart": "開機啟動, 登入項目, 自動啟動",
       "system_language": "語言, 翻譯, 地區",
-      "system_data": "備份, 同步, 匯出, 匯入, 還原"
+      "system_data": "備份, 同步, 匯出, 匯入, 還原",
+      "general_draft_sync": "草稿, 同步, 裝置, iPhone, 手機, 輸入框"
     }
   }
 }

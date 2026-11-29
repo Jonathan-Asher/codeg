@@ -5743,6 +5743,46 @@ export interface PreparedPromptsChange {
 
 export const PREPARED_PROMPTS_CHANGED_EVENT = "prepared-prompt://changed"
 
+/** What kind of client saved a shared draft (Rust `device_kind`). */
+export type DraftDeviceKind = "desktop" | "web" | "ios"
+
+/**
+ * A conversation's composer draft as its server keeps it, shared by every
+ * client of that server (Rust `ConversationDraftInfo`). Also the payload of
+ * {@link CONVERSATION_DRAFT_CHANGED_EVENT}.
+ */
+export interface ConversationDraft {
+  conversationId: number
+  /** What every client shows; empty once the message was sent. */
+  text: string
+  /** The desktop composer's document when a desktop wrote it (badges survive
+   *  the trip); other clients write none and show `text`. */
+  doc: unknown | null
+  /** Grows by one on every save; 0 when nothing was saved yet. */
+  rev: number
+  updatedAt: string
+  /** The client that saved it (one composer of one window). */
+  clientId: string | null
+  /** The device that saved it (stable per browser profile / app install). */
+  deviceId: string | null
+  /** What to call that device in "Draft changed on …". */
+  deviceName: string | null
+  deviceKind: DraftDeviceKind | string | null
+}
+
+/** How `set_conversation_draft` went: `conflict` means another device changed
+ *  the draft since the revision the save named, and `draft` is the newer one. */
+export type ConversationDraftSaveStatus = "saved" | "unchanged" | "conflict"
+
+export interface ConversationDraftSaveResult {
+  status: ConversationDraftSaveStatus
+  draft: ConversationDraft
+}
+
+/** A conversation's shared draft changed (Rust
+ *  `CONVERSATION_DRAFT_CHANGED_EVENT`); the payload is the whole draft. */
+export const CONVERSATION_DRAFT_CHANGED_EVENT = "conversation-draft://changed"
+
 /** "Resume interrupted sessions after restart" (Rust `AutoResumeSettings`),
  *  and under it "Also resume sessions whose background work was stopped". */
 export interface AutoResumeSettings {

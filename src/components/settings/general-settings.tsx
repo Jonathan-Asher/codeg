@@ -45,6 +45,7 @@ import { toErrorMessage } from "@/lib/app-error"
 import { CloseBehaviorSettingsSection } from "@/components/settings/close-behavior-settings"
 import { WindowlessSettingsSection } from "@/components/settings/windowless-settings"
 import { EditMessageSettingsSection } from "@/components/settings/edit-message-settings"
+import { DraftSyncSettingsSection } from "@/components/settings/draft-sync-settings"
 import { DesktopNotificationSettingsSection } from "@/components/settings/desktop-notification-settings"
 import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
 import { NotificationSoundSettingsSection } from "@/components/settings/notification-sound-settings"
@@ -535,6 +536,8 @@ export function GeneralSettings() {
         )}
 
         <EditMessageSettingsSection />
+
+        <DraftSyncSettingsSection />
 
         <MentionPanelSettingsSection />
 

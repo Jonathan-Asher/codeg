@@ -2193,6 +2193,10 @@
     "title": "编辑消息时将原版本保留为单独的会话",
     "description": "编辑之前的消息时，会从该处继续同一个会话。开启后，编辑前的版本也会保留在侧边栏中，名为“… (before edit)”。"
   },
+  "DraftSyncSettings": {
+    "title": "跨设备同步草稿",
+    "description": "在本服务器的其他设备（iPhone、远程窗口、浏览器）上显示你在会话输入框中输入的内容，并在这里显示它们输入的内容。发送消息后各处的草稿都会清空。附件只保留在添加它们的设备上。"
+  },
   "SearchSettings": {
     "title": "打开搜索时显示最近的会话",
     "description": "未输入内容时，搜索会先选中当前会话，并在下方列出最近活跃的会话，可直接用方向键和回车切换。关闭后，搜索会等待你输入。"
@@ -4205,7 +4209,16 @@
         "btwNotReady": "会话连接后才能提出 /btw 旁支问题。未发送任何内容。",
         "btwQueueEdit": "/btw 旁支问题不能在队列中等待，请直接在输入框中提问。",
         "suggestionTabHint": "Tab",
-        "mentionGroupAssistant": "助手"
+        "mentionGroupAssistant": "助手",
+        "draftSync": {
+          "changedOn": "草稿已在 {device} 上更改",
+          "clearedOn": "草稿已在 {device} 上清空",
+          "useIt": "使用它",
+          "keepMine": "保留我的",
+          "deviceIos": "iPhone",
+          "deviceBrowser": "浏览器",
+          "deviceOther": "另一台设备"
+        }
       },
       "messageQueue": {
         "outsideWriter": "另一个进程结束且 codeg 连接后发送。",
@@ -11716,7 +11729,8 @@
       "system_update": "升级, 版本, 更新, 发布",
       "system_autostart": "开机启动, 登录项, 自启动",
       "system_language": "语言, 翻译, 区域",
-      "system_data": "备份, 同步, 导出, 导入, 恢复"
+      "system_data": "备份, 同步, 导出, 导入, 恢复",
+      "general_draft_sync": "草稿, 同步, 设备, iPhone, 手机, 输入框"
     }
   }
 }
