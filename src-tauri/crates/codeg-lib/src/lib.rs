@@ -2906,6 +2906,7 @@ mod tauri_app {
                 token_usage_commands::token_usage_sync,
                 token_usage_accounts_commands::token_usage_sessions,
                 plan_usage_commands::get_plan_usage,
+                plan_usage_commands::providers::get_provider_usage,
                 crate::commands::limit_resets::get_limit_resets,
                 crate::commands::limit_resets::use_limit_reset,
                 crate::commands::usage_pool::manage::usage_pool_manage_info,

@@ -1,7 +1,11 @@
-use axum::Json;
+use std::sync::Arc;
+
+use axum::{extract::Extension, Json};
 use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
+use crate::app_state::AppState;
+use crate::commands::plan_usage::providers::{get_provider_usage_core, ProviderUsageReport};
 use crate::commands::plan_usage::{get_plan_usage_core, PlanUsageReport};
 
 #[derive(Deserialize, Default)]
@@ -17,6 +21,22 @@ pub async fn get_plan_usage(
 ) -> Result<Json<PlanUsageReport>, AppCommandError> {
     let report = get_plan_usage_core(params.force.unwrap_or(false)).await?;
     Ok(Json(report))
+}
+
+/// Grok's plan usage (asked of Grok) and the agents that report none.
+/// `force` asks Grok again instead of reusing the last two minutes' answer.
+pub async fn get_provider_usage(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<GetPlanUsageParams>,
+) -> Result<Json<ProviderUsageReport>, AppCommandError> {
+    get_provider_usage_core(
+        &state.db,
+        &state.data_dir,
+        &state.emitter,
+        params.force.unwrap_or(false),
+    )
+    .await
+    .map(Json)
 }
 
 // ─── Managing the account pool ──────────────────────────────────────────
@@ -174,11 +194,6 @@ pub async fn usage_pool_restart_now() -> Result<Json<PoolManageInfo>, AppCommand
 
 // ─── The pool's usage-limit resets ──────────────────────────────────────
 
-use std::sync::Arc;
-
-use axum::extract::Extension;
-
-use crate::app_state::AppState;
 use crate::commands::usage_pool::resets::{self, PoolRecheckResult, PoolRedeemResult};
 
 #[derive(Deserialize)]

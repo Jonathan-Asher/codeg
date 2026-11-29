@@ -621,3 +621,56 @@ pub async fn prune_pool_records(
         .await?;
     Ok(res.rows_affected)
 }
+
+/// One agent's turn facts since a cutoff, for the Subscription usage page's
+/// list of agents that report no limits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentRecentUsage {
+    pub agent_type: String,
+    /// Tokens since `recent_since`.
+    pub recent_tokens: i64,
+    /// Tokens since `since`.
+    pub tokens: i64,
+    /// Conversations with a fact since `since`.
+    pub conversations: i64,
+    /// Newest fact, as SQLite returned it.
+    pub last_at: Option<String>,
+}
+
+/// Every agent's turn facts since `since`, with the part since
+/// `recent_since` (a later cutoff) apart. Soft-deleted conversations don't
+/// count, as on the dashboard. Largest first.
+pub async fn agent_recent_usage(
+    conn: &DatabaseConnection,
+    since: DateTime<Utc>,
+    recent_since: DateTime<Utc>,
+) -> Result<Vec<AgentRecentUsage>, DbError> {
+    let sql = "SELECT cv.agent_type, \
+                      SUM(CASE WHEN t.occurred_at >= ? THEN t.total_tokens ELSE 0 END), \
+                      SUM(t.total_tokens), \
+                      COUNT(DISTINCT t.conversation_id), \
+                      MAX(t.occurred_at) \
+               FROM token_usage_turn t JOIN conversation cv ON cv.id = t.conversation_id \
+               WHERE cv.deleted_at IS NULL AND t.occurred_at >= ? \
+               GROUP BY cv.agent_type \
+               ORDER BY 3 DESC, 1";
+    let rows = conn
+        .query_all(Statement::from_sql_and_values(
+            conn.get_database_backend(),
+            sql,
+            vec![Value::from(recent_since), Value::from(since)],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(AgentRecentUsage {
+                agent_type: row.try_get_by_index(0)?,
+                recent_tokens: row.try_get_by_index::<Option<i64>>(1)?.unwrap_or(0),
+                tokens: row.try_get_by_index::<Option<i64>>(2)?.unwrap_or(0),
+                conversations: row.try_get_by_index::<Option<i64>>(3)?.unwrap_or(0),
+                last_at: row.try_get_by_index(4)?,
+            })
+        })
+        .collect::<Result<Vec<_>, sea_orm::DbErr>>()
+        .map_err(DbError::from)
+}
