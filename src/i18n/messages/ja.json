@@ -8361,7 +8361,7 @@
   },
   "PlanUsage": {
     "title": "サブスクリプション使用量",
-    "subtitle": "Claude Code と Codex のプラン上限の使用量と残量です。",
+    "subtitle": "Claude Code、Codex、Grok のプラン上限の使用量と残量です。",
     "refresh": "更新",
     "loadFailed": "使用量を読み込めませんでした",
     "privacyNote": "数値はエージェント自身から取得しています。Claude Code は codeg でのターン中に上限を報告し、Codex はセッションログに記録します。codeg がプロバイダーにサインインしたり、認証情報を読み取ったりすることはありません。",
@@ -8385,7 +8385,8 @@
       "claudeLive": "codeg での Claude Code のターンから",
       "claudeSaved": "codeg の再起動前に保存された最後の数値",
       "codexLog": "最新の Codex セッションログから",
-      "codexLive": "Codex から直接読み取り"
+      "codexLive": "Codex から直接読み取り",
+      "grokAsked": "Grok 自身の課金情報の読み取りで直接問い合わせ"
     },
     "window": {
       "session5h": "5 時間セッション",
@@ -8394,7 +8395,10 @@
       "weeklyModel": "週間 · {model}",
       "weeklyWithExtra": "週間（追加使用量を含む）",
       "extraUsage": "追加使用量",
-      "other": "{label} ウィンドウ"
+      "other": "{label} ウィンドウ",
+      "monthly": "月間",
+      "daily": "日次",
+      "creditPeriod": "現在の期間"
     },
     "empty": {
       "claudeTitle": "まだ数値がありません",
@@ -8402,7 +8406,9 @@
       "codexNoSessionsTitle": "Codex のセッションが見つかりません",
       "codexNoSessionsHint": "{dir} を確認しました。Codex を使用すると、ここに上限が表示されます。",
       "codexNoLimitsTitle": "最近の Codex セッションに上限情報がありません",
-      "codexNoLimitsHint": "Codex がプラン上限を記録するのは ChatGPT でサインインしている場合のみです。API キーを使うセッションでは報告されません。"
+      "codexNoLimitsHint": "Codex がプラン上限を記録するのは ChatGPT でサインインしている場合のみです。API キーを使うセッションでは報告されません。",
+      "grokTitle": "まだ数値がありません",
+      "grokHint": "サブスクリプション使用量を開くと、Grok にプランの使用量を問い合わせます。"
     },
     "preview": {
       "percent": "{percent}%",
@@ -8645,6 +8651,46 @@
         "elsewhere": "Claude の使用量上限のリセットは、Claude Code のターミナルアプリと claude.ai で使えます。",
         "open": "claude.ai の使用状況を開く",
         "hint": "または Claude Code で <code>/limit-reset</code> を実行します。"
+      }
+    },
+    "balance": {
+      "payg": "従量課金",
+      "paygOff": "オフ",
+      "paygUsed": "{limit} 中 {used} 使用",
+      "left": "残り {amount}",
+      "prepaid": "前払いクレジット",
+      "none": "なし",
+      "credits": "クレジット",
+      "unlimited": "無制限"
+    },
+    "grok": {
+      "privacyNote": "Grok には Grok 自身の課金メソッドで問い合わせます。codeg が Grok を一時的に起動し、Grok は自分のログイン情報でサインインします。",
+      "asking": "Grok に問い合わせ中…",
+      "askingHint": "プランの使用量を読み取るため、Grok を一時的に起動します。",
+      "notSignedInTitle": "Grok にサインインしていません",
+      "notSignedInHint": "このマシンで Grok にサインイン（grok login を実行）してから更新してください。",
+      "teamTitle": "チームが管理しています",
+      "teamHint": "チームが Grok の使用量を計測しているため、ここにはプランの使用量が表示されません。",
+      "unsupportedTitle": "この Grok は使用量を報告できません",
+      "unsupportedHint": "この Grok のバージョンには課金情報の読み取りがありません。Grok を更新してから更新してください。",
+      "notInstalledTitle": "Grok がインストールされていません",
+      "notInstalledHint": "設定の「エージェント」から Grok をインストールしてください。",
+      "failedTitle": "Grok に問い合わせできませんでした",
+      "failedHint": "Grok の応答: {message}",
+      "failedHintBare": "しばらくしてから更新してください。",
+      "olderReading": "{problem}（{duration}前）。前回の回答を表示しています。"
+    },
+    "unreported": {
+      "title": "その他のサブスクリプション",
+      "hint": "codeg が過去 30 日に実行したエージェントのうち、プランの上限や残高を他のアプリに報告しないものです。表示している使用量は、codeg がセッションログから独自に集計したものです。",
+      "unknown": "上限は不明",
+      "usage": "7 日間 {week} トークン · 30 日間 {month} · {sessions, plural, other {# セッション}}",
+      "lastUsed": "{duration}前に使用",
+      "reason": {
+        "pi": "Pi はプロバイダーの API キーで動作し、どのプロバイダーも Pi 経由では残高を報告しません。各プロバイダーのコンソールで確認してください。",
+        "gemini": "Gemini CLI はクォータを自身の /stats 画面でのみ表示し、他のアプリには報告しません。",
+        "opencode": "OpenCode はプロバイダーの上限や残高を他のアプリに報告しません。",
+        "other": "このエージェントはプランの上限や残高を他のアプリに報告しません。"
       }
     }
   },

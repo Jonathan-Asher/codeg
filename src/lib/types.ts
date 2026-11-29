@@ -3439,7 +3439,7 @@ export interface TokenUsageSessionsReport {
 
 // ─── Subscription plan usage (mirrors `commands/plan_usage.rs`) ───
 
-export type PlanUsageAgent = "claude_code" | "codex"
+export type PlanUsageAgent = "claude_code" | "codex" | "grok"
 
 /** `session` is the short rolling window (5 hours), `weekly_model` a weekly
  *  cap scoped to one model family (Opus / Sonnet). */
@@ -3450,8 +3450,28 @@ export type PlanUsageWindowKind =
   | "other"
 
 /** `live` — pushed by a running agent; `transcript` — read from the agent's
- *  own session log; `saved` — a live reading kept across a codeg restart. */
-export type PlanUsageSource = "live" | "transcript" | "saved"
+ *  own session log; `saved` — a live reading kept across a codeg restart;
+ *  `asked` — asked of the agent through its own method (Grok's billing). */
+export type PlanUsageSource = "live" | "transcript" | "saved" | "asked"
+
+/** `usd` — US dollars; `credits` — the provider's own credits, not money. */
+export type PlanUsageBalanceUnit = "usd" | "credits"
+
+/** Money or credits beside a provider's windows: Grok's pay-as-you-go
+ *  spending (`pay_as_you_go`) and prepaid credits (`prepaid`), Codex's
+ *  purchased credits (`credits`). Only what the source states is filled. */
+export interface PlanUsageBalance {
+  id: string
+  unit: PlanUsageBalanceUnit
+  /** What is left to spend. */
+  remaining: number | null
+  /** Spent so far against `limit`. */
+  used: number | null
+  /** The cap `used` counts against; `0` allows none. */
+  limit: number | null
+  /** No cap at all. */
+  unlimited: boolean
+}
 
 export interface PlanUsageWindow {
   /** Claude's `rateLimitType` (`five_hour`, `seven_day`, `seven_day_opus`…)
@@ -3478,6 +3498,42 @@ export interface PlanUsageSnapshot {
   /** Epoch seconds the newest numbers were observed at. */
   observed_at: number
   source: PlanUsageSource
+  /** Balances the source states beside its windows; absent for most. */
+  balances?: PlanUsageBalance[]
+}
+
+/** How the newest ask of a provider went (`commands/plan_usage/providers.rs`). */
+export type ProviderReadState =
+  | "ok"
+  | "not_installed"
+  | "not_signed_in"
+  | "team_managed"
+  | "unsupported"
+  | "failed"
+
+export interface GrokUsageRead {
+  state: ProviderReadState
+  /** The agent's own words for a state other than `ok`. */
+  message: string | null
+  /** Epoch seconds of the ask. */
+  checked_at: number
+  snapshot: PlanUsageSnapshot | null
+}
+
+/** An agent codeg ran lately whose plan limits nothing reports. Tokens are
+ *  codeg's own count from the session logs. */
+export interface UnreportedAgentUsage {
+  agent_type: string
+  tokens_7d: number
+  tokens_30d: number
+  sessions_30d: number
+  /** Epoch seconds of the newest counted turn. */
+  last_used_at: number | null
+}
+
+export interface ProviderUsageReport {
+  grok: GrokUsageRead
+  unreported: UnreportedAgentUsage[]
 }
 
 export interface PlanUsageReport {

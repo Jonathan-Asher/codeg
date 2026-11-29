@@ -10,7 +10,7 @@ import {
   findSnapshot,
   isPoolStale,
   isSnapshotStale,
-  PLAN_USAGE_AGENTS,
+  previewAgents,
   splitPercent,
   unansweredPool,
   type PlanUsagePreviewEntry,
@@ -43,6 +43,7 @@ import {
 const SHORT_NAME: Record<PlanUsageAgent, string> = {
   claude_code: "Claude",
   codex: "Codex",
+  grok: "Grok",
 }
 
 /**
@@ -175,7 +176,7 @@ export function PlanUsagePreviewCard({
   } else {
     body = (
       <div className="space-y-3">
-        {PLAN_USAGE_AGENTS.map((agent) => (
+        {previewAgents(report).map((agent) => (
           <PreviewProvider
             key={agent}
             agent={agent}

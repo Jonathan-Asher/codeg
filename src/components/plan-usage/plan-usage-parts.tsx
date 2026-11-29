@@ -69,6 +69,12 @@ export function useWindowTitle(limit: PlanUsageWindow): string {
       return t("window.weeklyWithExtra")
     case "extraUsage":
       return t("window.extraUsage")
+    case "monthly":
+      return t("window.monthly")
+    case "daily":
+      return t("window.daily")
+    case "creditPeriod":
+      return t("window.creditPeriod")
     case "other":
       return t("window.other", name.values)
   }
@@ -97,6 +103,9 @@ export function useEmptyCopy(
   const t = useTranslations("PlanUsage")
   if (agent === "claude_code") {
     return { title: t("empty.claudeTitle"), hint: t("empty.claudeHint") }
+  }
+  if (agent === "grok") {
+    return { title: t("empty.grokTitle"), hint: t("empty.grokHint") }
   }
   if (!report?.codex_rollouts_found) {
     return {

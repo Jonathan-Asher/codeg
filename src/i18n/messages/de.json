@@ -8361,7 +8361,7 @@
   },
   "PlanUsage": {
     "title": "Abo-Nutzung",
-    "subtitle": "Wie viel deiner Claude-Code- und Codex-Planlimits verbraucht ist und wie viel übrig bleibt.",
+    "subtitle": "Wie viel deiner Claude-Code-, Codex- und Grok-Planlimits verbraucht ist und wie viel übrig bleibt.",
     "refresh": "Aktualisieren",
     "loadFailed": "Nutzung konnte nicht geladen werden",
     "privacyNote": "Die Werte stammen von den Agenten selbst: Claude Code meldet seine Limits während eines Turns in codeg, Codex speichert sie in seinen Sitzungsprotokollen. codeg meldet sich nie bei einem Anbieter an und liest keine Zugangsdaten.",
@@ -8385,7 +8385,8 @@
       "claudeLive": "Aus Claude-Code-Turns in codeg",
       "claudeSaved": "Letzter Wert, gespeichert vor dem Neustart von codeg",
       "codexLog": "Aus dem neuesten Codex-Sitzungsprotokoll",
-      "codexLive": "Direkt aus Codex gelesen"
+      "codexLive": "Direkt aus Codex gelesen",
+      "grokAsked": "Bei Grok selbst abgefragt, über seine eigene Abrechnungsabfrage"
     },
     "window": {
       "session5h": "5-Stunden-Sitzung",
@@ -8394,7 +8395,10 @@
       "weeklyModel": "Wöchentlich · {model}",
       "weeklyWithExtra": "Wöchentlich inkl. Zusatzkontingent",
       "extraUsage": "Zusatzkontingent",
-      "other": "Zeitfenster {label}"
+      "other": "Zeitfenster {label}",
+      "monthly": "Monatlich",
+      "daily": "Täglich",
+      "creditPeriod": "Aktueller Zeitraum"
     },
     "empty": {
       "claudeTitle": "Noch kein Wert",
@@ -8402,7 +8406,9 @@
       "codexNoSessionsTitle": "Keine Codex-Sitzungen gefunden",
       "codexNoSessionsHint": "Gesucht in {dir}. Limits erscheinen hier, sobald du Codex nutzt.",
       "codexNoLimitsTitle": "Keine Limits in den letzten Codex-Sitzungen",
-      "codexNoLimitsHint": "Codex speichert Planlimits nur bei Anmeldung mit ChatGPT; Sitzungen mit API-Schlüssel melden keine."
+      "codexNoLimitsHint": "Codex speichert Planlimits nur bei Anmeldung mit ChatGPT; Sitzungen mit API-Schlüssel melden keine.",
+      "grokTitle": "Noch kein Wert",
+      "grokHint": "Öffne die Abo-Nutzung, um Grok nach der Nutzung seines Plans zu fragen."
     },
     "preview": {
       "percent": "{percent} %",
@@ -8645,6 +8651,46 @@
         "elsewhere": "Claude bietet seine Zurücksetzungen des Nutzungslimits in der Terminal-App von Claude Code und auf claude.ai an.",
         "open": "Nutzung auf claude.ai öffnen",
         "hint": "Oder führe <code>/limit-reset</code> in Claude Code aus."
+      }
+    },
+    "balance": {
+      "payg": "Nutzungsbasiert",
+      "paygOff": "Aus",
+      "paygUsed": "{used} von {limit} verbraucht",
+      "left": "{amount} übrig",
+      "prepaid": "Prepaid-Guthaben",
+      "none": "Keins",
+      "credits": "Credits",
+      "unlimited": "Unbegrenzt"
+    },
+    "grok": {
+      "privacyNote": "Grok wird über seine eigene Abrechnungsmethode abgefragt: codeg startet Grok kurz, und Grok meldet sich mit seiner eigenen Anmeldung an.",
+      "asking": "Frage Grok…",
+      "askingHint": "Grok wird kurz gestartet, um die Nutzung seines Plans zu lesen.",
+      "notSignedInTitle": "Grok ist nicht angemeldet",
+      "notSignedInHint": "Melde dich auf diesem Rechner bei Grok an (grok login ausführen) und aktualisiere dann.",
+      "teamTitle": "Von deinem Team verwaltet",
+      "teamHint": "Dein Team misst die Nutzung von Grok, daher zeigt Grok hier keine Plannutzung.",
+      "unsupportedTitle": "Dieses Grok kann keine Nutzung melden",
+      "unsupportedHint": "Diese Grok-Version hat keine Abrechnungsabfrage. Aktualisiere Grok und lade dann neu.",
+      "notInstalledTitle": "Grok ist nicht installiert",
+      "notInstalledHint": "Installiere Grok unter Einstellungen, Agenten.",
+      "failedTitle": "Grok konnte nicht gefragt werden",
+      "failedHint": "Grok meldete: {message}",
+      "failedHintBare": "Versuche es gleich noch einmal mit Aktualisieren.",
+      "olderReading": "{problem} (vor {duration}). Angezeigt wird die letzte Antwort."
+    },
+    "unreported": {
+      "title": "Weitere Abos",
+      "hint": "Agenten, die codeg in den letzten 30 Tagen ausgeführt hat und die Limits oder Guthaben ihres Plans nicht an andere Apps melden. Die angezeigte Nutzung ist codegs eigene Zählung aus ihren Sitzungsprotokollen.",
+      "unknown": "Limits unbekannt",
+      "usage": "{week} Tokens in 7 Tagen · {month} in 30 Tagen · {sessions, plural, one {# Sitzung} other {# Sitzungen}}",
+      "lastUsed": "zuletzt vor {duration} genutzt",
+      "reason": {
+        "pi": "Pi läuft mit API-Schlüsseln der Anbieter, und keiner davon meldet über Pi ein Guthaben. Sieh in der Konsole des jeweiligen Anbieters nach.",
+        "gemini": "Gemini CLI zeigt sein Kontingent nur auf seinem eigenen /stats-Bildschirm und meldet es nicht an andere Apps.",
+        "opencode": "OpenCode meldet die Limits oder Guthaben seiner Anbieter nicht an andere Apps.",
+        "other": "Dieser Agent meldet die Limits oder das Guthaben seines Plans nicht an andere Apps."
       }
     }
   },

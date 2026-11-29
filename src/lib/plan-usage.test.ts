@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest"
 import {
   activePool,
+  balanceLine,
   exhaustedAccountCount,
   findSnapshot,
   formatAbsoluteTime,
+  formatBalanceAmount,
   formatCompactDuration,
   formatHoldEnd,
   hasWindowReset,
@@ -20,6 +22,7 @@ import {
   poolNextReset,
   poolOrder,
   poolUsageLevel,
+  previewAgents,
   replacePool,
   replaceSnapshot,
   servingAccount,
@@ -32,6 +35,7 @@ import {
   windowName,
 } from "./plan-usage"
 import type {
+  PlanUsageBalance,
   PlanUsagePool,
   PlanUsagePoolAccount,
   PlanUsageReport,
@@ -715,5 +719,119 @@ describe("account pool", () => {
     expect(entries).toHaveLength(1)
     expect(entries[0].pool).toBeUndefined()
     expect(entries[0].percent).toBe(42)
+  })
+})
+
+describe("Grok and balances", () => {
+  const grok = (overrides: Partial<PlanUsageSnapshot> = {}) =>
+    makeSnapshot({
+      agent: "grok",
+      source: "asked",
+      windows: [
+        makeWindow({
+          id: "weekly",
+          kind: "weekly",
+          label: "7d",
+          window_minutes: 10080,
+          used_percent: 100,
+        }),
+      ],
+      ...overrides,
+    })
+  const base: PlanUsageReport = {
+    snapshots: [],
+    codex_sessions_dir: null,
+    codex_rollouts_found: false,
+  }
+
+  it("lists Grok in the preview only once it has a reading", () => {
+    expect(previewAgents(base)).toEqual(["claude_code", "codex"])
+    expect(previewAgents(null)).toEqual(["claude_code", "codex"])
+    expect(previewAgents({ ...base, snapshots: [grok()] })).toEqual([
+      "claude_code",
+      "codex",
+      "grok",
+    ])
+    const entries = planUsagePreview({ ...base, snapshots: [grok()] }, 2_000)
+    expect(entries.map((e) => e.agent)).toEqual(["grok"])
+    expect(entries[0].percent).toBe(100)
+  })
+
+  it("keeps a Grok answer pushed while a fetch was in flight", () => {
+    const pushed = grok({ observed_at: 2_000 })
+    const current = { ...base, snapshots: [pushed] }
+    // The fetch was answered before the ask landed: keep the push.
+    expect(findSnapshot(mergeFetchedReport(current, base), "grok")).toBe(pushed)
+    // A newer answer in the fetch wins.
+    const newer = grok({ observed_at: 3_000 })
+    expect(
+      findSnapshot(
+        mergeFetchedReport(current, { ...base, snapshots: [newer] }),
+        "grok"
+      )
+    ).toBe(newer)
+  })
+
+  it("names Grok's credit periods", () => {
+    expect(windowName(makeWindow({ id: "weekly", kind: "weekly" }))).toEqual({
+      key: "weekly",
+    })
+    expect(windowName(makeWindow({ id: "monthly", kind: "other" }))).toEqual({
+      key: "monthly",
+    })
+    expect(windowName(makeWindow({ id: "daily", kind: "other" }))).toEqual({
+      key: "daily",
+    })
+    expect(windowName(makeWindow({ id: "period", kind: "other" }))).toEqual({
+      key: "creditPeriod",
+    })
+  })
+
+  const balance = (overrides: Partial<PlanUsageBalance>): PlanUsageBalance => ({
+    id: "pay_as_you_go",
+    unit: "usd",
+    remaining: null,
+    used: null,
+    limit: null,
+    unlimited: false,
+    ...overrides,
+  })
+
+  it("says what each balance states, and nothing it doesn't", () => {
+    expect(balanceLine(balance({ limit: 0, used: 0, remaining: 0 }))).toEqual({
+      key: "paygOff",
+    })
+    expect(balanceLine(balance({ limit: 50, used: 12.5 }))).toEqual({
+      key: "paygUsed",
+      used: 12.5,
+      limit: 50,
+    })
+    expect(balanceLine(balance({ remaining: 3 }))).toEqual({
+      key: "paygLeft",
+      remaining: 3,
+    })
+    expect(balanceLine(balance({}))).toBeNull()
+    expect(balanceLine(balance({ id: "prepaid", remaining: 0 }))).toEqual({
+      key: "prepaidNone",
+    })
+    expect(balanceLine(balance({ id: "prepaid", remaining: 17.35 }))).toEqual({
+      key: "prepaidLeft",
+      remaining: 17.35,
+    })
+    expect(balanceLine(balance({ id: "prepaid" }))).toBeNull()
+    expect(
+      balanceLine(balance({ id: "credits", unit: "credits", unlimited: true }))
+    ).toEqual({ key: "creditsUnlimited" })
+    expect(
+      balanceLine(balance({ id: "credits", unit: "credits", remaining: 40 }))
+    ).toEqual({ key: "creditsLeft", remaining: 40 })
+    expect(balanceLine(balance({ id: "mystery", remaining: 1 }))).toBeNull()
+  })
+
+  it("writes dollars as currency and credits as a number", () => {
+    expect(formatBalanceAmount(17.35, "usd", "en")).toBe("$17.35")
+    expect(formatBalanceAmount(0, "usd", "en")).toBe("$0.00")
+    expect(formatBalanceAmount(125.5, "credits", "en")).toBe("125.5")
+    expect(formatBalanceAmount(Number.NaN, "usd", "en")).toBe("$0.00")
   })
 })

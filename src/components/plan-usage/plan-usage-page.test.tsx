@@ -12,11 +12,14 @@ import type {
   PlanUsageReport,
   PlanUsageSnapshot,
   PlanUsageWindow,
+  ProviderUsageReport,
   UseLimitResetResult,
 } from "@/lib/types"
 
 const getPlanUsage = vi.fn<(force?: boolean) => Promise<PlanUsageReport>>()
 const getLimitResets = vi.fn<(force?: boolean) => Promise<LimitResetsReport>>()
+const getProviderUsage =
+  vi.fn<(force?: boolean) => Promise<ProviderUsageReport>>()
 const consumeLimitReset =
   vi.fn<
     (args: {
@@ -92,6 +95,7 @@ vi.mock("@/lib/api", () => ({
   ...manage,
   getPlanUsage: (force?: boolean) => getPlanUsage(force),
   getLimitResets: (force?: boolean) => getLimitResets(force),
+  getProviderUsage: (force?: boolean) => getProviderUsage(force),
   consumeLimitReset: (args: {
     provider: string
     id?: string | null
@@ -313,6 +317,67 @@ function pool(overrides: Partial<PlanUsagePool> = {}): PlanUsagePool {
   }
 }
 
+/** Grok spent for the week with nothing else to pay from, as grok 1.0.92
+ *  answered on 2026-11-29. */
+function grokSnapshot(
+  overrides: Partial<PlanUsageSnapshot> = {}
+): PlanUsageSnapshot {
+  const at = now() - 30
+  return {
+    agent: "grok",
+    windows: [
+      limit({
+        id: "weekly",
+        kind: "weekly",
+        label: "7d",
+        window_minutes: 10080,
+        used_percent: 100,
+        resets_at: now() + 2 * 86_400 + 3600 + 30,
+        observed_at: at,
+      }),
+    ],
+    plan_label: null,
+    status: "limited",
+    observed_at: at,
+    source: "asked",
+    balances: [
+      {
+        id: "pay_as_you_go",
+        unit: "usd",
+        remaining: 0,
+        used: 0,
+        limit: 0,
+        unlimited: false,
+      },
+      {
+        id: "prepaid",
+        unit: "usd",
+        remaining: 0,
+        used: null,
+        limit: null,
+        unlimited: false,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+/** By default Grok isn't installed and no other agent ran lately. */
+function providerReport(
+  overrides: Partial<ProviderUsageReport> = {}
+): ProviderUsageReport {
+  return {
+    grok: {
+      state: "not_installed",
+      message: "Grok isn't installed.",
+      checked_at: now(),
+      snapshot: null,
+    },
+    unreported: [],
+    ...overrides,
+  }
+}
+
 function report(
   snapshots: PlanUsageSnapshot[],
   overrides: Partial<PlanUsageReport> = {}
@@ -335,13 +400,14 @@ async function mount() {
   await screen.findByRole("region", { name: "Codex" })
 }
 
-const card = (name: "Claude Code" | "Codex") =>
+const card = (name: "Claude Code" | "Codex" | "Grok") =>
   screen.getByRole("region", { name })
 
 beforeEach(() => {
   getPlanUsage.mockReset()
   resetLimitResetsCacheForTests()
   getLimitResets.mockReset().mockResolvedValue({ providers: [] })
+  getProviderUsage.mockReset().mockResolvedValue(providerReport())
   consumeLimitReset.mockReset()
   pushHandler = null
   poolHandler = null
@@ -521,6 +587,216 @@ describe("PlanUsagePage updates", () => {
     ).toBeInTheDocument()
     expect(claude.getByText("Reset time unknown")).toBeInTheDocument()
     expect(getPlanUsage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("PlanUsagePage Grok and other subscriptions", () => {
+  it("leaves Grok out where it isn't installed", async () => {
+    getPlanUsage.mockResolvedValue(report([claudeSnapshot(), codexSnapshot()]))
+    await mount()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(getProviderUsage).toHaveBeenCalledWith(false)
+    expect(screen.queryByRole("region", { name: "Grok" })).toBeNull()
+    expect(
+      screen.queryByRole("region", { name: "Other subscriptions" })
+    ).toBeNull()
+  })
+
+  it("shows Grok's weekly credits, pay-as-you-go and prepaid lines, and where they came from", async () => {
+    getPlanUsage.mockResolvedValue(report([codexSnapshot(), grokSnapshot()]))
+    getProviderUsage.mockResolvedValue(
+      providerReport({
+        grok: {
+          state: "ok",
+          message: null,
+          checked_at: now() - 30,
+          snapshot: grokSnapshot(),
+        },
+      })
+    )
+    await mount()
+
+    const grok = within(await screen.findByRole("region", { name: "Grok" }))
+    expect(grok.getByText("Limit reached")).toBeInTheDocument()
+    expect(grok.getByText("Weekly")).toBeInTheDocument()
+    expect(grok.getByText("100% used")).toBeInTheDocument()
+    expect(grok.getByText(/^Resets in 2d 1h · /)).toBeInTheDocument()
+    expect(
+      grok.getByText(/Asked of Grok itself, through its own billing read/)
+    ).toBeInTheDocument()
+
+    const payg = card("Grok").querySelector<HTMLElement>(
+      '[data-balance="pay_as_you_go"]'
+    )!
+    expect(within(payg).getByText("Pay-as-you-go")).toBeInTheDocument()
+    expect(within(payg).getByText("Off")).toBeInTheDocument()
+    const prepaid = card("Grok").querySelector<HTMLElement>(
+      '[data-balance="prepaid"]'
+    )!
+    expect(within(prepaid).getByText("Prepaid credits")).toBeInTheDocument()
+    expect(within(prepaid).getByText("None")).toBeInTheDocument()
+    // Grok has no usage-limit resets to offer.
+    expect(card("Grok").querySelector('[data-slot="limit-resets"]')).toBeNull()
+    expect(
+      screen.getByText(/Grok is asked through its own billing method/)
+    ).toBeInTheDocument()
+  })
+
+  it("writes money as dollars: pay-as-you-go used of its cap, credits left", async () => {
+    const snapshot = grokSnapshot({
+      status: "overage",
+      balances: [
+        {
+          id: "pay_as_you_go",
+          unit: "usd",
+          remaining: 37.5,
+          used: 12.5,
+          limit: 50,
+          unlimited: false,
+        },
+        {
+          id: "prepaid",
+          unit: "usd",
+          remaining: 17.35,
+          used: null,
+          limit: null,
+          unlimited: false,
+        },
+      ],
+    })
+    getPlanUsage.mockResolvedValue(report([snapshot]))
+    getProviderUsage.mockResolvedValue(
+      providerReport({
+        grok: { state: "ok", message: null, checked_at: now(), snapshot },
+      })
+    )
+    await mount()
+    const grok = within(await screen.findByRole("region", { name: "Grok" }))
+    expect(grok.getByText("$12.50 of $50.00 used")).toBeInTheDocument()
+    expect(grok.getByText("$17.35 left")).toBeInTheDocument()
+    expect(grok.getByText("Using extra usage")).toBeInTheDocument()
+  })
+
+  it("says why Grok has no numbers", async () => {
+    getPlanUsage.mockResolvedValue(report([]))
+    getProviderUsage.mockResolvedValue(
+      providerReport({
+        grok: {
+          state: "not_signed_in",
+          message: "You are not signed in.",
+          checked_at: now(),
+          snapshot: null,
+        },
+      })
+    )
+    await mount()
+    const grok = within(await screen.findByRole("region", { name: "Grok" }))
+    expect(grok.getByText("Grok isn't signed in")).toBeInTheDocument()
+    expect(grok.getByText(/run grok login/)).toBeInTheDocument()
+    expect(grok.queryByRole("progressbar")).toBeNull()
+  })
+
+  it("keeps the last Grok answer when the newest ask failed, and says so", async () => {
+    getPlanUsage.mockResolvedValue(report([grokSnapshot()]))
+    getProviderUsage.mockResolvedValue(
+      providerReport({
+        grok: {
+          state: "failed",
+          message: "Grok didn't answer in time.",
+          checked_at: now() - 5 * 60,
+          snapshot: null,
+        },
+      })
+    )
+    await mount()
+    const grok = await screen.findByRole("region", { name: "Grok" })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(within(grok).getByText("100% used")).toBeInTheDocument()
+    expect(grok.querySelector('[data-slot="ask-failed"]')).toHaveTextContent(
+      /^Couldn't ask Grok 5m ago\. Showing its last answer\.$/
+    )
+  })
+
+  it("asks Grok again on Refresh", async () => {
+    getPlanUsage.mockResolvedValue(report([]))
+    await mount()
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(getProviderUsage).toHaveBeenLastCalledWith(true)
+  })
+
+  it("lists the agents that report no limits as unknown, with codeg's own count", async () => {
+    getPlanUsage.mockResolvedValue(report([]))
+    getProviderUsage.mockResolvedValue(
+      providerReport({
+        unreported: [
+          {
+            agent_type: "pi",
+            tokens_7d: 1_250_000,
+            tokens_30d: 9_400_000,
+            sessions_30d: 12,
+            last_used_at: now() - 3 * 3600,
+          },
+          {
+            agent_type: "gemini",
+            tokens_7d: 0,
+            tokens_30d: 4_000,
+            sessions_30d: 1,
+            last_used_at: null,
+          },
+        ],
+      })
+    )
+    await mount()
+    const section = await screen.findByRole("region", {
+      name: "Other subscriptions",
+    })
+    const rows = within(section).getAllByRole("listitem")
+    expect(rows.map((r) => r.getAttribute("data-agent"))).toEqual([
+      "pi",
+      "gemini",
+    ])
+    const pi = within(rows[0])
+    expect(pi.getByText("Limits unknown")).toBeInTheDocument()
+    expect(
+      pi.getByText(/in 7 days · .* in 30 days · 12 sessions/)
+    ).toBeInTheDocument()
+    expect(pi.getByText(/last used 3h ago/)).toBeInTheDocument()
+    expect(pi.getByText(/runs on provider API keys/)).toBeInTheDocument()
+    const gemini = within(rows[1])
+    expect(gemini.getByText(/1 session$/)).toBeInTheDocument()
+    expect(gemini.getByText(/own \/stats screen/)).toBeInTheDocument()
+  })
+
+  it("shows Codex's credits when the account has some", async () => {
+    getPlanUsage.mockResolvedValue(
+      report([
+        codexSnapshot({
+          balances: [
+            {
+              id: "credits",
+              unit: "credits",
+              remaining: 125.5,
+              used: null,
+              limit: null,
+              unlimited: false,
+            },
+          ],
+        }),
+      ])
+    )
+    await mount()
+    const credits = card("Codex").querySelector<HTMLElement>(
+      '[data-balance="credits"]'
+    )!
+    expect(within(credits).getByText("Credits")).toBeInTheDocument()
+    expect(within(credits).getByText("125.5 left")).toBeInTheDocument()
   })
 })
 

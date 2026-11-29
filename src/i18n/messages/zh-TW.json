@@ -8361,7 +8361,7 @@
   },
   "PlanUsage": {
     "title": "訂閱用量",
-    "subtitle": "Claude Code 與 Codex 方案額度的已用與剩餘情況。",
+    "subtitle": "你的 Claude Code、Codex 和 Grok 方案額度已用多少、還剩多少。",
     "refresh": "重新整理",
     "loadFailed": "無法載入用量",
     "privacyNote": "資料來自代理本身：Claude Code 在 codeg 中執行對話輪次時回報額度，Codex 則將額度記錄在其工作階段日誌中。codeg 不會登入任何服務供應商，也不會讀取你的憑證。",
@@ -8385,7 +8385,8 @@
       "claudeLive": "來自 codeg 中的 Claude Code 對話輪次",
       "claudeSaved": "codeg 重新啟動前儲存的最後一筆資料",
       "codexLog": "來自最新的 Codex 工作階段日誌",
-      "codexLive": "直接從 Codex 讀取"
+      "codexLive": "直接從 Codex 讀取",
+      "grokAsked": "透過 Grok 本身的帳單讀取直接詢問"
     },
     "window": {
       "session5h": "5 小時工作階段",
@@ -8394,7 +8395,10 @@
       "weeklyModel": "每週 · {model}",
       "weeklyWithExtra": "每週（含額外用量）",
       "extraUsage": "額外用量",
-      "other": "{label} 區間"
+      "other": "{label} 區間",
+      "monthly": "每月",
+      "daily": "每日",
+      "creditPeriod": "目前週期"
     },
     "empty": {
       "claudeTitle": "尚無資料",
@@ -8402,7 +8406,9 @@
       "codexNoSessionsTitle": "找不到 Codex 工作階段",
       "codexNoSessionsHint": "已在 {dir} 中尋找。使用 Codex 後，額度會顯示在這裡。",
       "codexNoLimitsTitle": "近期 Codex 工作階段中沒有額度資訊",
-      "codexNoLimitsHint": "只有以 ChatGPT 登入時，Codex 才會記錄方案額度；使用 API 金鑰的工作階段不會回報。"
+      "codexNoLimitsHint": "只有以 ChatGPT 登入時，Codex 才會記錄方案額度；使用 API 金鑰的工作階段不會回報。",
+      "grokTitle": "尚無讀數",
+      "grokHint": "開啟訂閱用量頁面即可向 Grok 查詢其方案用量。"
     },
     "preview": {
       "percent": "{percent}%",
@@ -8645,6 +8651,46 @@
         "elsewhere": "Claude 的用量上限重設可在 Claude Code 終端機應用程式和 claude.ai 上使用。",
         "open": "開啟 claude.ai 用量頁面",
         "hint": "或在 Claude Code 中執行 <code>/limit-reset</code>。"
+      }
+    },
+    "balance": {
+      "payg": "隨用隨付",
+      "paygOff": "關閉",
+      "paygUsed": "已用 {used} / {limit}",
+      "left": "剩餘 {amount}",
+      "prepaid": "預付額度",
+      "none": "無",
+      "credits": "額度",
+      "unlimited": "無限"
+    },
+    "grok": {
+      "privacyNote": "Grok 透過其本身的帳單方法查詢：codeg 會短暫啟動 Grok，由 Grok 使用它自己的登入資訊。",
+      "asking": "正在詢問 Grok…",
+      "askingHint": "會短暫啟動 Grok 以讀取其方案用量。",
+      "notSignedInTitle": "Grok 未登入",
+      "notSignedInHint": "請在本機登入 Grok（執行 grok login），然後重新整理。",
+      "teamTitle": "由你的團隊管理",
+      "teamHint": "你的團隊統一計量 Grok 用量，因此這裡不顯示方案用量。",
+      "unsupportedTitle": "此版本 Grok 無法回報用量",
+      "unsupportedHint": "此 Grok 版本沒有帳單讀取功能。請更新 Grok 後重新整理。",
+      "notInstalledTitle": "未安裝 Grok",
+      "notInstalledHint": "請在「設定 > 代理」中安裝 Grok。",
+      "failedTitle": "無法詢問 Grok",
+      "failedHint": "Grok 回覆：{message}",
+      "failedHintBare": "請稍後點選重新整理再試。",
+      "olderReading": "{problem}（{duration}前）。顯示的是上一次的結果。"
+    },
+    "unreported": {
+      "title": "其他訂閱",
+      "hint": "過去 30 天內 codeg 執行過、但不會向其他應用程式回報方案額度或餘額的代理。顯示的用量是 codeg 依其工作階段記錄自行統計的。",
+      "unknown": "額度未知",
+      "usage": "7 天 {week} Token · 30 天 {month} · {sessions, plural, other {# 個工作階段}}",
+      "lastUsed": "{duration}前使用",
+      "reason": {
+        "pi": "Pi 使用各服務商的 API 金鑰，這些服務商都不會透過 Pi 回報餘額。請到各服務商自己的主控台查看。",
+        "gemini": "Gemini CLI 只在其本身的 /stats 畫面顯示配額，不會回報給其他應用程式。",
+        "opencode": "OpenCode 不會向其他應用程式回報其服務商的額度或餘額。",
+        "other": "此代理不會向其他應用程式回報其方案額度或餘額。"
       }
     }
   },

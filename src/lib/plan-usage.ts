@@ -1,5 +1,6 @@
 import type {
   PlanUsageAgent,
+  PlanUsageBalance,
   PlanUsagePool,
   PlanUsagePoolAccount,
   PlanUsagePoolAccountState,
@@ -16,7 +17,29 @@ export const PLAN_USAGE_STALE_AFTER_SECONDS = 60 * 60
 export const PLAN_USAGE_AGENTS = [
   "claude_code",
   "codex",
+  "grok",
 ] as const satisfies readonly PlanUsageAgent[]
+
+/** Providers whose numbers are asked for, not reported: a card only once an
+ *  ask has answered (or said why it couldn't), and never an empty line in
+ *  the status bar's preview. */
+export const PLAN_USAGE_ASKED_AGENTS: readonly PlanUsageAgent[] = ["grok"]
+
+/** The providers the status bar's preview lists: every reported one, and an
+ *  asked one only once it has a reading. */
+export function previewAgents(
+  report: PlanUsageReport | null
+): PlanUsageAgent[] {
+  return PLAN_USAGE_AGENTS.filter(
+    (agent) =>
+      !PLAN_USAGE_ASKED_AGENTS.includes(agent) ||
+      findSnapshot(report, agent) != null
+  )
+}
+
+/** Snapshots pushed while a fetch was in flight, which the fetch's answer
+ *  may predate: Claude Code's live readings and Grok's asked ones. */
+const PUSHED_AGENTS: readonly PlanUsageAgent[] = ["claude_code", "grok"]
 
 /** How far a window's own report time may trail the snapshot's before the
  *  window says so — a Claude update touches one window and leaves the rest. */
@@ -78,9 +101,12 @@ export function mergeFetchedReport(
   fetched: PlanUsageReport
 ): PlanUsageReport {
   let merged = fetched
-  const pushed = findSnapshot(current, "claude_code")
-  if (pushed && pushed.source === "live") {
-    const answered = findSnapshot(fetched, "claude_code")
+  for (const agent of PUSHED_AGENTS) {
+    const pushed = findSnapshot(current, agent)
+    if (!pushed || (pushed.source !== "live" && pushed.source !== "asked")) {
+      continue
+    }
+    const answered = findSnapshot(fetched, agent)
     if (!answered || answered.observed_at < pushed.observed_at) {
       merged = replaceSnapshot(merged, pushed)
     }
@@ -482,6 +508,9 @@ export type PlanUsageWindowName =
   | { key: "weeklyModel"; values: { model: string } }
   | { key: "weeklyWithExtra" }
   | { key: "extraUsage" }
+  | { key: "monthly" }
+  | { key: "daily" }
+  | { key: "creditPeriod" }
   | { key: "other"; values: { label: string } }
 
 export function windowName(window: PlanUsageWindow): PlanUsageWindowName {
@@ -496,6 +525,10 @@ export function windowName(window: PlanUsageWindow): PlanUsageWindowName {
       return { key: "weeklyModel", values: { model: window.label } }
     default:
       if (window.id === "overage") return { key: "extraUsage" }
+      // Grok's credit windows, named by the period its billing states.
+      if (window.id === "monthly") return { key: "monthly" }
+      if (window.id === "daily") return { key: "daily" }
+      if (window.id === "period") return { key: "creditPeriod" }
       if (window.id === "seven_day_overage_included") {
         return { key: "weeklyWithExtra" }
       }
@@ -555,4 +588,62 @@ export function formatAbsoluteTime(
     hour: "numeric",
     minute: "2-digit",
   }).format(date)
+}
+
+/** A balance amount: dollars as currency, credits as a plain number. */
+export function formatBalanceAmount(
+  amount: number,
+  unit: PlanUsageBalance["unit"],
+  locale: string
+): string {
+  const value = Number.isFinite(amount) ? amount : 0
+  if (unit === "usd") {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency: "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(value)
+  }
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(
+    value
+  )
+}
+
+/** What a balance row says, as a message key and its values — formatted
+ *  by the caller, which knows the locale. `null` when the balance states
+ *  nothing showable. */
+export type BalanceLine =
+  | { key: "paygOff" }
+  | { key: "paygUsed"; used: number; limit: number }
+  | { key: "paygLeft"; remaining: number }
+  | { key: "prepaidNone" }
+  | { key: "prepaidLeft"; remaining: number }
+  | { key: "creditsUnlimited" }
+  | { key: "creditsLeft"; remaining: number }
+
+export function balanceLine(balance: PlanUsageBalance): BalanceLine | null {
+  switch (balance.id) {
+    case "pay_as_you_go":
+      // A cap of zero allows no pay-as-you-go use at all.
+      if (balance.limit != null && balance.limit <= 0) return { key: "paygOff" }
+      if (balance.limit != null && balance.used != null) {
+        return { key: "paygUsed", used: balance.used, limit: balance.limit }
+      }
+      if (balance.remaining != null) {
+        return { key: "paygLeft", remaining: balance.remaining }
+      }
+      return null
+    case "prepaid":
+      if (balance.remaining == null) return null
+      return balance.remaining > 0
+        ? { key: "prepaidLeft", remaining: balance.remaining }
+        : { key: "prepaidNone" }
+    case "credits":
+      if (balance.unlimited) return { key: "creditsUnlimited" }
+      if (balance.remaining == null) return null
+      return { key: "creditsLeft", remaining: balance.remaining }
+    default:
+      return null
+  }
 }

@@ -16,11 +16,16 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useLimitResets } from "@/hooks/use-limit-resets"
 import { usePlanUsageReport } from "@/hooks/use-plan-usage-report"
+import { useProviderUsage } from "@/hooks/use-provider-usage"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findProviderResets } from "@/lib/limit-resets"
+import { formatTokenCount } from "@/lib/token-format"
 import {
   activePool,
+  balanceLine,
+  type BalanceLine,
   findSnapshot,
+  formatBalanceAmount,
   formatAbsoluteTime,
   formatCompactDuration,
   hasWindowReset,
@@ -32,12 +37,16 @@ import {
   windowLagSince,
 } from "@/lib/plan-usage"
 import type {
+  AgentType,
+  GrokUsageRead,
   PlanUsageAgent,
+  PlanUsageBalance,
   PlanUsagePool,
   PlanUsageReport,
   PlanUsageSnapshot,
   PlanUsageWindow,
   ProviderLimitResets,
+  UnreportedAgentUsage,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import {
@@ -100,7 +109,9 @@ export function PlanUsagePage() {
   const t = useTranslations("PlanUsage")
   const { report, loading, refreshing, error, load } = usePlanUsageReport()
   const resets = useLimitResets()
+  const providers = useProviderUsage()
   const now = useNowSeconds(TICK_MS)
+  const grokRead = providers.report?.grok ?? null
 
   const showCards = report != null || (!loading && error == null)
 
@@ -118,16 +129,20 @@ export function PlanUsagePage() {
                 size="sm"
                 variant="outline"
                 className="gap-1.5"
-                disabled={refreshing || resets.refreshing}
+                disabled={
+                  refreshing || resets.refreshing || providers.refreshing
+                }
                 onClick={() => {
                   void load(true)
                   void resets.load(true)
+                  void providers.load(true)
                 }}
               >
                 <RefreshCw
                   className={cn(
                     "size-3.5",
-                    (refreshing || resets.refreshing) && "animate-spin"
+                    (refreshing || resets.refreshing || providers.refreshing) &&
+                      "animate-spin"
                   )}
                   aria-hidden="true"
                 />
@@ -151,7 +166,9 @@ export function PlanUsagePage() {
               </div>
             ) : showCards ? (
               <div className="grid items-start gap-4 md:grid-cols-2">
-                {PLAN_USAGE_AGENTS.map((agent) => (
+                {PLAN_USAGE_AGENTS.filter((agent) =>
+                  showsCard(agent, findSnapshot(report, agent), grokRead)
+                ).map((agent) => (
                   <ProviderCard
                     key={agent}
                     agent={agent}
@@ -162,10 +179,15 @@ export function PlanUsagePage() {
                     resets={findProviderResets(resets.report, agent)}
                     resetsLoading={resets.loading}
                     onResetUsed={() => void load(true)}
+                    askRead={agent === "grok" ? grokRead : null}
                   />
                 ))}
               </div>
             ) : null}
+
+            {showCards && providers.report && (
+              <UnreportedSection rows={providers.report.unreported} now={now} />
+            )}
 
             <p className="flex items-start gap-1.5 text-[0.6875rem] leading-relaxed text-muted-foreground">
               <ShieldCheck
@@ -174,6 +196,9 @@ export function PlanUsagePage() {
               />
               <span>
                 {t("privacyNote")}
+                {grokRead != null && grokRead.state !== "not_installed" && (
+                  <> {t("grok.privacyNote")}</>
+                )}
                 {report?.pool != null && <> {t("pool.privacyNote")}</>}
               </span>
             </p>
@@ -182,6 +207,19 @@ export function PlanUsagePage() {
       </ScrollArea>
     </div>
   )
+}
+
+/** Whether a provider gets a card: every reported one always; an asked one
+ *  (Grok) once it has a reading, or once the ask said something other than
+ *  "not installed here". */
+function showsCard(
+  agent: PlanUsageAgent,
+  snapshot: PlanUsageSnapshot | null,
+  askRead: GrokUsageRead | null
+): boolean {
+  if (agent !== "grok") return true
+  if (snapshot != null) return true
+  return askRead != null && askRead.state !== "not_installed"
 }
 
 function ProviderCard({
@@ -193,6 +231,7 @@ function ProviderCard({
   resets,
   resetsLoading,
   onResetUsed,
+  askRead = null,
 }: {
   agent: PlanUsageAgent
   snapshot: PlanUsageSnapshot | null
@@ -204,19 +243,23 @@ function ProviderCard({
   resetsLoading: boolean
   /** A reset was used: re-read the bars. */
   onResetUsed?: () => void
+  /** For an asked provider, how the newest ask went. */
+  askRead?: GrokUsageRead | null
 }) {
   const t = useTranslations("PlanUsage")
   const label = getAgentLabel(agent)
-  const hasData = snapshot != null && snapshot.windows.length > 0
+  const balances = snapshot?.balances ?? []
+  const hasData =
+    snapshot != null && (snapshot.windows.length > 0 || balances.length > 0)
   const stale = hasData && isSnapshotStale(snapshot, now)
   const statusKey =
     hasData && !stale && snapshot.status && snapshot.status in STATUS_KEYS
       ? (snapshot.status as keyof typeof STATUS_KEYS)
       : null
   // Claude Code's own resets are used in its apps; a pool's accounts show
-  // theirs on their rows, where the pool can use them.
+  // theirs on their rows, where the pool can use them. Grok has none.
   const resetsSection =
-    agent === "claude_code" ? (
+    agent === "grok" ? null : agent === "claude_code" ? (
       <ClaudeResetsElsewhere />
     ) : (
       <ProviderResetsSection
@@ -286,25 +329,281 @@ function ProviderCard({
       {unanswered && unanswered.agent === agent && (
         <UnansweredPoolNotice pool={unanswered} />
       )}
+      {askRead && askRead.state !== "ok" && hasData && (
+        <AskFailedNote read={askRead} now={now} />
+      )}
       {hasData ? (
         <>
           <ObservedLine snapshot={snapshot} now={now} />
-          <ul className="mt-4 space-y-4">
-            {snapshot.windows.map((limit) => (
-              <WindowRow
-                key={limit.id}
-                limit={limit}
-                snapshot={snapshot}
-                now={now}
-              />
-            ))}
-          </ul>
+          {snapshot.windows.length > 0 && (
+            <ul className="mt-4 space-y-4">
+              {snapshot.windows.map((limit) => (
+                <WindowRow
+                  key={limit.id}
+                  limit={limit}
+                  snapshot={snapshot}
+                  now={now}
+                />
+              ))}
+            </ul>
+          )}
+          <BalanceList balances={balances} />
         </>
+      ) : agent === "grok" ? (
+        <AskEmptyState read={askRead} />
       ) : (
         <EmptyState agent={agent} report={report} />
       )}
       {resetsSection}
     </section>
+  )
+}
+
+type Translate = ReturnType<typeof useTranslations<"PlanUsage">>
+
+/** A balance line's name and value, in words. */
+function balanceWords(
+  t: Translate,
+  line: BalanceLine,
+  money: (amount: number) => string
+): { name: string; value: string } {
+  switch (line.key) {
+    case "paygOff":
+      return { name: t("balance.payg"), value: t("balance.paygOff") }
+    case "paygUsed":
+      return {
+        name: t("balance.payg"),
+        value: t("balance.paygUsed", {
+          used: money(line.used),
+          limit: money(line.limit),
+        }),
+      }
+    case "paygLeft":
+      return {
+        name: t("balance.payg"),
+        value: t("balance.left", { amount: money(line.remaining) }),
+      }
+    case "prepaidNone":
+      return { name: t("balance.prepaid"), value: t("balance.none") }
+    case "prepaidLeft":
+      return {
+        name: t("balance.prepaid"),
+        value: t("balance.left", { amount: money(line.remaining) }),
+      }
+    case "creditsUnlimited":
+      return { name: t("balance.credits"), value: t("balance.unlimited") }
+    case "creditsLeft":
+      return {
+        name: t("balance.credits"),
+        value: t("balance.left", { amount: money(line.remaining) }),
+      }
+  }
+}
+
+/** A provider's balances beside its windows, one line each. */
+function BalanceList({ balances }: { balances: readonly PlanUsageBalance[] }) {
+  const t = useTranslations("PlanUsage")
+  const locale = useLocale()
+  const rows = balances
+    .map((balance) => ({ balance, line: balanceLine(balance) }))
+    .filter((row) => row.line != null)
+  if (rows.length === 0) return null
+  const money = (value: number, balance: PlanUsageBalance) =>
+    formatBalanceAmount(value, balance.unit, locale)
+  return (
+    <dl
+      data-slot="balances"
+      className="mt-4 space-y-1.5 border-t border-border pt-3 text-xs"
+    >
+      {rows.map(({ balance, line }) => {
+        if (line == null) return null
+        const { name, value } = balanceWords(t, line, (amount) =>
+          money(amount, balance)
+        )
+        return (
+          <div
+            key={balance.id}
+            data-balance={balance.id}
+            className="flex items-baseline justify-between gap-3"
+          >
+            <dt className="text-muted-foreground">{name}</dt>
+            <dd className="font-mono tabular-nums">{value}</dd>
+          </div>
+        )
+      })}
+    </dl>
+  )
+}
+
+/** Words for an ask that brought no numbers. */
+function useAskStateCopy(read: GrokUsageRead | null): {
+  title: string
+  hint: string
+} {
+  const t = useTranslations("PlanUsage")
+  switch (read?.state) {
+    case undefined:
+      return { title: t("grok.asking"), hint: t("grok.askingHint") }
+    case "not_signed_in":
+      return {
+        title: t("grok.notSignedInTitle"),
+        hint: t("grok.notSignedInHint"),
+      }
+    case "team_managed":
+      return { title: t("grok.teamTitle"), hint: t("grok.teamHint") }
+    case "unsupported":
+      return {
+        title: t("grok.unsupportedTitle"),
+        hint: t("grok.unsupportedHint"),
+      }
+    case "not_installed":
+      return {
+        title: t("grok.notInstalledTitle"),
+        hint: t("grok.notInstalledHint"),
+      }
+    default:
+      return {
+        title: t("grok.failedTitle"),
+        hint: read?.message
+          ? t("grok.failedHint", { message: read.message })
+          : t("grok.failedHintBare"),
+      }
+  }
+}
+
+function AskEmptyState({ read }: { read: GrokUsageRead | null }) {
+  const { title, hint } = useAskStateCopy(read)
+  return (
+    <div className="mt-3 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-4 py-8 text-center">
+      <Gauge className="size-8 text-muted-foreground/40" aria-hidden="true" />
+      <p className="text-sm font-medium">{title}</p>
+      <p className="max-w-xs break-words text-xs leading-relaxed text-muted-foreground">
+        {hint}
+      </p>
+    </div>
+  )
+}
+
+/** The newest ask failed but an older answer stands: say so above it. */
+function AskFailedNote({ read, now }: { read: GrokUsageRead; now: number }) {
+  const t = useTranslations("PlanUsage")
+  const locale = useLocale()
+  const { title } = useAskStateCopy(read)
+  return (
+    <p
+      data-slot="ask-failed"
+      className="mt-1.5 rounded-md border border-amber-500/40 bg-amber-500/5 px-2 py-1 text-[0.6875rem] leading-relaxed text-amber-700 dark:text-amber-400"
+    >
+      {t("grok.olderReading", {
+        problem: title,
+        duration: formatCompactDuration(
+          Math.max(0, now - read.checked_at),
+          locale
+        ),
+      })}
+    </p>
+  )
+}
+
+/** Why an agent's limits are unknown, in its own terms where codeg knows
+ *  them. */
+function useUnreportedReason(agentType: string): string {
+  const t = useTranslations("PlanUsage")
+  switch (agentType) {
+    case "pi":
+      return t("unreported.reason.pi")
+    case "gemini":
+      return t("unreported.reason.gemini")
+    case "open_code":
+    case "opencode":
+      return t("unreported.reason.opencode")
+    default:
+      return t("unreported.reason.other")
+  }
+}
+
+/** The agents codeg ran lately whose limits nothing reports: an honest
+ *  "unknown", with what codeg itself counted. */
+function UnreportedSection({
+  rows,
+  now,
+}: {
+  rows: readonly UnreportedAgentUsage[]
+  now: number
+}) {
+  const t = useTranslations("PlanUsage")
+  if (rows.length === 0) return null
+  return (
+    <section
+      aria-label={t("unreported.title")}
+      data-slot="unreported"
+      className="rounded-xl border border-border bg-card p-4"
+    >
+      <h2 className="text-[0.8125rem] font-semibold">
+        {t("unreported.title")}
+      </h2>
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+        {t("unreported.hint")}
+      </p>
+      <ul className="mt-3 divide-y divide-border">
+        {rows.map((row) => (
+          <UnreportedRow key={row.agent_type} row={row} now={now} />
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function UnreportedRow({
+  row,
+  now,
+}: {
+  row: UnreportedAgentUsage
+  now: number
+}) {
+  const t = useTranslations("PlanUsage")
+  const locale = useLocale()
+  const label = getAgentLabel(row.agent_type as AgentType)
+  const reason = useUnreportedReason(row.agent_type)
+  return (
+    <li
+      data-agent={row.agent_type}
+      className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <AgentIcon agentType={row.agent_type as AgentType} className="size-4" />
+        <span className="text-sm font-medium">{label}</span>
+        <Badge variant="outline" className="text-muted-foreground">
+          {t("unreported.unknown")}
+        </Badge>
+      </div>
+      <p className="text-xs tabular-nums text-muted-foreground">
+        {t("unreported.usage", {
+          week: formatTokenCount(row.tokens_7d),
+          month: formatTokenCount(row.tokens_30d),
+          sessions: row.sessions_30d,
+        })}
+        {row.last_used_at != null && (
+          <>
+            {" · "}
+            <time
+              dateTime={new Date(row.last_used_at * 1000).toISOString()}
+              title={formatAbsoluteTime(row.last_used_at, locale, now)}
+            >
+              {t("unreported.lastUsed", {
+                duration: formatCompactDuration(
+                  Math.max(0, now - row.last_used_at),
+                  locale
+                ),
+              })}
+            </time>
+          </>
+        )}
+      </p>
+      <p className="text-[0.6875rem] leading-relaxed text-muted-foreground/80">
+        {reason}
+      </p>
+    </li>
   )
 }
 
@@ -427,13 +726,15 @@ function ObservedLine({
   const t = useTranslations("PlanUsage")
   const locale = useLocale()
   const source =
-    snapshot.agent === "codex"
-      ? snapshot.source === "live"
-        ? t("source.codexLive")
-        : t("source.codexLog")
-      : snapshot.source === "saved"
-        ? t("source.claudeSaved")
-        : t("source.claudeLive")
+    snapshot.agent === "grok"
+      ? t("source.grokAsked")
+      : snapshot.agent === "codex"
+        ? snapshot.source === "live"
+          ? t("source.codexLive")
+          : t("source.codexLog")
+        : snapshot.source === "saved"
+          ? t("source.claudeSaved")
+          : t("source.claudeLive")
   const updated = useUpdatedLabel(snapshot, now)
 
   return (
