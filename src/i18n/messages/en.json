@@ -641,6 +641,10 @@
         "title": "Newline in Message",
         "description": "Insert a newline in the message input box"
       },
+      "save_to_prompts": {
+        "title": "Save to Prompts",
+        "description": "Save the message being written to the session's Prompts tab and clear the input box"
+      },
       "toggle_custom_style": {
         "title": "Suspend/resume custom style",
         "description": "Escape hatch: turns all custom colors and CSS off, and back on"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "/btw side questions can be asked once the session has connected. Nothing was sent.",
         "btwQueueEdit": "A /btw side question can't wait in the queue. Ask it from the composer instead.",
         "suggestionTabHint": "Tab",
+        "saveForLater": "Save for later",
+        "savedToPrompts": "Saved to Prompts",
+        "savedToPromptsKept": "{count, plural, one {# attachment stays} other {# attachments stay}} in the message box",
+        "saveToPromptsFailed": "Couldn't save to Prompts",
         "mentionGroupAssistant": "Assistants",
         "draftSync": {
           "changedOn": "Draft changed on {device}",

@@ -34,7 +34,11 @@ describe("shortcut contexts", () => {
       "new_terminal_tab",
       "close_current_terminal_tab",
     ])
-    expect(byContext.composer).toEqual(["send_message", "newline_in_message"])
+    expect(byContext.composer).toEqual([
+      "send_message",
+      "newline_in_message",
+      "save_to_prompts",
+    ])
     expect(byContext.settings).toEqual(["search_settings"])
     expect(byContext.global).toEqual([
       "toggle_custom_style",

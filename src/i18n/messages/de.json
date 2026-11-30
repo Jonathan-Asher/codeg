@@ -641,6 +641,10 @@
         "title": "Zeilenumbruch einfügen",
         "description": "Einen Zeilenumbruch im Eingabefeld einfügen"
       },
+      "save_to_prompts": {
+        "title": "In Prompts speichern",
+        "description": "Die begonnene Nachricht im Prompts-Tab der Sitzung speichern und das Eingabefeld leeren"
+      },
       "toggle_custom_style": {
         "title": "Eigenen Stil aussetzen/fortsetzen",
         "description": "Notausstieg: schaltet alle eigenen Farben und CSS aus und wieder ein"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "/btw-Nebenfragen sind möglich, sobald die Sitzung verbunden ist. Es wurde nichts gesendet.",
         "btwQueueEdit": "Eine /btw-Nebenfrage kann nicht in der Warteschlange warten. Stelle sie stattdessen im Eingabefeld.",
         "suggestionTabHint": "Tab",
+        "saveForLater": "Für später speichern",
+        "savedToPrompts": "In Prompts gespeichert",
+        "savedToPromptsKept": "{count, plural, one {# Anhang bleibt} other {# Anhänge bleiben}} im Nachrichtenfeld",
+        "saveToPromptsFailed": "Konnte nicht in Prompts gespeichert werden",
         "mentionGroupAssistant": "Assistenten",
         "draftSync": {
           "changedOn": "Entwurf auf {device} geändert",

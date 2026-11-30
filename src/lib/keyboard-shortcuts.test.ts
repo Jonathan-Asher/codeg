@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest"
 
 import {
   DEFAULT_SHORTCUTS,
+  analyzeShortcutAssignment,
   canShareShortcut,
   SHORTCUTS_STORAGE_KEY,
   NUMBERED_TAB_ACTION_IDS,
@@ -1277,5 +1278,70 @@ describe("session width cycle shortcut", () => {
     const ids = SHORTCUT_DEFINITIONS.map((definition) => definition.id)
     expect(ids).toContain("cycle_session_width")
     expect(DEFAULT_SHORTCUTS.cycle_session_width).toBe("")
+  })
+})
+
+describe("save to Prompts", () => {
+  it("defaults to Option/Alt+Enter, a chord no other default holds", () => {
+    const ids = SHORTCUT_DEFINITIONS.map((definition) => definition.id)
+    expect(ids).toContain("save_to_prompts")
+    expect(DEFAULT_SHORTCUTS.save_to_prompts).toBe("alt+enter")
+    const clashes = SHORTCUT_DEFINITIONS.filter(
+      (definition) =>
+        definition.id !== "save_to_prompts" &&
+        shortcutsConflict(
+          DEFAULT_SHORTCUTS[definition.id],
+          DEFAULT_SHORTCUTS.save_to_prompts
+        )
+    ).map((definition) => definition.id)
+    expect(clashes).toEqual([])
+  })
+
+  it("fires on Option/Alt+Enter only", () => {
+    const chord = DEFAULT_SHORTCUTS.save_to_prompts
+    expect(matchShortcutEvent(keyEvent("Enter", { altKey: true }), chord)).toBe(
+      true
+    )
+    expect(matchShortcutEvent(keyEvent("Enter"), chord)).toBe(false)
+    expect(
+      matchShortcutEvent(keyEvent("Enter", { shiftKey: true }), chord)
+    ).toBe(false)
+    expect(
+      matchShortcutEvent(keyEvent("Enter", { metaKey: true }), chord)
+    ).toBe(false)
+    expect(
+      matchShortcutEvent(
+        keyEvent("Enter", { altKey: true, shiftKey: true }),
+        chord
+      )
+    ).toBe(false)
+  })
+
+  it("is recorded and labelled like the other composer keys", () => {
+    expect(
+      shortcutFromKeyboardEvent(
+        keyEvent("Enter", { altKey: true, code: "Enter" })
+      )
+    ).toBe("alt+enter")
+    expect(formatShortcutLabel("alt+enter", true)).toBe("⌥Enter")
+    expect(formatShortcutLabel("alt+enter", false)).toBe("Alt+Enter")
+  })
+
+  it("cannot share its chord with sending a message", () => {
+    expect(
+      analyzeShortcutAssignment("send_message", "alt+enter", DEFAULT_SHORTCUTS)
+        .clashes
+    ).toEqual(["save_to_prompts"])
+  })
+
+  it("arrives unbound when a stored binding already holds the chord", () => {
+    localStorage.setItem(
+      SHORTCUTS_STORAGE_KEY,
+      JSON.stringify({ newline_in_message: "alt+enter" })
+    )
+    const settings = readShortcutSettings()
+    expect(settings.newline_in_message).toBe("alt+enter")
+    expect(settings.save_to_prompts).toBe("")
+    localStorage.removeItem(SHORTCUTS_STORAGE_KEY)
   })
 })

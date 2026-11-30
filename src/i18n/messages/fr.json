@@ -641,6 +641,10 @@
         "title": "Retour à la ligne",
         "description": "Insérer un retour à la ligne dans la zone de saisie"
       },
+      "save_to_prompts": {
+        "title": "Enregistrer dans Instructions",
+        "description": "Enregistrer le message en cours de rédaction dans l’onglet Instructions de la session et vider la zone de saisie"
+      },
       "toggle_custom_style": {
         "title": "Suspendre/réactiver le style personnalisé",
         "description": "Issue de secours : désactive toutes les couleurs et le CSS personnalisés, puis les réactive"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "Les questions annexes /btw seront possibles une fois la session connectée. Rien n'a été envoyé.",
         "btwQueueEdit": "Une question annexe /btw ne peut pas attendre dans la file. Posez-la plutôt depuis la zone de saisie.",
         "suggestionTabHint": "Tab",
+        "saveForLater": "Garder pour plus tard",
+        "savedToPrompts": "Enregistré dans Instructions",
+        "savedToPromptsKept": "{count, plural, one {# pièce jointe reste} other {# pièces jointes restent}} dans la zone de message",
+        "saveToPromptsFailed": "Impossible d’enregistrer dans Instructions",
         "mentionGroupAssistant": "Assistants",
         "draftSync": {
           "changedOn": "Brouillon modifié sur {device}",

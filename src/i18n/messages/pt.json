@@ -641,6 +641,10 @@
         "title": "Nova linha na mensagem",
         "description": "Inserir uma nova linha na caixa de entrada"
       },
+      "save_to_prompts": {
+        "title": "Salvar em Instruções",
+        "description": "Salvar a mensagem em edição na aba Instruções da sessão e limpar a caixa de entrada"
+      },
       "toggle_custom_style": {
         "title": "Suspender/retomar estilo personalizado",
         "description": "Saída de emergência: desliga todas as cores e o CSS personalizados e volta a ligá-los"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "As perguntas à parte /btw ficam disponíveis quando a sessão estiver conectada. Nada foi enviado.",
         "btwQueueEdit": "Uma pergunta à parte /btw não pode esperar na fila. Faça-a pela caixa de texto.",
         "suggestionTabHint": "Tab",
+        "saveForLater": "Salvar para depois",
+        "savedToPrompts": "Salvo em Instruções",
+        "savedToPromptsKept": "{count, plural, one {# anexo continua} other {# anexos continuam}} na caixa de mensagem",
+        "saveToPromptsFailed": "Não foi possível salvar em Instruções",
         "mentionGroupAssistant": "Assistentes",
         "draftSync": {
           "changedOn": "Rascunho alterado em {device}",

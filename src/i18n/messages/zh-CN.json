@@ -641,6 +641,10 @@
         "title": "消息换行",
         "description": "在输入框中插入换行符"
       },
+      "save_to_prompts": {
+        "title": "保存到提示词",
+        "description": "将正在编写的消息保存到会话的提示词标签页，并清空输入框"
+      },
       "toggle_custom_style": {
         "title": "停用/恢复自定义样式",
         "description": "逃生舱：一键关闭全部自定义配色与 CSS，再按一次恢复"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "会话连接后才能提出 /btw 旁支问题。未发送任何内容。",
         "btwQueueEdit": "/btw 旁支问题不能在队列中等待，请直接在输入框中提问。",
         "suggestionTabHint": "Tab",
+        "saveForLater": "保存备用",
+        "savedToPrompts": "已保存到提示词",
+        "savedToPromptsKept": "{count, plural, other {# 个附件仍留在消息框中}}",
+        "saveToPromptsFailed": "无法保存到提示词",
         "mentionGroupAssistant": "助手",
         "draftSync": {
           "changedOn": "草稿已在 {device} 上更改",

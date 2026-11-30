@@ -641,6 +641,10 @@
         "title": "訊息換行",
         "description": "在輸入框中插入換行符"
       },
+      "save_to_prompts": {
+        "title": "儲存到提示詞",
+        "description": "將正在撰寫的訊息儲存到對話的提示詞分頁，並清空輸入框"
+      },
       "toggle_custom_style": {
         "title": "停用/恢復自訂樣式",
         "description": "逃生艙：一鍵關閉全部自訂配色與 CSS，再按一次恢復"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "工作階段連線後才能提出 /btw 旁支問題。未傳送任何內容。",
         "btwQueueEdit": "/btw 旁支問題不能在佇列中等待，請直接在輸入框中提問。",
         "suggestionTabHint": "Tab",
+        "saveForLater": "儲存備用",
+        "savedToPrompts": "已儲存到提示詞",
+        "savedToPromptsKept": "{count, plural, other {# 個附件仍留在訊息框中}}",
+        "saveToPromptsFailed": "無法儲存到提示詞",
         "mentionGroupAssistant": "助手",
         "draftSync": {
           "changedOn": "草稿已在 {device} 上變更",

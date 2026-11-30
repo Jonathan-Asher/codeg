@@ -173,4 +173,74 @@ describe("decideComposerKey", () => {
       })
     ).toBe("submit")
   })
+
+  describe("save to Prompts (alt+enter)", () => {
+    const WITH_SAVE: ComposerKeyBindings = { ...DEFAULT, save: "alt+enter" }
+    const altEnter = { ...plainEnter, altKey: true }
+
+    it("saves on Option/Alt+Enter", () => {
+      expect(decideComposerKey(altEnter, topLevel, WITH_SAVE)).toBe("save")
+    })
+
+    it("leaves Enter, Shift+Enter and Mod+Enter to their own meanings", () => {
+      expect(decideComposerKey(plainEnter, topLevel, WITH_SAVE)).toBe("submit")
+      expect(
+        decideComposerKey(
+          { ...plainEnter, shiftKey: true },
+          topLevel,
+          WITH_SAVE
+        )
+      ).toBe("newline")
+      expect(
+        decideComposerKey({ ...plainEnter, metaKey: true }, topLevel, WITH_SAVE)
+      ).toBeNull()
+      expect(
+        decideComposerKey({ ...altEnter, shiftKey: true }, topLevel, WITH_SAVE)
+      ).toBeNull()
+    })
+
+    it("does nothing without a save binding, or with it unassigned", () => {
+      expect(decideComposerKey(altEnter, topLevel, DEFAULT)).toBeNull()
+      expect(
+        decideComposerKey(altEnter, topLevel, { ...DEFAULT, save: "" })
+      ).toBeNull()
+    })
+
+    it.each([
+      ["isComposing", { ...altEnter, isComposing: true }, topLevel],
+      ["keyCode 229", { ...altEnter, keyCode: 229 }, topLevel],
+      ["view.composing", altEnter, { ...topLevel, composing: true }],
+    ] as const)("never saves mid-composition (%s)", (_n, event, context) => {
+      expect(decideComposerKey(event, context, WITH_SAVE)).toBeNull()
+    })
+
+    it("yields to send and newline bindings moved onto the same chord", () => {
+      expect(
+        decideComposerKey(altEnter, topLevel, {
+          submit: "alt+enter",
+          newline: "shift+enter",
+          save: "alt+enter",
+        })
+      ).toBe("submit")
+      expect(
+        decideComposerKey(altEnter, topLevel, {
+          submit: "enter",
+          newline: "alt+enter",
+          save: "alt+enter",
+        })
+      ).toBe("newline")
+    })
+
+    it("follows a rebinding (mod+shift+enter)", () => {
+      const rebound = { ...DEFAULT, save: "mod+shift+enter" }
+      expect(decideComposerKey(altEnter, topLevel, rebound)).toBeNull()
+      expect(
+        decideComposerKey(
+          { ...plainEnter, metaKey: true, shiftKey: true },
+          topLevel,
+          rebound
+        )
+      ).toBe("save")
+    })
+  })
 })

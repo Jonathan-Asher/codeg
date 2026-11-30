@@ -184,6 +184,8 @@ import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
 import { ComposerImageThumbnails } from "@/components/chat/composer/composer-image-thumbnails"
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
+import { useSaveToPrompts } from "@/components/chat/composer/use-save-to-prompts"
+import { Keycap } from "@/components/chat/keycap"
 
 /**
  * Payload pushed into the composer from outside (e.g. a welcome-page quick
@@ -955,6 +957,8 @@ export function MessageInput({
   // device. Bound after the restore above, so the server's draft is weighed
   // against the one this device kept.
   const [draftSyncEnabled] = useDraftSyncEnabled()
+  // The saved conversation this composer writes for (none for a new chat).
+  const conversationId = conversationIdFromDraftKey(effectiveDraftStorageKey)
   // True while another device's draft is being written into the editor: that
   // write is not the user typing, so it is not saved back to the server.
   const applyingRemoteDraftRef = useRef(false)
@@ -988,7 +992,7 @@ export function MessageInput({
     [syncComposerEmpty]
   )
   const draftSync = useConversationDraftSync({
-    conversationId: conversationIdFromDraftKey(effectiveDraftStorageKey),
+    conversationId,
     enabled: draftSyncEnabled,
     ready: composerReady,
     paused: isEditingQueueItem,
@@ -1935,6 +1939,42 @@ export function MessageInput({
     draftSyncSent()
   }, [clearAttachments, closeSlashMenu, draftSyncSent])
 
+  // Save for later (`save_to_prompts`, ⌥↵ by default): the text goes to this
+  // session's Prompts tab instead of the agent. Once it is stored, the
+  // composer empties the way a send empties it — its stored draft and the
+  // draft shared with the user's other devices go too — except for what a
+  // saved prompt can't hold: the images stay, and so do pasted files with no
+  // path (`keep`).
+  const clearSavedToPrompts = useCallback(
+    (keep: JSONContent | null) => {
+      const handle = editorRef.current
+      if (!handle) return
+      if (keep) handle.setDoc(keep)
+      else handle.clear()
+      // That edit scheduled a save of what is left; nothing of the message is.
+      if (draftSaveTimerRef.current != null) {
+        window.clearTimeout(draftSaveTimerRef.current)
+        draftSaveTimerRef.current = null
+      }
+      if (effectiveDraftStorageKey) {
+        clearMessageInputDraftV2(effectiveDraftStorageKey)
+      }
+      syncComposerEmpty()
+      closeSlashMenu()
+      historyIndexRef.current = null
+      historyDraftRef.current = null
+      draftSyncSent()
+    },
+    [effectiveDraftStorageKey, syncComposerEmpty, closeSlashMenu, draftSyncSent]
+  )
+  const saveToPrompts = useSaveToPrompts({
+    editorRef,
+    conversationId,
+    enabled: !isEditingQueueItem,
+    imageCount: attachments.length,
+    clearSaved: clearSavedToPrompts,
+  })
+
   // `/btw …` is a side question, never a message: whatever the session is
   // doing, it does not go to the agent as a prompt, into the queue or into
   // the running turn. On a session that answers side questions it goes to
@@ -2420,6 +2460,11 @@ export function MessageInput({
     return true
   }, [showContinue, handleContinue])
   const isMac = useIsMac()
+  // The faint "⌥↵ Save for later" beside the send button: only while there is
+  // text to save, on the user's own binding, and never on a touch screen.
+  const saveShortcut = shortcuts.save_to_prompts ?? ""
+  const showSaveHint =
+    saveToPrompts.available && Boolean(saveShortcut) && !composerEmpty
   const continueShortcutBound =
     !shortcutsConflict(shortcuts.send_message, CONTINUE_SHORTCUT) &&
     !shortcutsConflict(shortcuts.newline_in_message, CONTINUE_SHORTCUT)
@@ -2935,6 +2980,8 @@ export function MessageInput({
                 onPlainPaste={handlePlainPasteShortcut}
                 submitShortcut={shortcuts.send_message}
                 newlineShortcut={shortcuts.newline_in_message}
+                saveShortcut={shortcuts.save_to_prompts}
+                onSaveShortcut={saveToPrompts.save}
                 isExternalMenuOpen={slashMenuVisible}
                 onExternalMenuKeyDown={handleExternalMenuKeyDown}
                 onHistoryKeyDown={handleHistoryKeyDown}
@@ -2997,6 +3044,26 @@ export function MessageInput({
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                  {showSaveHint && (
+                    // Decorative, like the ghost text's Tab key: the chord is
+                    // listed in Settings → Shortcuts. Only where the row has
+                    // room for it beside the selector chips.
+                    <span
+                      aria-hidden="true"
+                      data-testid="composer-save-hint"
+                      className="me-1 hidden select-none @[30rem]:flex"
+                    >
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap text-2xs text-muted-foreground/60 pointer-coarse:hidden">
+                        <Keycap className="opacity-100">
+                          {formatShortcutLabel(saveShortcut, isMac).replace(
+                            "Enter",
+                            "↵"
+                          )}
+                        </Keycap>
+                        {t("saveForLater")}
+                      </span>
+                    </span>
+                  )}
                   {showContinue && (
                     <Button
                       type="button"

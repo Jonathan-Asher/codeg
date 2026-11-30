@@ -195,6 +195,18 @@ export interface RichComposerProps {
   /** Key binding that inserts a line break instead of sending. Default `"shift+enter"`. */
   newlineShortcut?: string
   /**
+   * Key binding that saves the message for later instead of sending it (the
+   * chat composer's `save_to_prompts`). Acts only with {@link onSaveShortcut}.
+   */
+  saveShortcut?: string
+  /**
+   * The {@link saveShortcut} was pressed (IME-safe, like submit). Return true
+   * when something was saved. False — nothing to save — still consumes the
+   * key, so an empty composer does nothing, unless the binding is the
+   * Continue chord and the host takes it as Continue.
+   */
+  onSaveShortcut?: () => boolean
+  /**
    * When true, an external (parent-driven) menu — e.g. the `/` runtime command
    * list — owns navigation/confirm keys, so the composer never submits or breaks
    * while it is open. The internal `@` panel does not need this flag.
@@ -310,6 +322,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       knownInvocations,
       submitShortcut,
       newlineShortcut,
+      saveShortcut,
+      onSaveShortcut,
       isExternalMenuOpen,
       onExternalMenuKeyDown,
       onHistoryKeyDown,
@@ -341,6 +355,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
     const knownInvocationsRef = useRef(knownInvocations)
     const submitShortcutRef = useRef(submitShortcut)
     const newlineShortcutRef = useRef(newlineShortcut)
+    const saveShortcutRef = useRef(saveShortcut)
+    const onSaveShortcutRef = useRef(onSaveShortcut)
     const isExternalMenuOpenRef = useRef(isExternalMenuOpen)
     const onExternalMenuKeyDownRef = useRef(onExternalMenuKeyDown)
     const onHistoryKeyDownRef = useRef(onHistoryKeyDown)
@@ -365,6 +381,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       knownInvocationsRef.current = knownInvocations
       submitShortcutRef.current = submitShortcut
       newlineShortcutRef.current = newlineShortcut
+      saveShortcutRef.current = saveShortcut
+      onSaveShortcutRef.current = onSaveShortcut
       isExternalMenuOpenRef.current = isExternalMenuOpen
       onExternalMenuKeyDownRef.current = onExternalMenuKeyDown
       onHistoryKeyDownRef.current = onHistoryKeyDown
@@ -556,6 +574,10 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
           const bindings = {
             submit: submitShortcutRef.current ?? "enter",
             newline: newlineShortcutRef.current ?? "shift+enter",
+            // Only a host that can save offers the binding at all.
+            save: onSaveShortcutRef.current
+              ? saveShortcutRef.current
+              : undefined,
           }
           const action = decideComposerKey(
             keyEvent,
@@ -575,7 +597,20 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             ed.commands.setHardBreak()
             return true
           }
-          // Neither binding claimed the key: the Continue chord, if the host
+          if (action === "save") {
+            if (onSaveShortcutRef.current?.() === true) return true
+            // Nothing was saved. A save binding moved onto the Continue chord
+            // still continues from the empty box; otherwise the key is spent
+            // here, so it never falls through to the editor's own Enter.
+            if (
+              onContinueShortcutRef.current &&
+              matchShortcutEvent(event, CONTINUE_SHORTCUT)
+            ) {
+              onContinueShortcutRef.current()
+            }
+            return true
+          }
+          // No binding claimed the key: the Continue chord, if the host
           // offers Continue right now.
           if (
             onContinueShortcutRef.current &&

@@ -641,6 +641,10 @@
         "title": "Nueva línea en mensaje",
         "description": "Insertar una nueva línea en el cuadro de entrada"
       },
+      "save_to_prompts": {
+        "title": "Guardar en Instrucciones",
+        "description": "Guardar el mensaje que se está escribiendo en la pestaña Instrucciones de la sesión y vaciar el cuadro de entrada"
+      },
       "toggle_custom_style": {
         "title": "Suspender/reanudar estilo personalizado",
         "description": "Vía de escape: desactiva todos los colores y el CSS personalizados, y los vuelve a activar"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "Las preguntas aparte /btw se pueden hacer cuando la sesión se haya conectado. No se envió nada.",
         "btwQueueEdit": "Una pregunta aparte /btw no puede esperar en la cola. Hazla desde el cuadro de texto.",
         "suggestionTabHint": "Tab",
+        "saveForLater": "Guardar para después",
+        "savedToPrompts": "Guardado en Instrucciones",
+        "savedToPromptsKept": "{count, plural, one {# adjunto se queda} other {# adjuntos se quedan}} en el cuadro de mensaje",
+        "saveToPromptsFailed": "No se pudo guardar en Instrucciones",
         "mentionGroupAssistant": "Asistentes",
         "draftSync": {
           "changedOn": "Borrador cambiado en {device}",

@@ -58,22 +58,30 @@ export interface ComposerKeyBindings {
   submit: string
   /** Binding that inserts a line break instead of sending. Default `"shift+enter"`. */
   newline: string
+  /**
+   * Binding that saves the message to the session's Prompts tab instead of
+   * sending it (`save_to_prompts`, default `"alt+enter"`). Absent or empty
+   * where the composer has no Prompts tab to save to.
+   */
+  save?: string
 }
 
 /** What a keydown should do in the composer, or `null` to keep the editor default. */
-export type ComposerKeyAction = "submit" | "newline" | null
+export type ComposerKeyAction = "submit" | "newline" | "save" | null
 
 /**
  * Generalizes {@link shouldSubmitOnEnter} to the user-configurable submit /
- * newline bindings (`send_message` / `newline_in_message`). Pure, so the
- * precedence is unit-testable without a live view.
+ * newline / save bindings (`send_message` / `newline_in_message` /
+ * `save_to_prompts`). Pure, so the precedence is unit-testable without a live
+ * view.
  *
  * Precedence:
  * 1. Never act mid-IME-composition (the CJK candidate-confirming Enter).
  * 2. A *bare* Enter inside a code block or list keeps ProseMirror's structural
  *    default (newline / list split) — it is never hijacked into submit or a
  *    forced break, regardless of the bindings.
- * 3. The submit binding wins over the newline binding when both match.
+ * 3. The submit binding wins over the newline binding, and both over the
+ *    save binding, when more than one matches.
  *
  * The newline binding is resolved explicitly (rather than deferring to the
  * editor keymap) because bindings are free-form and may not correspond to a key
@@ -95,5 +103,6 @@ export function decideComposerKey(
 
   if (matchShortcutEvent(event, bindings.submit)) return "submit"
   if (matchShortcutEvent(event, bindings.newline)) return "newline"
+  if (bindings.save && matchShortcutEvent(event, bindings.save)) return "save"
   return null
 }

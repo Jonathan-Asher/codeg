@@ -28,6 +28,7 @@ export type ShortcutActionId =
   | "switch_tab_9"
   | "send_message"
   | "newline_in_message"
+  | "save_to_prompts"
   | "toggle_custom_style"
   | "zoom_in"
   | "zoom_out"
@@ -140,6 +141,9 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     id: "newline_in_message",
   },
   {
+    id: "save_to_prompts",
+  },
+  {
     id: "toggle_custom_style",
   },
   {
@@ -202,6 +206,7 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   switch_tab_9: "workspace",
   send_message: "composer",
   newline_in_message: "composer",
+  save_to_prompts: "composer",
   toggle_custom_style: "global",
   zoom_in: "global",
   zoom_out: "global",
@@ -424,6 +429,12 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   switch_tab_9: "mod+9",
   send_message: "enter",
   newline_in_message: "shift+enter",
+  // Put what the message box holds into the session's Prompts tab for later
+  // and empty the box. Nothing else in the composer takes Option/Alt+Enter:
+  // the editor binds Enter, Shift+Enter and Mod+Enter (Continue while the box
+  // is empty), and Option never turns Enter into another character the way it
+  // does a letter key, so the chord reads the same on every layout.
+  save_to_prompts: "alt+enter",
   // 自定义样式的逃生舱：用户把界面改到不可用时，这一路必须仍然按得动，所以选一个
   // 三修饰键组合（不会与任何常用操作撞车），并在捕获阶段监听。
   toggle_custom_style: "mod+alt+shift+s",

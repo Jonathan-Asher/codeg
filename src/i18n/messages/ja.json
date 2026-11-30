@@ -641,6 +641,10 @@
         "title": "メッセージ内で改行",
         "description": "入力欄で改行を挿入する"
       },
+      "save_to_prompts": {
+        "title": "プロンプトに保存",
+        "description": "入力中のメッセージをセッションのプロンプトタブに保存し、入力欄を空にする"
+      },
       "toggle_custom_style": {
         "title": "カスタムスタイルの停止/再開",
         "description": "緊急脱出用: カスタム配色と CSS をすべてオフにし、再度押すと元に戻します"
@@ -4209,6 +4213,10 @@
         "btwNotReady": "/btw のサイド質問はセッションの接続後に使えます。何も送信されていません。",
         "btwQueueEdit": "/btw のサイド質問はキューで待たせられません。入力欄から直接質問してください。",
         "suggestionTabHint": "Tab",
+        "saveForLater": "後で使う",
+        "savedToPrompts": "プロンプトに保存しました",
+        "savedToPromptsKept": "{count, plural, other {添付ファイル # 件はメッセージ欄に残っています}}",
+        "saveToPromptsFailed": "プロンプトに保存できませんでした",
         "mentionGroupAssistant": "アシスタント",
         "draftSync": {
           "changedOn": "{device} で下書きが変更されました",

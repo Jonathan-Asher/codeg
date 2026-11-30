@@ -301,6 +301,64 @@ describe("RichComposer configurable submit / newline", () => {
   })
 })
 
+describe("RichComposer save shortcut", () => {
+  it("hands Option/Alt+Enter to onSaveShortcut and consumes it", async () => {
+    const onSubmit = vi.fn()
+    const onSaveShortcut = vi.fn(() => true)
+    const { ref } = await mount({
+      onSubmit,
+      saveShortcut: "alt+enter",
+      onSaveShortcut,
+    })
+    act(() => ref.current?.setText("later"))
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    const event = pressKey(dom, { key: "Enter", altKey: true })
+    expect(onSaveShortcut).toHaveBeenCalledTimes(1)
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it("spends the key when there was nothing to save", async () => {
+    // An empty composer does nothing: no line break, no fall-through.
+    const onSaveShortcut = vi.fn(() => false)
+    const { ref } = await mount({ saveShortcut: "alt+enter", onSaveShortcut })
+    act(() => ref.current?.focus())
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    const event = pressKey(dom, { key: "Enter", altKey: true })
+    expect(onSaveShortcut).toHaveBeenCalledTimes(1)
+    expect(event.defaultPrevented).toBe(true)
+    expect(ref.current?.isEmpty()).toBe(true)
+  })
+
+  it("leaves the chord alone without a handler (task composers)", async () => {
+    const { ref } = await mount({ saveShortcut: "alt+enter" })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    const event = pressKey(dom, { key: "Enter", altKey: true })
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it("never saves mid-composition", async () => {
+    const onSaveShortcut = vi.fn(() => true)
+    const { ref } = await mount({ saveShortcut: "alt+enter", onSaveShortcut })
+    dispatchKey(ref, { key: "Enter", altKey: true, isComposing: true })
+    dispatchKey(ref, { key: "Enter", altKey: true, keyCode: 229 })
+    expect(onSaveShortcut).not.toHaveBeenCalled()
+  })
+
+  it("still continues from the empty box when moved onto the Continue chord", async () => {
+    const onSaveShortcut = vi.fn(() => false)
+    const onContinueShortcut = vi.fn(() => true)
+    const { ref } = await mount({
+      saveShortcut: "mod+enter",
+      onSaveShortcut,
+      onContinueShortcut,
+    })
+    dispatchKey(ref, { key: "Enter", metaKey: true })
+    expect(onSaveShortcut).toHaveBeenCalledTimes(1)
+    expect(onContinueShortcut).toHaveBeenCalledTimes(1)
+  })
+})
+
 /**
  * Dispatch a keydown and return the event so the caller can inspect
  * `defaultPrevented` — i.e. whether the composer consumed the key. (Returning
