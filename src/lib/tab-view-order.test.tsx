@@ -136,6 +136,10 @@ describe("conversation views across a strip reorder", () => {
     expect(panel).toMatch(
       /stableTabViewOrder\(groupTabs\)\.map\(\(\{ tab, visualIndex \}\) =>\s*renderTabWrapper\(tab, visualIndex, groupId, canTileG\)/
     )
-    expect(panel).toMatch(/style=\{canTileG \? \{ order: indexInGroup \}/)
+    // Tiled, the strip position is the tile's `order` (a split tab's panes
+    // take boxes instead, in the branch after it).
+    expect(panel).toMatch(
+      /style=\{\s*canTileG\s*\?\s*\{ order: indexInGroup \}\s*:/
+    )
   })
 })
