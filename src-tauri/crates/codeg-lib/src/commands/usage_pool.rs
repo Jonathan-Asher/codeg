@@ -672,6 +672,11 @@ pub struct PoolAccount {
     /// Its usage-limit resets, when the pool lists them ([`resets`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets: Option<resets::PoolAccountResets>,
+    /// How much of each window's use came through the pool and how much from
+    /// elsewhere, by window id (`five_hour`, `seven_day`), when the pool
+    /// estimates it ([`sources`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<BTreeMap<String, sources::PoolWindowSources>>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1156,6 +1161,7 @@ impl PoolAccount {
                 None => PoolReserveSetting::from_cap(raw.cap_utilization, raw.cap_mode.as_deref()),
             },
             resets: None,
+            sources: None,
         };
         account.state = account.state_at(now, threshold);
         account.blocked_until = match account.availability(now, threshold, None) {
@@ -1432,8 +1438,13 @@ async fn next_reading(previous: Option<PlanUsagePool>, now: i64) -> Option<PlanU
         Discovery::Found(config) => match fetch_status(&config).await {
             Ok(raw) => {
                 let mut pool = build_pool(raw, &config, now);
-                let read = resets::read_resets(&config, pool.version.as_deref(), now).await;
+                let version = pool.version.as_deref();
+                let (read, split) = tokio::join!(
+                    resets::read_resets(&config, version, now),
+                    sources::read_sources(&config, version),
+                );
                 resets::attach(&mut pool, read, previous.as_ref());
+                sources::attach(&mut pool, split, previous.as_ref());
                 Some(pool)
             }
             Err(error) => Some(match previous.filter(|p| !p.accounts.is_empty()) {
@@ -1642,6 +1653,7 @@ pub(crate) fn resume_at_from(
 pub(crate) mod manage;
 pub(crate) mod records;
 pub mod resets;
+pub mod sources;
 
 #[cfg(test)]
 mod tests;

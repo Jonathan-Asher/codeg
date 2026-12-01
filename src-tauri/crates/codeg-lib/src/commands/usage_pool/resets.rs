@@ -60,7 +60,7 @@ const CLAIM_GUARD_MAX_MS: f64 = 7.0 * 86_400_000.0;
 
 impl PoolConfig {
     /// A route next to the status endpoint, on the same address.
-    fn route_url(&self, path: &str) -> String {
+    pub(super) fn route_url(&self, path: &str) -> String {
         let base = self
             .status_url
             .strip_suffix(STATUS_PATH)
@@ -570,7 +570,7 @@ fn known_supported(pool: &str, version: Option<&str>) -> bool {
     support_known(pool, version) == Some(true)
 }
 
-async fn read_capped(mut response: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+pub(super) async fn read_capped(mut response: reqwest::Response, max: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if body.len() + chunk.len() > max {
@@ -581,7 +581,7 @@ async fn read_capped(mut response: reqwest::Response, max: usize) -> Option<Vec<
     Some(body)
 }
 
-fn with_key(request: reqwest::RequestBuilder, config: &PoolConfig) -> reqwest::RequestBuilder {
+pub(super) fn with_key(request: reqwest::RequestBuilder, config: &PoolConfig) -> reqwest::RequestBuilder {
     match config.key.as_ref().and_then(ProxyKey::header_value) {
         Some(value) => request.header("x-api-key", value),
         None => request,
