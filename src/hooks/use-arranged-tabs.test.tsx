@@ -143,6 +143,25 @@ describe("Switch to manual order", () => {
     expect(ids(after.result.current.shown)).toEqual(shownBefore)
   })
 
+  it("keeps a split tab's second pane right after its first", () => {
+    seed(TABS)
+    // zulu | kilo as one split tab: arranged by its first pane's name.
+    useTabStore.setState({
+      splitTabs: { t1: { partner: "t6", ratio: 0.5, orientation: "row" } },
+    })
+    setView({ sort: "name" })
+    const { result } = renderHook(() => useSwitchToManualOrder())
+    act(() => result.current())
+    expect(ids(useTabStore.getState().rawTabs)).toEqual([
+      "p2",
+      "p4",
+      "t5",
+      "t3",
+      "t1",
+      "t6",
+    ])
+  })
+
   it("does nothing while the sort already is manual", () => {
     seed(TABS)
     const before = useTabStore.getState().rawTabs
