@@ -22,11 +22,13 @@ function makeStore() {
     rawTabs: { id: string }[]
     tabs: { id: string }[]
     activeTabId: string | null
+    splitTabs: Record<string, never>
     switchTab: (tabId: string) => void
   }>()(() => ({
     rawTabs: [],
     tabs: [],
     activeTabId: null,
+    splitTabs: {},
     switchTab: (tabId: string) => tabsModule.switchTab(tabId),
   }))
 }
@@ -36,6 +38,7 @@ vi.mock("@/stores/tab-store", () => ({
     return tabsModule.store
   },
   useVisibleConversationTabs: () => tabsModule.store((s) => s.tabs),
+  splitTabFocusTarget: (tabId: string) => tabId,
 }))
 vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({

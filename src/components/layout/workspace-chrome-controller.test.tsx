@@ -57,6 +57,7 @@ vi.mock("@/contexts/terminal-context", () => ({
 vi.mock("@/stores/tab-store", () => ({
   useVisibleConversationTabs: () =>
     state.activeTabId ? [{ id: state.activeTabId }] : [],
+  splitTabFocusTarget: (tabId: string) => tabId,
 }))
 // Tab switching walks the strip's arranged order (grouping/sorting); with no
 // grouping or sorting that is the visible order, which is all these tests need.
@@ -71,11 +72,16 @@ vi.mock("@/contexts/tab-context", () => ({
     closeTab: spies.closeTab,
   }),
   useTabStore: <T,>(
-    selector: (s: { tabs: { id: string }[]; activeTabId: string | null }) => T
+    selector: (s: {
+      tabs: { id: string }[]
+      activeTabId: string | null
+      splitTabs: Record<string, never>
+    }) => T
   ) =>
     selector({
       tabs: state.activeTabId ? [{ id: state.activeTabId }] : [],
       activeTabId: state.activeTabId,
+      splitTabs: {},
     }),
 }))
 vi.mock("@/contexts/workspace-context", () => ({

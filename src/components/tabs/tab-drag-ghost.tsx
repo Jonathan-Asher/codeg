@@ -5,7 +5,7 @@ import { useTabStore } from "@/contexts/tab-context"
 
 /**
  * Floating chip that follows the pointer while a conversation tab is dragged
- * over ANOTHER split group. The dragged tab itself is axis-locked inside its
+ * over ANOTHER split group, or over a view it would split (`splitOver`). The dragged tab itself is axis-locked inside its
  * own strip (Reorder `drag="x"` + overflow clipping), so this ghost is the
  * only visual that crosses group boundaries — it appears exactly while a
  * foreign drop target is live, alongside that target's highlight.
@@ -19,7 +19,9 @@ import { useTabStore } from "@/contexts/tab-context"
  */
 export function TabDragGhost() {
   const drag = useTabStore((s) => s.tabDrag)
-  if (!drag || drag.overGroupId == null) return null
+  if (!drag || (drag.overGroupId == null && drag.splitOver == null)) {
+    return null
+  }
   return createPortal(
     <div
       aria-hidden

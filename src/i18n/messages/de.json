@@ -533,6 +533,14 @@
         "title": "Sitzung in diesem Tab wechseln",
         "description": "Öffnet das Suchpanel, um im aktuellen Tab eine andere Sitzung zu zeigen"
       },
+      "split_tab": {
+        "title": "Tab teilen",
+        "description": "Wählt eine Sitzung, die im selben Tab neben der aktuellen erscheint"
+      },
+      "focus_split_pane": {
+        "title": "Geteilten Bereich wechseln",
+        "description": "Setzt den Fokus auf die andere Sitzung eines geteilten Tabs"
+      },
       "toggle_sidebar": {
         "title": "Linke Seitenleiste umschalten",
         "description": "Zeigt die Seitenleiste mit der Konversationsliste an oder blendet sie aus"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "Alle passenden Nachrichten anzeigen",
       "tabHint": "Tab: nächste Suche",
       "replaceModeTitle": "Diesen Tab wechseln",
-      "replaceModeHint": "Enter öffnet die Sitzung in diesem Tab · ⌘/Strg+Enter in einem neuen Tab"
+      "replaceModeHint": "Enter öffnet die Sitzung in diesem Tab · ⌘/Strg+Enter in einem neuen Tab",
+      "splitModeTitle": "Teilen mit…",
+      "splitModeHint": "Enter zeigt die Sitzung neben „{title}“ im selben Tab"
     },
     "folderTitleBar": {
       "showSidebar": "Seitenleiste anzeigen",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "Teiler-Ausrichtung wechseln",
       "unsplit": "Teilung aufheben",
       "unsplitAll": "Alle Teilungen aufheben",
+      "splitWith": "Teilen mit…",
+      "changeSecondPane": "Zweiten Bereich ändern…",
+      "unsplitTab": "Tab-Teilung aufheben",
+      "stackPanes": "Bereiche übereinander",
+      "panesSideBySide": "Bereiche nebeneinander",
+      "splitTab": "Geteilter Tab",
+      "closePane": "Bereich schließen",
+      "splitDropHint": "Nebeneinander zeigen",
+      "splitTabOtherFolder": "Solange Tabs dem Ordner folgen, lässt sich ein Tab nur mit einer Sitzung desselben Ordners teilen",
       "closeAll": "Alle schließen",
       "tileDisplay": "Kachelansicht",
       "untileDisplay": "Kachel beenden",

@@ -533,6 +533,14 @@
         "title": "このタブのセッションを切り替え",
         "description": "検索パネルを開き、現在のタブに別のセッションを表示します"
       },
+      "split_tab": {
+        "title": "タブを分割",
+        "description": "同じタブで現在のセッションの隣に表示するセッションを選びます"
+      },
+      "focus_split_pane": {
+        "title": "分割ペインを切り替え",
+        "description": "分割タブのもう一方のセッションにフォーカスを移します"
+      },
       "toggle_sidebar": {
         "title": "左サイドバーを切り替え",
         "description": "会話一覧サイドバーを表示または非表示にします"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "一致するメッセージをすべて表示",
       "tabHint": "Tab：次の検索",
       "replaceModeTitle": "このタブを切り替え",
-      "replaceModeHint": "Enterでこのタブに開きます · ⌘/Ctrl+Enterで新しいタブ"
+      "replaceModeHint": "Enterでこのタブに開きます · ⌘/Ctrl+Enterで新しいタブ",
+      "splitModeTitle": "分割して表示…",
+      "splitModeHint": "Enterで同じタブの「{title}」の隣にセッションを表示します"
     },
     "folderTitleBar": {
       "showSidebar": "サイドバーを表示",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "分割方向を切り替え",
       "unsplit": "分割を解除",
       "unsplitAll": "すべての分割を解除",
+      "splitWith": "分割して表示…",
+      "changeSecondPane": "2つ目のペインを変更…",
+      "unsplitTab": "タブの分割を解除",
+      "stackPanes": "ペインを上下に並べる",
+      "panesSideBySide": "ペインを左右に並べる",
+      "splitTab": "分割タブ",
+      "closePane": "ペインを閉じる",
+      "splitDropHint": "左右に並べて表示",
+      "splitTabOtherFolder": "タブがフォルダーに追従している間は、同じフォルダーのセッションとしか分割できません",
       "closeAll": "すべて閉じる",
       "tileDisplay": "タイル表示",
       "untileDisplay": "タイル解除",

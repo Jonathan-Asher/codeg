@@ -14,7 +14,9 @@ import {
 } from "@/lib/quick-switch-typeahead"
 import {
   isQuickSwitchReplaceMode,
+  quickSwitchSplitTab,
   setQuickSwitchReplaceMode,
+  setQuickSwitchSplitTab,
 } from "@/lib/quick-switch-mode"
 
 const h = vi.hoisted(() => ({
@@ -24,6 +26,7 @@ const h = vi.hoisted(() => ({
   openConversations: vi.fn(),
   resetFileTree: vi.fn(),
   openSession: null as unknown as ReturnType<typeof vi.fn>,
+  splitTabWithConversation: vi.fn(() => true),
 }))
 
 // Where a pick opens is the open rule's business (`useOpenSession`, tested on
@@ -82,11 +85,23 @@ const tabState = vi.hoisted(() => ({
     isPinned: boolean
   }>,
   activeTabId: null as string | null,
+  splitTabs: {} as Record<
+    string,
+    { partner: string; ratio: number; orientation: "row" | "column" }
+  >,
 }))
 
 vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({ openTab: h.openTab }),
-  useTabStore: (selector: (s: unknown) => unknown) => selector(tabState),
+  useTabStore: Object.assign(
+    (selector: (s: unknown) => unknown) => selector(tabState),
+    {
+      getState: () => ({
+        ...tabState,
+        splitTabWithConversation: h.splitTabWithConversation,
+      }),
+    }
+  ),
 }))
 
 vi.mock("@/contexts/workbench-route-context", () => ({
@@ -1202,5 +1217,67 @@ describe("SearchCommandDialog: where the pick opens", () => {
     const { rerender } = await shown()
     rerender(dialog(false))
     expect(isQuickSwitchReplaceMode()).toBe(false)
+  })
+
+  describe("split-with mode", () => {
+    afterEach(() => {
+      setQuickSwitchSplitTab(null)
+      tabState.splitTabs = {}
+    })
+
+    it("says so, and puts the pick in the tab's second pane", async () => {
+      setQuickSwitchSplitTab("tab-1")
+      const { user } = await shown()
+      expect(
+        document.querySelector("[data-quick-switch-split-mode]")
+      ).not.toBeNull()
+      expect(screen.getByText("Split with…")).toBeTruthy()
+      expect(
+        document.querySelector("[data-quick-switch-replace-mode]")
+      ).toBeNull()
+      await user.keyboard("{Enter}")
+      expect(h.splitTabWithConversation).toHaveBeenCalledWith(
+        "tab-1",
+        5,
+        2,
+        "codex"
+      )
+      expect(h.openSession).not.toHaveBeenCalled()
+    })
+
+    it("leaves out the sessions already in the tab", async () => {
+      tabState.tabs = [
+        ...tabState.tabs,
+        {
+          id: "tab-2",
+          kind: "conversation",
+          folderId: 5,
+          conversationId: 2,
+          agentType: "codex",
+          title: "Legal brief",
+          isPinned: true,
+        },
+      ]
+      tabState.splitTabs = {
+        "tab-1": { partner: "tab-2", ratio: 0.5, orientation: "row" },
+      }
+      store.conversations = [
+        ...store.conversations,
+        conv(3, 3, "Docs pass", { updated_at: "2026-09-30T09:00:00Z" }),
+      ]
+      setQuickSwitchSplitTab("tab-2")
+      await shown()
+      const rows = screen.getAllByRole("option").map((o) => o.textContent)
+      expect(rows.some((text) => text?.includes("Docs pass"))).toBe(true)
+      expect(rows.some((text) => text?.includes("Legal brief"))).toBe(false)
+      expect(rows.some((text) => text?.includes("Release prep"))).toBe(false)
+    })
+
+    it("goes back to the plain switcher once it closes", async () => {
+      setQuickSwitchSplitTab("tab-1")
+      const { rerender } = await shown()
+      rerender(dialog(false))
+      expect(quickSwitchSplitTab()).toBeNull()
+    })
   })
 })

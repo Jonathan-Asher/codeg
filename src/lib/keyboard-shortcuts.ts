@@ -1,6 +1,8 @@
 export type ShortcutActionId =
   | "toggle_search"
   | "switch_session_in_tab"
+  | "split_tab"
+  | "focus_split_pane"
   | "toggle_sidebar"
   | "toggle_terminal"
   | "new_terminal_tab"
@@ -76,6 +78,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: "switch_session_in_tab",
+  },
+  {
+    id: "split_tab",
+  },
+  {
+    id: "focus_split_pane",
   },
   {
     id: "toggle_sidebar",
@@ -179,6 +187,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
 export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   toggle_search: "workspace",
   switch_session_in_tab: "workspace",
+  split_tab: "workspace",
+  focus_split_pane: "workspace",
   toggle_sidebar: "workspace",
   toggle_terminal: "workspace",
   new_terminal_tab: "terminal",
@@ -397,6 +407,13 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   // into the tab in front. Search's own key with Shift, matched by position
   // like every letter binding, so ⌘⇧ + the Hebrew letter on K is this too.
   switch_session_in_tab: "mod+shift+k",
+  // Split the tab in front: the same switcher picks the session for its
+  // second pane. Backslash, the key editors split with; matched by position
+  // (`event.code`), so every layout has it where a US keyboard does.
+  split_tab: "mod+\\",
+  // Across the divider of a split tab: "|", the divider, which is Shift +
+  // that same key (a binding names the character the press types).
+  focus_split_pane: "mod+shift+|",
   toggle_sidebar: "mod+b",
   toggle_terminal: "mod+j",
   new_terminal_tab: "mod+t",

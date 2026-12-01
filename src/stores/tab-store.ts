@@ -58,6 +58,20 @@ import {
   snapshotStripTab,
 } from "@/lib/closed-tab-stack"
 import { hasOpenMessageEdit } from "@/lib/open-message-edits"
+import { getActiveRemoteConnectionId } from "@/lib/transport"
+import {
+  NO_SPLIT_TABS,
+  clampSplitTabRatio,
+  newSplitTab,
+  normalizeSplitTabs,
+  persistSplitTabs,
+  readPersistedSplitTabs,
+  renameSplitTabPane,
+  splitTabHostOf,
+  splitTabOtherPane,
+  withoutSplitTab,
+  type SplitTabs,
+} from "@/lib/split-tabs"
 import type {
   AgentType,
   ConversationChange,
@@ -286,10 +300,20 @@ export interface TabStoreState {
    */
   groupViews: Record<string, GroupView>
   /**
+   * Split tabs (see `lib/split-tabs`): pairs of tabs shown as one strip tab
+   * with two panes, keyed by the first pane's tab id. Both panes stay
+   * ordinary tabs in `rawTabs`, in one group; the strip shows only the first.
+   * Device-local, stored per server by canonical tab id (see
+   * `persistSplitTabsState`).
+   */
+  splitTabs: SplitTabs
+  /**
    * Transient cross-group tab drag (never persisted): the dragged tab, the
    * live pointer position, and the FOREIGN group currently under the pointer
    * (null while over the tab's own strip / no valid target). Drives the
    * drop-target highlight and the floating ghost chip; cleared on drag end.
+   * `splitOver` is the group whose view the tab would join as a second pane
+   * (the right half of its content area is under the pointer).
    */
   tabDrag: {
     tabId: string
@@ -297,6 +321,7 @@ export interface TabStoreState {
     x: number
     y: number
     overGroupId: string | null
+    splitOver?: string | null
   } | null
   childSummaries: Map<number, DbConversationSummary>
   /**
@@ -462,6 +487,39 @@ export interface TabStoreState {
   ) => void
   reorderTabs: (reorderedTabs: TabItem[]) => void
   /**
+   * Make `tabId` a split tab whose second pane shows the session: its open
+   * tab when it has one (taken out of any other split tab), else a new one.
+   * The second pane sits right after the first, in its group, and takes the
+   * focus; both are kept tabs, never previews. On a split tab already it
+   * replaces the second pane, which goes back to being a tab of its own right
+   * after the pair. False when it can't: `tabId` is gone, or tabs follow the
+   * folder and the session is another folder's.
+   */
+  splitTabWithConversation: (
+    tabId: string,
+    folderId: number,
+    conversationId: number,
+    agentType: AgentType,
+    title?: string
+  ) => boolean
+  /** `splitTabWithConversation` for a tab already open (one dragged onto the
+   *  view). Also false for a draft of another group (a draft stays in its
+   *  group) and for the split tab itself. */
+  splitTabWithTab: (tabId: string, otherTabId: string) => boolean
+  /** Back to two plain tabs: the first pane keeps the tab, the second gets a
+   *  tab of its own right after it. The first pane has the focus after. */
+  unsplitTab: (tabId: string) => void
+  /** Close the split tab `tabId` is in: both panes (a plain close of a pane,
+   *  `closeTab`, leaves the other one as the tab). */
+  closeSplitTab: (tabId: string) => void
+  /** The first pane's share of the split tab (clamped). */
+  resizeSplitTab: (tabId: string, ratio: number) => void
+  /** Side by side ↔ one above the other. */
+  toggleSplitTabOrientation: (tabId: string) => void
+  /** Focus the other pane of the split tab in front. False when the tab in
+   *  front is no split tab. */
+  focusOtherSplitPane: () => boolean
+  /**
    * Open (or focus) the tab of a Claude Code sub-agent's thread, next to its
    * parent conversation's tab when that is open (in its group), else in the
    * focused group. A preview by default: it takes the place of the group's
@@ -521,6 +579,15 @@ const TILE_MODE_STORAGE_KEY = "workspace:tile-mode"
 /** Device-local split-group state (layout tree, assignments, selection, tile
  *  flags), keyed by canonical tab ids. See `persistGroupState`. */
 const TAB_GROUPS_STORAGE_KEY = "workspace:tab-groups:v1"
+/** Device-local split tabs (`splitTabs`), one record per server: a window of a
+ *  remote workspace shares this origin's storage with the local one, and the
+ *  two hold different tabs. */
+const SPLIT_TABS_STORAGE_KEY_PREFIX = "workspace:split-tabs:v1"
+
+function splitTabsStorageKey(): string {
+  const remoteId = getActiveRemoteConnectionId()
+  return `${SPLIT_TABS_STORAGE_KEY_PREFIX}:${remoteId != null ? `remote-${remoteId}` : "local"}`
+}
 
 /** Per-window/session identity stamped on every tab save and echoed back on
  *  `tabs://changed`, so this client ignores its own broadcast (echo
@@ -589,6 +656,17 @@ let serverKnownTabKeys = new Set<string>()
 // debounce used while a split divider is being dragged.
 let lastGroupBlob: string | null = null
 let groupPersistTimer: ReturnType<typeof setTimeout> | null = null
+// The stored split tabs, read by `hydrate` and held here until the open-tab
+// set is known: they name tabs by canonical id, which match nothing before
+// then, and the invariant pass drops a pair whose panes aren't open. Merged in
+// (and cleared) by the first invariant pass that knows the tab set; nothing is
+// written back before that.
+let pendingStoredSplitTabs: SplitTabs | null = null
+// Last JSON written to the split-tab record (no-op gate).
+let lastSplitTabsBlob: string | null = null
+// The pane of each split tab that last had the focus, so stepping onto the
+// tab (next tab, ⌘1…) lands where the user left it. Not persisted.
+const splitPaneFocus = new Map<string, string>()
 // Device-local draft tabs read from the blob at store creation, consumed once by
 // `hydrate` (kept out of store state: they are an input to hydration, not
 // renderable state). Refreshed whenever `initialTabState()` runs.
@@ -1140,6 +1218,7 @@ function persistGroupState() {
   // hydration it is missing every conversation tab — writing either would
   // replace the good blob with a collapsed layout.
   if (!st.tabsHydrated || !tabsSnapshotLoaded) return
+  persistSplitTabsState(st)
   // The top level is always the normal-mode view, as a session with the mode
   // off reads it; folder views (while tabs follow the folder, or parked from
   // the last session until the stored mode is known) ride in `views`.
@@ -1243,6 +1322,59 @@ function persistGroupState() {
   lastGroupBlob = blob
   try {
     localStorage.setItem(TAB_GROUPS_STORAGE_KEY, blob)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** A tab's restart-stable id: what `hydrate` gives it back (a conversation
+ *  tab's canonical id, a draft's or pinned sub-agent tab's own), or null for
+ *  a tab a restart does not bring back (a preview sub-agent tab). */
+function restartTabId(tab: TabItemInternal): string | null {
+  if (tab.conversationId != null) {
+    return makeConversationTabId(
+      tab.folderId,
+      tab.agentType,
+      tab.conversationId
+    )
+  }
+  if (isSubagentTab(tab)) return tab.isPinned ? tab.id : null
+  return tab.id
+}
+
+/** The split tabs stored for this server (see `SPLIT_TABS_STORAGE_KEY_PREFIX`),
+ *  or none when nothing readable is there. */
+function readStoredSplitTabs(): SplitTabs {
+  if (typeof window === "undefined") return NO_SPLIT_TABS
+  try {
+    const raw = localStorage.getItem(splitTabsStorageKey())
+    lastSplitTabsBlob = raw
+    return raw ? readPersistedSplitTabs(JSON.parse(raw)) : NO_SPLIT_TABS
+  } catch {
+    return NO_SPLIT_TABS
+  }
+}
+
+/** Write the split tabs, each pane by its restart-stable id. Called from
+ *  `persistGroupState`, past its gates, and itself waits until the stored
+ *  record has been read back in (`pendingStoredSplitTabs`): writing before
+ *  would replace it with the empty record of a session still loading. */
+function persistSplitTabsState(st: TabStoreState) {
+  if (pendingStoredSplitTabs != null) return
+  const byId = new Map(st.rawTabs.map((tab) => [tab.id, tab]))
+  const record = persistSplitTabs(st.splitTabs, (tabId) => {
+    const tab = byId.get(tabId)
+    return tab ? restartTabId(tab) : null
+  })
+  const blob = JSON.stringify(record)
+  if (blob === lastSplitTabsBlob) return
+  lastSplitTabsBlob = blob
+  try {
+    if (record.tabs.length === 0) {
+      localStorage.removeItem(splitTabsStorageKey())
+    } else {
+      localStorage.setItem(splitTabsStorageKey(), blob)
+    }
   } catch {
     /* ignore */
   }
@@ -1523,6 +1655,25 @@ function applyGroupInvariants() {
   let groupOf = st.groupOf
   let layout = st.groupLayout
 
+  // Split tabs: the stored ones come in once the tab set is known (after the
+  // pairs made since, which win a clash); a pair whose pane is no longer
+  // open goes; and both panes of a pair the view shows live in one group, the
+  // first pane's — a pane moved to another group (the pair's menu moves the
+  // first) takes the other one along.
+  let splitTabs = st.splitTabs
+  if (tabSetKnown && pendingStoredSplitTabs != null) {
+    splitTabs = { ...pendingStoredSplitTabs, ...splitTabs }
+    pendingStoredSplitTabs = null
+  }
+  splitTabs = normalizeSplitTabs(splitTabs, (tabId) => openIds.has(tabId))
+  for (const [host, pair] of Object.entries(splitTabs)) {
+    if (!viewIds.has(host) || !viewIds.has(pair.partner)) continue
+    const hostGroup = groupOfTab(groupOf, layout, host)
+    if (groupOfTab(groupOf, layout, pair.partner) !== hostGroup) {
+      groupOf = { ...groupOf, [pair.partner]: hostGroup }
+    }
+  }
+
   if (tabSetKnown) {
     let pruned: Record<string, string> | null = null
     const layoutLeaves = new Set(leafIds(layout))
@@ -1561,6 +1712,10 @@ function applyGroupInvariants() {
       ? st.activeTabId
       : null
   const activeGroup = active ? groupOfTab(groupOf, layout, active) : null
+  const activeSplitHost = splitTabHostOf(splitTabs, active)
+  if (activeSplitHost != null && active != null) {
+    splitPaneFocus.set(activeSplitHost, active)
+  }
 
   const selection: Record<string, string> = {}
   for (const groupId of leaves) {
@@ -1602,6 +1757,7 @@ function applyGroupInvariants() {
     groupOf !== st.groupOf ||
     layout !== st.groupLayout ||
     tileByGroup !== st.tileByGroup ||
+    splitTabs !== st.splitTabs ||
     !shallowRecordEqual(selection, st.groupSelection)
   if (changed) {
     useTabStore.setState({
@@ -1609,6 +1765,7 @@ function applyGroupInvariants() {
       groupLayout: layout,
       groupSelection: selection,
       tileByGroup,
+      splitTabs,
     })
   }
   persistGroupState()
@@ -1967,6 +2124,104 @@ function makeReplacementDraftTab(preferred?: TabItemInternal): TabItemInternal {
   }
 }
 
+/** While tabs follow the folder a view shows one folder's tabs, so a split tab
+ *  holds two tabs of one folder: a pair across two could never show. */
+function splitTabFitsView(
+  first: TabItemInternal,
+  otherFolderId: number
+): boolean {
+  return (
+    !useFolderTabsStore.getState().enabled ||
+    folderScope(first.folderId) === folderScope(otherFolderId)
+  )
+}
+
+/**
+ * Whether the open tab `otherTabId` may go into the second pane of the split
+ * tab `tabId` is in, or makes: not the tab itself, a tab of the same folder
+ * while tabs follow the folder, and a draft only within its own group (a
+ * draft belongs to its group, see `moveTabToGroup`).
+ */
+export function canSplitTabWithTab(tabId: string, otherTabId: string): boolean {
+  const st = useTabStore.getState()
+  const first = st.rawTabs.find((t) => t.id === tabId)
+  const other = st.rawTabs.find((t) => t.id === otherTabId)
+  if (!first || !other) return false
+  const host = splitTabHostOf(st.splitTabs, tabId) ?? tabId
+  if (otherTabId === host) return false
+  if (!splitTabFitsView(first, other.folderId)) return false
+  return (
+    !isDraftTab(other) ||
+    groupOfTab(st.groupOf, st.groupLayout, otherTabId) ===
+      groupOfTab(st.groupOf, st.groupLayout, host)
+  )
+}
+
+/**
+ * Show the open tab `secondId` in the second pane of the split tab `tabId` is
+ * in, or makes (see `splitTabWithConversation`). The callers have checked the
+ * pair can stand. The second pane goes right after the first, in its group,
+ * pinned or not with it and kept (a pane is never a preview), and takes the
+ * focus. A split tab it was in loses it (its other pane is a plain tab
+ * again), and a second pane it replaces goes back to being a tab of its own,
+ * right after the pair.
+ */
+function pairSplitPanes(tabId: string, secondId: string): boolean {
+  const st = useTabStore.getState()
+  const host = splitTabHostOf(st.splitTabs, tabId) ?? tabId
+  const hostTab = st.rawTabs.find((t) => t.id === host)
+  const secondTab = st.rawTabs.find((t) => t.id === secondId)
+  if (!hostTab || !secondTab || host === secondId) return false
+  const previous = st.splitTabs[host]
+  if (previous?.partner === secondId) {
+    st.switchTab(secondId)
+    return true
+  }
+  const displaced =
+    previous != null
+      ? st.rawTabs.find((t) => t.id === previous.partner)
+      : undefined
+  const splitTabs: SplitTabs = {
+    ...withoutSplitTab(st.splitTabs, secondId),
+    [host]: { ...(previous ?? newSplitTab(secondId)), partner: secondId },
+  }
+  const anchored = hostTab.isAnchored === true
+  const first: TabItemInternal = hostTab.isPinned
+    ? hostTab
+    : { ...hostTab, isPinned: true }
+  const second: TabItemInternal = {
+    ...secondTab,
+    isPinned: true,
+    isAnchored: anchored,
+  }
+  const moving = new Set([host, secondId, displaced?.id])
+  const rest = st.rawTabs.filter((t) => !moving.has(t.id))
+  const at = st.rawTabs
+    .slice(
+      0,
+      st.rawTabs.findIndex((t) => t.id === host)
+    )
+    .filter((t) => !moving.has(t.id)).length
+  const rawTabs = [
+    ...rest.slice(0, at),
+    first,
+    second,
+    ...(displaced ? [displaced] : []),
+    ...rest.slice(at),
+  ]
+  const hostGroup = groupOfTab(st.groupOf, st.groupLayout, host)
+  noteTabRequested(secondId)
+  useTabStore.setState({
+    rawTabs,
+    splitTabs,
+    groupOf: { ...st.groupOf, [secondId]: hostGroup },
+    activeTabId: secondId,
+  })
+  recomputeTabs()
+  runtime.activateConversationPane()
+  return true
+}
+
 function initialTabState() {
   return {
     rawTabs: [] as TabItemInternal[],
@@ -1975,6 +2230,7 @@ function initialTabState() {
     draftRetargetRequests: [] as DraftRetargetRequest[],
     tabsHydrated: false,
     ...readPersistedGroupState(),
+    splitTabs: NO_SPLIT_TABS,
     tabDrag: null as TabStoreState["tabDrag"],
     childSummaries: new Map<number, DbConversationSummary>(),
     tabs: [] as TabItemInternal[],
@@ -2153,6 +2409,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
             )?.title
       ) || runtime.labels.untitledConversation
     const newId = makeConversationTabId(folderId, agentType, conversationId)
+    // In a pane of a split tab, the session takes that pane; a pane is never
+    // a preview.
+    const inSplitTab = splitTabHostOf(state.splitTabs, target.id) != null
     const newTab: TabItemInternal = {
       id: newId,
       kind: "conversation",
@@ -2160,7 +2419,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       conversationId,
       agentType,
       title: resolvedTitle,
-      isPinned: pin,
+      isPinned: pin || inSplitTab,
     }
     // ⌘⇧T brings the replaced session back, kept: as a preview it would
     // take the preview slot of the session now in its place (or of another
@@ -2180,6 +2439,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       rawTabs,
       activeTabId: newId,
       groupOf: { ...state.groupOf, [newId]: group },
+      splitTabs: renameSplitTabPane(state.splitTabs, target.id, newId),
       // Released like a replaced preview: disconnected only once idle, so a
       // turn still running in it goes on (see `disconnectIfIdle`).
       previewReplacedTabIds: [...state.previewReplacedTabIds, target.id],
@@ -2212,6 +2472,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         ...state.groupOf,
         [last.replaced.id]: groupOfTab(state.groupOf, state.groupLayout, by.id),
       },
+      // A pane it took goes back to the tab it replaced; it stays beside it.
+      splitTabs: renameSplitTabPane(state.splitTabs, by.id, last.replaced.id),
       // Not released after all, if that has not run yet; once it has, the tab
       // connects again when shown, like any other tab coming back.
       previewReplacedTabIds: state.previewReplacedTabIds.filter(
@@ -2233,7 +2495,23 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       if (options?.recordForReopen !== false) {
         pushClosedTab(snapshotStripTab(closingTab, index))
       }
-      const next = prevState.rawTabs.filter((t) => t.id !== tabId)
+      let next = prevState.rawTabs.filter((t) => t.id !== tabId)
+      // A pane of a split tab: the other pane is the tab now. It takes the
+      // closed one's focus (below) and, when the first pane closed, its slot,
+      // so the tab stays where it was on the strip. The pair itself goes in
+      // the invariant pass (its pane is no longer open).
+      const otherPaneId = splitTabOtherPane(prevState.splitTabs, tabId)
+      const otherPane =
+        otherPaneId != null
+          ? next.find((t) => t.id === otherPaneId && isTabInScope(t))
+          : undefined
+      if (otherPane && splitTabHostOf(prevState.splitTabs, tabId) === tabId) {
+        const without = next.filter((t) => t.id !== otherPane.id)
+        const slot = prevState.rawTabs
+          .slice(0, index)
+          .filter((t) => t.id !== otherPane.id).length
+        next = insertTab(without, otherPane, slot)
+      }
       // A closing draft's composer text is scoped to that tab's key. Drop it —
       // unless this close spawns the replacement draft, which continues the same
       // slot and inherits the text instead of losing it silently.
@@ -2267,6 +2545,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
             moveContinuationLink(closingTab.id, replacementTab.id)
           }
         }
+      } else if (tabId === prevState.activeTabId && otherPane) {
+        set({ rawTabs: next, activeTabId: otherPane.id })
       } else if (tabId === prevState.activeTabId) {
         // Pick the neighbor within the closed tab's group; when the group
         // emptied, fall to the neighboring group's selected tab. While tabs
@@ -2356,15 +2636,21 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     // in a browser.
     const { groupOf, groupLayout } = prevState
     const targetGroup = groupOfTab(groupOf, groupLayout, tabId)
+    // A split tab's other pane is part of the tab, not one of the others.
+    const otherPane = splitTabOtherPane(prevState.splitTabs, tabId)
     const keep =
       groupLayout.type === "group"
         ? prevState.rawTabs.filter(
             (tab) =>
-              tab.id === tabId || !isTabInScope(tab) || tab.isAnchored === true
+              tab.id === tabId ||
+              tab.id === otherPane ||
+              !isTabInScope(tab) ||
+              tab.isAnchored === true
           )
         : prevState.rawTabs.filter(
             (tab) =>
               tab.id === tabId ||
+              tab.id === otherPane ||
               !isTabInScope(tab) ||
               tab.isAnchored === true ||
               groupOfTab(groupOf, groupLayout, tab.id) !== targetGroup
@@ -2391,6 +2677,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (at < 0) return
     const right = new Set(shownOrder.slice(at + 1))
     const prevState = get()
+    // A split tab's other pane is part of the tab the menu was opened on.
+    const otherPane = splitTabOtherPane(prevState.splitTabs, tabId)
+    if (otherPane != null) right.delete(otherPane)
     const closes = (tab: TabItemInternal) =>
       right.has(tab.id) && tab.isAnchored !== true
     if (!prevState.rawTabs.some(closes)) return
@@ -2511,10 +2800,25 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     recomputeTabs()
   },
 
-  setTabAnchored: (tabId, anchored) => {
-    const prev = get().rawTabs
+  setTabAnchored: (requestedTabId, anchored) => {
+    const { splitTabs } = get()
+    // A split tab is pinned as one: its first pane moves as below and the
+    // second follows it.
+    const tabId = splitTabHostOf(splitTabs, requestedTabId) ?? requestedTabId
+    const secondPane = splitTabs[tabId]?.partner
+    const prev =
+      secondPane != null
+        ? get().rawTabs.filter((t) => t.id !== secondPane)
+        : get().rawTabs
+    const secondTab =
+      secondPane != null
+        ? get().rawTabs.find((t) => t.id === secondPane)
+        : undefined
     const from = prev.findIndex((t) => t.id === tabId)
-    if (from < 0 || (prev[from].isAnchored === true) === anchored) return
+    if (from < 0) return
+    if ((prev[from].isAnchored === true) === anchored) {
+      if (!secondTab || (secondTab.isAnchored === true) === anchored) return
+    }
     // The manual order is what every view falls back to, so it follows the
     // move a browser makes: a pinned tab goes after the last pinned one, an
     // unpinned one before the first tab that isn't pinned (the start of the
@@ -2533,7 +2837,14 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const tab: TabItemInternal = anchored
       ? { ...prev[from], isAnchored: true, isPinned: true }
       : { ...prev[from], isAnchored: false }
-    set({ rawTabs: insertTab(without, tab, at) })
+    let rawTabs = insertTab(without, tab, at)
+    if (secondTab) {
+      const second: TabItemInternal = anchored
+        ? { ...secondTab, isAnchored: true, isPinned: true }
+        : { ...secondTab, isAnchored: false }
+      rawTabs = insertTab(rawTabs, second, at + 1)
+    }
+    set({ rawTabs })
     recomputeTabs()
   },
 
@@ -2713,7 +3024,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       prev.tabId === drag.tabId &&
       prev.x === drag.x &&
       prev.y === drag.y &&
-      prev.overGroupId === drag.overGroupId
+      prev.overGroupId === drag.overGroupId &&
+      (prev.splitOver ?? null) === (drag.splitOver ?? null)
     ) {
       return
     }
@@ -2808,6 +3120,137 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (!next) return
     set({ rawTabs: next })
     recomputeTabs()
+  },
+
+  splitTabWithConversation: (
+    tabId,
+    requestedFolderId,
+    conversationId,
+    agentType,
+    title
+  ) => {
+    const folderId = canonicalConversationFolder(
+      requestedFolderId,
+      conversationId,
+      agentType
+    )
+    const st = get()
+    const existing = findTabIndexForConversation(
+      st.rawTabs,
+      folderId,
+      agentType,
+      conversationId
+    )
+    if (existing >= 0) {
+      return get().splitTabWithTab(tabId, st.rawTabs[existing].id)
+    }
+    const first = st.rawTabs.find((t) => t.id === tabId)
+    if (!first || !splitTabFitsView(first, folderId)) return false
+    const resolvedTitle =
+      formatConversationTitle(
+        title ??
+          useAppWorkspaceStore
+            .getState()
+            .conversations.find(
+              (c) =>
+                c.id === conversationId &&
+                c.agent_type === agentType &&
+                c.folder_id === folderId
+            )?.title
+      ) || runtime.labels.untitledConversation
+    const second: TabItemInternal = {
+      id: makeConversationTabId(folderId, agentType, conversationId),
+      kind: "conversation",
+      folderId,
+      conversationId,
+      agentType,
+      title: resolvedTitle,
+      isPinned: true,
+    }
+    // Appended first, so the shared path below sees an open tab to pair.
+    set({ rawTabs: [...st.rawTabs, second] })
+    return pairSplitPanes(tabId, second.id)
+  },
+
+  splitTabWithTab: (tabId, otherTabId) => {
+    if (!canSplitTabWithTab(tabId, otherTabId)) return false
+    return pairSplitPanes(tabId, otherTabId)
+  },
+
+  unsplitTab: (tabId) => {
+    const st = get()
+    const host = splitTabHostOf(st.splitTabs, tabId)
+    if (host == null) return
+    const second = st.splitTabs[host].partner
+    const secondTab = st.rawTabs.find((t) => t.id === second)
+    let rawTabs = st.rawTabs
+    if (secondTab) {
+      const without = rawTabs.filter((t) => t.id !== second)
+      const at = without.findIndex((t) => t.id === host)
+      rawTabs = insertTab(without, secondTab, at < 0 ? undefined : at + 1)
+    }
+    const focused =
+      st.activeTabId === host || st.activeTabId === second
+        ? host
+        : st.activeTabId
+    splitPaneFocus.delete(host)
+    set({
+      rawTabs,
+      splitTabs: withoutSplitTab(st.splitTabs, host),
+      activeTabId: focused,
+    })
+    recomputeTabs()
+  },
+
+  closeSplitTab: (tabId) => {
+    const st = get()
+    const host = splitTabHostOf(st.splitTabs, tabId)
+    if (host == null) {
+      get().closeTab(tabId)
+      return
+    }
+    // The second pane first: closing the first one before it would hand it
+    // the tab (see `closeTab`).
+    get().closeTab(st.splitTabs[host].partner)
+    get().closeTab(host)
+  },
+
+  resizeSplitTab: (tabId, ratio) => {
+    const st = get()
+    const host = splitTabHostOf(st.splitTabs, tabId)
+    if (host == null) return
+    const pair = st.splitTabs[host]
+    const next = clampSplitTabRatio(ratio)
+    if (next === pair.ratio) return
+    set({ splitTabs: { ...st.splitTabs, [host]: { ...pair, ratio: next } } })
+    schedulePersistGroupState()
+  },
+
+  toggleSplitTabOrientation: (tabId) => {
+    const st = get()
+    const host = splitTabHostOf(st.splitTabs, tabId)
+    if (host == null) return
+    const pair = st.splitTabs[host]
+    set({
+      splitTabs: {
+        ...st.splitTabs,
+        [host]: {
+          ...pair,
+          orientation: pair.orientation === "row" ? "column" : "row",
+        },
+      },
+    })
+    persistGroupState()
+  },
+
+  focusOtherSplitPane: () => {
+    const st = get()
+    const other = splitTabOtherPane(st.splitTabs, st.activeTabId)
+    const otherTab =
+      other != null ? st.rawTabs.find((t) => t.id === other) : undefined
+    if (!otherTab || !isTabInScope(otherTab)) return false
+    get().switchTab(otherTab.id)
+    return true
   },
 
   openSubagentTab: (target, opts) => {
@@ -3363,6 +3806,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
   hydrate: () => {
     let cancelled = false
+    // Read here rather than with the group blob at store creation: the key is
+    // per server, and only now is the window's server known.
+    pendingStoredSplitTabs = readStoredSplitTabs()
     // The tab each group showed when this device last closed: read back from
     // the history cache while the server lists the tabs (device-local, so
     // possibly stale; a session read for nothing just sits in memory).
@@ -4104,12 +4550,32 @@ export function useTabActions() {
       bindConversationTab: s.bindConversationTab,
       setTabRuntimeConversationId: s.setTabRuntimeConversationId,
       reorderTabs: s.reorderTabs,
+      splitTabWithConversation: s.splitTabWithConversation,
+      splitTabWithTab: s.splitTabWithTab,
+      unsplitTab: s.unsplitTab,
+      closeSplitTab: s.closeSplitTab,
+      resizeSplitTab: s.resizeSplitTab,
+      toggleSplitTabOrientation: s.toggleSplitTabOrientation,
+      focusOtherSplitPane: s.focusOtherSplitPane,
       openSubagentTab: s.openSubagentTab,
       updateSubagentTab: s.updateSubagentTab,
       consumeRemoteActivation: s.consumeRemoteActivation,
       onPreviewTabReplaced: s.onPreviewTabReplaced,
     }))
   )
+}
+
+/**
+ * The tab to focus for a strip entry `tabId` (a tab, or a split tab's first
+ * pane): for a split tab, the pane that had the focus last, so stepping onto
+ * it lands where the user left it; else `tabId` itself.
+ */
+export function splitTabFocusTarget(tabId: string): string {
+  const { splitTabs } = useTabStore.getState()
+  const host = splitTabHostOf(splitTabs, tabId)
+  if (host == null) return tabId
+  const remembered = splitPaneFocus.get(host)
+  return remembered === splitTabs[host].partner ? remembered : host
 }
 
 /**
@@ -4136,6 +4602,9 @@ export function resetTabStore() {
   lastSavedPayload = null
   serverKnownTabKeys = new Set()
   lastGroupBlob = null
+  pendingStoredSplitTabs = null
+  lastSplitTabsBlob = null
+  splitPaneFocus.clear()
   childSummaryInFlight.clear()
   childSeedBuffer.clear()
   seedEpoch = 0

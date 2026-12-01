@@ -15,6 +15,11 @@ import { groupOfTab, isTabInScope, useTabStore } from "@/stores/tab-store"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabArrangeStore } from "@/stores/tab-arrangement-store"
 import { useConversationAttentionStore } from "@/stores/conversation-attention-store"
+import {
+  shownSplitTabs,
+  withSplitPartners,
+  withoutSplitPartners,
+} from "@/lib/split-tabs"
 
 const NO_CONVERSATIONS: DbConversationSummary[] = []
 const NO_CHILDREN = new Map<number, DbConversationSummary>()
@@ -179,13 +184,21 @@ export function useSwitchToManualOrder(): () => void {
     // A held tab stays where it is on screen, so where it was dropped.
     const holds = holdsMap(view.sortHolds)
     for (const [groupId, list] of byGroup) {
-      const { ordered } = arrangeTabs(list, view, attention, {
-        groupOrder: view.groupOrder,
-        activity,
-        holds,
-      })
-      if (split) st.reorderGroupTabs(groupId, [...ordered])
-      else st.reorderTabs([...ordered])
+      // A split tab is one entry on the strip: arranged by its first pane,
+      // with the second written back right after it.
+      const pairs = shownSplitTabs(
+        st.splitTabs,
+        new Set(list.map((tab) => tab.id))
+      )
+      const { ordered } = arrangeTabs(
+        withoutSplitPartners(list, pairs),
+        view,
+        attention,
+        { groupOrder: view.groupOrder, activity, holds }
+      )
+      const full = withSplitPartners(ordered, list, pairs)
+      if (split) st.reorderGroupTabs(groupId, full)
+      else st.reorderTabs(full)
     }
     view.setSort("manual")
   }, [])

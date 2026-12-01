@@ -32,10 +32,20 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useFolderTabsStore } from "@/stores/folder-tabs-store"
 import {
+  canSplitTabWithTab,
   groupOfTab,
+  isDraftTab,
   useVisibleConversationLayout,
   useVisibleConversationTabs,
 } from "@/stores/tab-store"
+import {
+  shownSplitTabs,
+  splitTabHostOf,
+  withSplitPartners,
+  withoutSplitPartners,
+} from "@/lib/split-tabs"
+import { setQuickSwitchSplitTab } from "@/lib/quick-switch-mode"
+import { useOptionalSearchDialogSetter } from "@/contexts/search-dialog-context"
 import {
   firstLeafId,
   leafIds,
@@ -161,7 +171,6 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   const forkPlaceholders = useForkPlaceholderStore((s) => s.placeholders)
   const {
     switchTab,
-    closeTab,
     closeOtherTabs,
     closeTabsToRight,
     closeAllTabs,
@@ -179,7 +188,12 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     endTabDrag,
     openNewConversationTab,
     openChatModeTab,
+    closeSplitTab,
+    splitTabWithTab,
+    unsplitTab,
+    toggleSplitTabOrientation,
   } = useTabActions()
+  const splitTabs = useTabStore((s) => s.splitTabs)
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const branches = useAppWorkspaceStore((s) => s.branches)
   const { activeFolder } = useActiveFolder()
@@ -202,6 +216,20 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           ),
     [tabs, groupId, groupOf, groupLayout]
   )
+  // A split tab is one entry: its first pane, carrying the second (which the
+  // strip leaves out). Both panes are in this group (see `splitTabs`).
+  const shownSplit = useMemo(
+    () => shownSplitTabs(splitTabs, new Set(groupTabs.map((tab) => tab.id))),
+    [splitTabs, groupTabs]
+  )
+  const stripTabs = useMemo(
+    () => withoutSplitPartners(groupTabs, shownSplit),
+    [groupTabs, shownSplit]
+  )
+  const tabById = useMemo(
+    () => new Map(groupTabs.map((tab) => [tab.id, tab])),
+    [groupTabs]
+  )
   // A next/previous-tab press moves the highlight ahead of the switch itself
   // (see `stepConversationTab`); the strip holding that tab shows it.
   const stepPreviewId = useTabStepStore((s) => s.previewTabId)
@@ -211,6 +239,9 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       : groupId == null
         ? activeTabId
         : (groupSelection[groupId] ?? null)
+  // The entry it is on: the split tab, for either of its panes.
+  const displayEntryId =
+    splitTabHostOf(shownSplit, displayActiveId) ?? displayActiveId
 
   // Display view: grouping (none / work folder / status band) and sorting
   // (manual / status / recent activity / name) are independent choices. Pure
@@ -243,7 +274,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     shown: displayTabs,
     activity,
     holds,
-  } = useArrangedTabs(groupTabs, displayActiveId)
+  } = useArrangedTabs(stripTabs, displayEntryId)
   // Pinned tabs lead the strip under every view. They keep the manual order,
   // so they always drag — but only among themselves: the pinned run and the
   // rest are separate drag lanes (like groups), and pinning is done from the
@@ -267,7 +298,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   const visibleLayout = useVisibleConversationLayout()
   const orderedLeaves = useMemo(() => leafIds(visibleLayout), [visibleLayout])
   const isSplit = orderedLeaves.length > 1
-  const canSplitMove = groupTabs.length >= 2
+  const canSplitMove = stripTabs.length >= 2
   const moveTargets = useMemo<TabMoveTarget[]>(() => {
     if (!isSplit) return []
     return orderedLeaves
@@ -292,6 +323,18 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     () => dissolveGroup(stripGroupId),
     [dissolveGroup, stripGroupId]
   )
+
+  // Moving a tab to another split group by dragging: only in the plain view
+  // (no grouping, manual sort). Grouped, a tab is held inside its own group;
+  // sorted, the order is derived (a recent-activity drag only holds a tab in
+  // its own strip). A pinned tab is held among the pinned ones (its menu still
+  // moves it).
+  const crossDragEnabled =
+    groupId != null && isSplit && !grouped && sortIsManual
+  const crossDragEnabledRef = useRef(crossDragEnabled)
+  useEffect(() => {
+    crossDragEnabledRef.current = crossDragEnabled
+  }, [crossDragEnabled])
 
   // ── Cross-group drag & drop (split-group strips only) ────────────────────
   // The dragged tab itself is axis-locked to its own strip (Reorder drag="x" +
@@ -324,6 +367,41 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     },
     [groupId]
   )
+  // Dropping a tab on the right half of a view's content area shows it there,
+  // beside that view's tab: a split tab (see `splitTabWithTab`). Any group's
+  // view, this strip's own included. A split tab itself can't go into a pane.
+  const resolveSplitTarget = useCallback(
+    (clientX: number, clientY: number, tab: TabItemData): string | null => {
+      const el = document.elementFromPoint(clientX, clientY)
+      const content = el?.closest("[data-conv-group-content]")
+      const gid = content?.getAttribute("data-conv-group-content")
+      if (!content || !gid) return null
+      const rect = content.getBoundingClientRect()
+      if (clientX < rect.left + rect.width / 2) return null
+      const st = useTabStore.getState()
+      if (st.splitTabs[tab.id]) return null
+      const shown = st.groupSelection[gid]
+      if (!shown || splitTabHostOf(st.splitTabs, shown) === tab.id) return null
+      return canSplitTabWithTab(shown, tab.id) ? gid : null
+    },
+    []
+  )
+  // Drafts never move groups (see `moveTabToGroup`), nor does a split tab
+  // holding one; a pinned tab moves by its menu.
+  const crossTargetFor = useCallback(
+    (tab: TabItemData, clientX: number, clientY: number) => {
+      if (!crossDragEnabledRef.current) return null
+      if (isDraftTab(tab) || tab.isAnchored === true) return null
+      const st = useTabStore.getState()
+      const partnerId = st.splitTabs[tab.id]?.partner
+      const partner = partnerId
+        ? st.rawTabs.find((t) => t.id === partnerId)
+        : undefined
+      if (partner && isDraftTab(partner)) return null
+      return resolveDropTarget(clientX, clientY)
+    },
+    [resolveDropTarget]
+  )
   const handleTabDrag = useCallback(
     (
       tab: TabItemData,
@@ -331,16 +409,23 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       info: PanInfo
     ) => {
       const { x, y } = clientPointFromDrag(event, info)
-      const target = resolveDropTarget(x, y)
+      const splitOver = resolveSplitTarget(x, y, tab)
+      const target = splitOver ? null : crossTargetFor(tab, x, y)
+      // A drag over nothing it can drop on stays a plain reorder: no state
+      // write per frame.
+      if (!splitOver && !target && useTabStore.getState().tabDrag == null) {
+        return
+      }
       updateTabDrag({
         tabId: tab.id,
         title: tab.title,
         x,
         y,
         overGroupId: target?.gid ?? null,
+        splitOver,
       })
     },
-    [resolveDropTarget, updateTabDrag]
+    [crossTargetFor, resolveSplitTarget, updateTabDrag]
   )
   const handleTabDragEnd = useCallback(
     (
@@ -349,8 +434,14 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       info: PanInfo
     ) => {
       const { x, y } = clientPointFromDrag(event, info)
-      const target = resolveDropTarget(x, y)
+      const splitOver = resolveSplitTarget(x, y, tab)
+      const target = splitOver ? null : crossTargetFor(tab, x, y)
       endTabDrag()
+      if (splitOver) {
+        const shown = useTabStore.getState().groupSelection[splitOver]
+        if (shown) splitTabWithTab(shown, tab.id)
+        return
+      }
       if (!target) return
       // Strip drop: land at the cursor position (midpoint count). Shell-body
       // drop: append (the store clamps the oversized index to the tail).
@@ -367,15 +458,30 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         : Number.MAX_SAFE_INTEGER
       moveTabToGroup(tab.id, target.gid, { index })
     },
-    [resolveDropTarget, endTabDrag, moveTabToGroup]
+    [
+      crossTargetFor,
+      resolveSplitTarget,
+      endTabDrag,
+      moveTabToGroup,
+      splitTabWithTab,
+    ]
   )
-  // Moving a tab to another split group by dragging: only in the plain view
-  // (no grouping, manual sort). Grouped, a tab is held inside its own group;
-  // sorted, the order is derived (a recent-activity drag only holds a tab in
-  // its own strip). A pinned tab is held among the pinned ones (its menu still
-  // moves it).
-  const crossDragEnabled =
-    groupId != null && isSplit && !grouped && sortIsManual
+
+  // "Split with…": the ⌘K switcher, picking the session for the tab's second
+  // pane. Opened once the menu has closed, so the menu handing focus back to
+  // its tab does not take it from the switcher's search box.
+  const setSearchOpen = useOptionalSearchDialogSetter()
+  const openSplitPicker = useMemo(
+    () =>
+      setSearchOpen
+        ? (tabId: string) => {
+            openConversations()
+            setQuickSwitchSplitTab(tabId)
+            window.setTimeout(() => setSearchOpen(true), 0)
+          }
+        : undefined,
+    [openConversations, setSearchOpen]
+  )
 
   // New-conversation affordance at the end of the tab strip. Mirrors the
   // sidebar's "New chat": return to the conversation workspace, then open a
@@ -488,16 +594,21 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     () => tabsWithClosableRight(arranged.ordered),
     [arranged.ordered]
   )
-  const orderedRef = useRef(arranged.ordered)
-  useEffect(() => {
-    orderedRef.current = arranged.ordered
-  }, [arranged.ordered])
-  const handleCloseToRight = useCallback(
-    (tabId: string) =>
-      closeTabsToRight(
-        tabId,
-        orderedRef.current.map((tab) => tab.id)
+  // With every split tab's second pane after its first: "to the right" of an
+  // entry takes the whole split tabs there (the store keeps the menu's own).
+  const orderedIds = useMemo(
+    () =>
+      withSplitPartners(arranged.ordered, groupTabs, shownSplit).map(
+        (tab) => tab.id
       ),
+    [arranged.ordered, groupTabs, shownSplit]
+  )
+  const orderedRef = useRef(orderedIds)
+  useEffect(() => {
+    orderedRef.current = orderedIds
+  }, [orderedIds])
+  const handleCloseToRight = useCallback(
+    (tabId: string) => closeTabsToRight(tabId, orderedRef.current),
     [closeTabsToRight]
   )
 
@@ -512,12 +623,12 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   // while its id stays the same.
   const shownOrderKey = displayTabs.map((tab) => tab.id).join("|")
   useEffect(() => {
-    if (!displayActiveId || !scrollRef.current) return
+    if (!displayEntryId || !scrollRef.current) return
     const el = scrollRef.current.querySelector(
-      `[data-tab-id="${displayActiveId}"]`
+      `[data-tab-id="${displayEntryId}"]`
     )
     el?.scrollIntoView({ block: "nearest", inline: "nearest" })
-  }, [displayActiveId, shownOrderKey])
+  }, [displayEntryId, shownOrderKey])
 
   // The strip scrolls sideways once its tabs reach their minimum width; a
   // plain (vertical) mouse wheel scrolls it too.
@@ -635,7 +746,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         const result =
           movedId != null && runKey != null && sameGroups
             ? reinsertInGroupOrder(
-                groupTabs,
+                stripTabs,
                 nextTabs
                   .filter((tab) => runOfTab.get(tab.id) === runKey)
                   .map((tab) => tab.id),
@@ -648,10 +759,13 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         }
         written = result
       }
+      // Each split tab's second pane goes back right after its first: the
+      // store reorders every tab the strip stands for.
+      const full = withSplitPartners(written, groupTabs, shownSplit)
       if (groupId == null) {
-        reorderTabs(written)
+        reorderTabs(full)
       } else {
-        reorderGroupTabs(groupId, written)
+        reorderGroupTabs(groupId, full)
       }
     },
     [
@@ -660,6 +774,8 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       dragLanes,
       groupId,
       groupTabs,
+      shownSplit,
+      stripTabs,
       holds,
       isCoarsePointer,
       reorderGroupTabs,
@@ -831,7 +947,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         ...arranged.runs.flatMap((run): StripEntry[] => {
           const collapsed = collapsedRuns.has(run.key)
           const visible = collapsed
-            ? run.tabs.filter((tab) => tab.id === displayActiveId)
+            ? run.tabs.filter((tab) => tab.id === displayEntryId)
             : run.tabs
           // Waiting on the user, so a folded group still says so.
           const attentionCount = run.tabs.filter(
@@ -872,7 +988,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
             : [entry]
         )
   const activePos = entries.findIndex(
-    (e) => e.kind === "tab" && e.tab.id === displayActiveId
+    (e) => e.kind === "tab" && e.tab.id === displayEntryId
   )
   const adjacencyAt = (pos: number): "before" | "after" | undefined =>
     activePos < 0
@@ -965,6 +1081,13 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         // untouched. See `moveTabToGroup` for why. A sub-agent's tab has no
         // conversation either, and is no draft: it moves like a session's.
         const isDraft = tab.conversationId == null && tab.kind !== "subagent"
+        const split = shownSplit[tab.id]
+        const splitPartner = split ? tabById.get(split.partner) : undefined
+        // A split tab with a draft in a pane stays in its group, like the
+        // draft itself.
+        const groupBound =
+          isDraft || (splitPartner != null && isDraftTab(splitPartner))
+        const isActive = tab.id === displayEntryId
         // Neighbours of the active tab inset their workspace-bg baseline so the
         // active tab's transparent reverse-corner foot (which flares over them)
         // doesn't leave a stray line under it (globals.css `data-adjacent-active`).
@@ -976,28 +1099,25 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           <TabItem
             key={tab.id}
             tab={tab}
-            isActive={tab.id === displayActiveId}
+            isActive={isActive}
             isTileMode={isTileMode}
             embedded
             adjacentActive={adjacentActive}
             folderName={folderInfo?.name ?? null}
             folderBranch={branches.get(tab.folderId) ?? null}
             isSplit={isSplit}
-            canSplitMove={canSplitMove && !isDraft}
-            canMoveToGroup={!isDraft}
+            canSplitMove={canSplitMove && !groupBound}
+            canMoveToGroup={!groupBound}
             moveTargets={moveTargets}
-            onTabDrag={
-              crossDragEnabled && !isDraft && !anchored
-                ? handleTabDrag
-                : undefined
-            }
-            onTabDragEnd={
-              crossDragEnabled && !isDraft && !anchored
-                ? handleTabDragEnd
-                : undefined
-            }
+            // Tracked while reorderable: a drop on a view's right half splits
+            // it, and (split groups, plain view) one on another group moves
+            // the tab there.
+            onTabDrag={reorderable ? handleTabDrag : undefined}
+            onTabDragEnd={reorderable ? handleTabDragEnd : undefined}
             onSwitch={switchTab}
-            onClose={closeTab}
+            // A split tab closes as one (`closeSplitTab` is `closeTab` for
+            // any other tab).
+            onClose={closeSplitTab}
             onCloseOthers={closeOtherTabs}
             canCloseToRight={closableRight.has(tab.id)}
             onCloseToRight={handleCloseToRight}
@@ -1029,6 +1149,19 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
               runKey ? runVisuals.byRun.get(runKey)?.style : undefined
             }
             onOpenConversations={openConversations}
+            splitPartner={splitPartner}
+            splitOrientation={split?.orientation}
+            focusedPane={
+              isActive && splitPartner
+                ? displayActiveId === splitPartner.id
+                  ? "second"
+                  : "first"
+                : null
+            }
+            onFocusPane={switchTab}
+            onSplitWith={openSplitPicker}
+            onUnsplitTab={unsplitTab}
+            onToggleSplitTabOrientation={toggleSplitTabOrientation}
           />
         )
       })}

@@ -533,6 +533,14 @@
         "title": "이 탭의 세션 전환",
         "description": "검색 패널을 열어 현재 탭에 다른 세션을 표시합니다"
       },
+      "split_tab": {
+        "title": "탭 분할",
+        "description": "같은 탭에서 현재 세션 옆에 표시할 세션을 고릅니다"
+      },
+      "focus_split_pane": {
+        "title": "분할 창 전환",
+        "description": "분할 탭의 다른 세션으로 포커스를 옮깁니다"
+      },
       "toggle_sidebar": {
         "title": "왼쪽 사이드바 전환",
         "description": "대화 목록 사이드바를 표시하거나 숨깁니다"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "일치하는 메시지 모두 보기",
       "tabHint": "Tab: 다음 검색",
       "replaceModeTitle": "이 탭 전환",
-      "replaceModeHint": "Enter는 이 탭에서 세션을 엽니다 · ⌘/Ctrl+Enter는 새 탭"
+      "replaceModeHint": "Enter는 이 탭에서 세션을 엽니다 · ⌘/Ctrl+Enter는 새 탭",
+      "splitModeTitle": "나란히 보기…",
+      "splitModeHint": "Enter를 누르면 같은 탭에서 “{title}” 옆에 세션을 표시합니다"
     },
     "folderTitleBar": {
       "showSidebar": "사이드바 표시",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "분할 방향 전환",
       "unsplit": "분할 해제",
       "unsplitAll": "모든 분할 해제",
+      "splitWith": "나란히 보기…",
+      "changeSecondPane": "두 번째 창 바꾸기…",
+      "unsplitTab": "탭 분할 해제",
+      "stackPanes": "창을 위아래로 배치",
+      "panesSideBySide": "창을 나란히 배치",
+      "splitTab": "분할 탭",
+      "closePane": "창 닫기",
+      "splitDropHint": "나란히 표시",
+      "splitTabOtherFolder": "탭이 폴더를 따르는 동안에는 같은 폴더의 세션과만 탭을 분할할 수 있습니다",
       "closeAll": "모두 닫기",
       "tileDisplay": "타일 표시",
       "untileDisplay": "타일 해제",

@@ -37,6 +37,7 @@ vi.mock("@/contexts/terminal-context", () => ({
 }))
 vi.mock("@/stores/tab-store", () => ({
   useVisibleConversationTabs: () => [],
+  splitTabFocusTarget: (tabId: string) => tabId,
 }))
 vi.mock("@/hooks/use-arranged-tabs", () => ({
   useArrangedTabs: <T,>(tabs: readonly T[]) => ({ shown: tabs }),
@@ -49,8 +50,12 @@ vi.mock("@/contexts/tab-context", () => ({
     closeTab: vi.fn(),
   }),
   useTabStore: <T,>(
-    selector: (s: { tabs: { id: string }[]; activeTabId: string | null }) => T
-  ) => selector({ tabs: [], activeTabId: null }),
+    selector: (s: {
+      tabs: { id: string }[]
+      activeTabId: string | null
+      splitTabs: Record<string, never>
+    }) => T
+  ) => selector({ tabs: [], activeTabId: null, splitTabs: {} }),
 }))
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceView: () => ({

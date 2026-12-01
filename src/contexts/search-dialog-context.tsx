@@ -57,6 +57,14 @@ export function useSearchDialogSetter(): Dispatch<SetStateAction<boolean>> {
   return setOpen
 }
 
+/** The setter, or null outside the provider (a surface that can do without
+ *  the dialog, such as a tab strip rendered on its own). */
+export function useOptionalSearchDialogSetter(): Dispatch<
+  SetStateAction<boolean>
+> | null {
+  return useContext(SearchDialogSetterContext)
+}
+
 export function SearchDialogProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false)
 

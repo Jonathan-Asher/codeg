@@ -103,6 +103,7 @@ vi.mock("@/contexts/tab-context", () => ({
       tileByGroup: {},
       tabDrag: null,
       tabs: h.tabs,
+      splitTabs: {},
     }),
 }))
 vi.mock("./tab-item", () => ({

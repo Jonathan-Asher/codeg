@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { openSettingsWindow } from "@/lib/api"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
@@ -45,13 +45,24 @@ import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { closeCurrentWindow } from "@/lib/platform"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import { SearchCommandDialog } from "@/components/conversations/search-command-dialog"
-import { useVisibleConversationTabs } from "@/stores/tab-store"
+import {
+  splitTabFocusTarget,
+  useVisibleConversationTabs,
+} from "@/stores/tab-store"
+import {
+  shownSplitTabs,
+  splitTabHostOf,
+  withoutSplitPartners,
+} from "@/lib/split-tabs"
 import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dialog"
 import { armQuickSwitchTypeahead } from "@/lib/quick-switch-typeahead"
 import { markQuickSwitchKey } from "@/lib/quick-switch-perf"
 import {
   isQuickSwitchReplaceMode,
+  quickSwitchSplitTab,
+  resetQuickSwitchMode,
   setQuickSwitchReplaceMode,
+  setQuickSwitchSplitTab,
 } from "@/lib/quick-switch-mode"
 
 /** The search dialog, bound to the shared open-state. */
@@ -78,11 +89,23 @@ export function WorkspaceChromeController() {
     useTabActions()
   const tabs = useVisibleConversationTabs()
   const activeTabId = useTabStore((s) => s.activeTabId)
+  // A split tab is one strip entry, its first pane: the walk steps over the
+  // second, and lands on the pane that last had the focus.
+  const splitTabs = useTabStore((s) => s.splitTabs)
+  const shownSplit = useMemo(
+    () => shownSplitTabs(splitTabs, new Set(tabs.map((tab) => tab.id))),
+    [splitTabs, tabs]
+  )
+  const stripTabs = useMemo(
+    () => withoutSplitPartners(tabs, shownSplit),
+    [tabs, shownSplit]
+  )
+  const activeEntryId = splitTabHostOf(shownSplit, activeTabId) ?? activeTabId
   // Tab switching walks the strip as displayed: grouped or sorted, with
   // collapsed groups folded away (`shownTabs`), not the manual order behind it.
   const { arranged: navArranged, shown: navTabs } = useArrangedTabs(
-    tabs,
-    activeTabId
+    stripTabs,
+    activeEntryId
   )
   // Tab-close/navigation shortcuts used to live in the visible tab strips.
   // Mobile no longer mounts those strips, so this always-mounted controller now
@@ -231,9 +254,10 @@ export function WorkspaceChromeController() {
         armQuickSwitchTypeahead()
         // Over the "switch this tab" switcher it goes back to the plain one
         // rather than closing it.
-        const fromReplace = isQuickSwitchReplaceMode()
-        setQuickSwitchReplaceMode(false)
-        setSearchOpen((prev) => (prev && fromReplace ? true : !prev))
+        const fromMode =
+          isQuickSwitchReplaceMode() || quickSwitchSplitTab() != null
+        resetQuickSwitchMode()
+        setSearchOpen((prev) => (prev && fromMode ? true : !prev))
         return
       }
       if (matchShortcutEvent(e, shortcuts.switch_session_in_tab)) {
@@ -246,6 +270,35 @@ export function WorkspaceChromeController() {
         const wasReplace = isQuickSwitchReplaceMode()
         setQuickSwitchReplaceMode(true)
         setSearchOpen((prev) => !(prev && wasReplace))
+        return
+      }
+      if (matchShortcutEvent(e, shortcuts.split_tab)) {
+        // The same switcher once more, picking the session for the second
+        // pane of the tab in front (see `splitTabWithConversation`). Pressed
+        // again over it, it closes.
+        if (!activeTabId) return
+        if (
+          !tabShortcutTarget(
+            mode,
+            activePane,
+            filesMaximized,
+            conversationMaximized
+          ).conversation
+        ) {
+          return
+        }
+        e.preventDefault()
+        markQuickSwitchKey()
+        armQuickSwitchTypeahead()
+        const wasSplit = quickSwitchSplitTab() != null
+        setQuickSwitchSplitTab(activeTabId)
+        setSearchOpen((prev) => !(prev && wasSplit))
+        return
+      }
+      if (matchShortcutEvent(e, shortcuts.focus_split_pane)) {
+        // Across the divider of the split tab in front; nothing to claim
+        // when it is no split tab.
+        if (useTabStore.getState().focusOtherSplitPane()) e.preventDefault()
         return
       }
       if (matchShortcutEvent(e, shortcuts.toggle_sidebar)) {
@@ -306,12 +359,13 @@ export function WorkspaceChromeController() {
         // A press moves the strip's highlight first and the switch follows
         // (see `stepConversationTab`), so the next press steps on from the
         // highlighted tab, which can be ahead of the active one.
-        const fromId = tabStepPreviewId() ?? activeTabId
+        const fromTabId = tabStepPreviewId() ?? activeTabId
+        const fromId = splitTabHostOf(shownSplit, fromTabId) ?? fromTabId
         if (navTabs.length < 2 || !fromId) return
         // The strip keeps the tab it highlights in view next to a folded
         // group's label, so the walk does too.
         const walk =
-          fromId === activeTabId
+          fromId === activeEntryId
             ? navTabs
             : shownTabs(
                 navArranged,
@@ -324,7 +378,7 @@ export function WorkspaceChromeController() {
         const offset = isNextTab ? 1 : -1
         const nextIndex = (currentIndex + offset + walk.length) % walk.length
         stepConversationTab(
-          walk[nextIndex].id,
+          splitTabFocusTarget(walk[nextIndex].id),
           e,
           (event) =>
             matchShortcutEvent(event, shortcuts.next_tab) ||
@@ -357,7 +411,7 @@ export function WorkspaceChromeController() {
           )
           if (!tabId) return
           e.preventDefault()
-          switchTab(tabId)
+          switchTab(splitTabFocusTarget(tabId))
           return
         }
         if (filesPaneActive) {
@@ -497,6 +551,8 @@ export function WorkspaceChromeController() {
     navTabs,
     navArranged,
     activeTabId,
+    activeEntryId,
+    shownSplit,
     switchTab,
     closeCurrentTab,
     mode,

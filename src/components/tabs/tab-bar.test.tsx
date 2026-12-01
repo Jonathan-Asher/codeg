@@ -93,6 +93,7 @@ vi.mock("@/contexts/tab-context", () => {
     groupSelection: { "g-main": "conv-1" },
     tileByGroup: {},
     tabDrag: null,
+    splitTabs: {},
   }
   return {
     useTabActions: () => ({

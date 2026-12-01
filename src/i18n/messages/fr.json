@@ -533,6 +533,14 @@
         "title": "Changer la session de cet onglet",
         "description": "Ouvre le panneau de recherche pour afficher une autre session dans l'onglet actuel"
       },
+      "split_tab": {
+        "title": "Diviser l’onglet",
+        "description": "Choisir une session à afficher à côté de l’actuelle dans le même onglet"
+      },
+      "focus_split_pane": {
+        "title": "Changer de volet",
+        "description": "Place le focus sur l’autre session d’un onglet divisé"
+      },
       "toggle_sidebar": {
         "title": "Basculer la barre latérale gauche",
         "description": "Afficher ou masquer la barre latérale de liste des conversations"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "Afficher tous les messages correspondants",
       "tabHint": "Tab : recherche suivante",
       "replaceModeTitle": "Changer cet onglet",
-      "replaceModeHint": "Entrée ouvre la session dans cet onglet · ⌘/Ctrl+Entrée dans un nouvel onglet"
+      "replaceModeHint": "Entrée ouvre la session dans cet onglet · ⌘/Ctrl+Entrée dans un nouvel onglet",
+      "splitModeTitle": "Diviser avec…",
+      "splitModeHint": "Entrée affiche la session à côté de « {title} » dans le même onglet"
     },
     "folderTitleBar": {
       "showSidebar": "Afficher la barre latérale",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "Changer l'orientation du séparateur",
       "unsplit": "Annuler la division",
       "unsplitAll": "Annuler toutes les divisions",
+      "splitWith": "Diviser avec…",
+      "changeSecondPane": "Changer le second volet…",
+      "unsplitTab": "Annuler la division de l’onglet",
+      "stackPanes": "Volets superposés",
+      "panesSideBySide": "Volets côte à côte",
+      "splitTab": "Onglet divisé",
+      "closePane": "Fermer le volet",
+      "splitDropHint": "Afficher côte à côte",
+      "splitTabOtherFolder": "Tant que les onglets suivent le dossier, un onglet ne peut être divisé qu’avec une session du même dossier",
       "closeAll": "Tout fermer",
       "tileDisplay": "Affichage en mosaïque",
       "untileDisplay": "Quitter la mosaïque",

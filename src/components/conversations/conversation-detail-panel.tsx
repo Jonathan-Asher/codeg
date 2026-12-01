@@ -47,6 +47,14 @@ import {
   type TabItem,
 } from "@/stores/tab-store"
 import { computeRects, leafIds } from "@/lib/tab-group-layout"
+import {
+  NO_SPLIT_TABS,
+  shownSplitTabs,
+  splitTabHostOf,
+  splitTabPaneRects,
+  type SplitPaneRect,
+  type SplitTab,
+} from "@/lib/split-tabs"
 import { useTaskContext } from "@/contexts/task-context"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
 import { buildAskPrompt, buildQuotedMarkdown } from "@/lib/message-quote"
@@ -138,6 +146,11 @@ import type { ComposerInjectContent } from "@/components/chat/message-input"
 import { TileScrollContainer } from "@/components/conversations/tile-scroll-container"
 import { stableTabViewOrder } from "@/lib/tab-view-order"
 import { GroupSplitHandle } from "@/components/conversations/group-split-handle"
+import {
+  SplitPaneHeader,
+  SplitTabDivider,
+  SplitTabDropZone,
+} from "@/components/conversations/split-tab-pane"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { TabBar } from "@/components/tabs/tab-bar"
@@ -4611,13 +4624,25 @@ export function ConversationDetailPanel() {
   // Narrow: only the drop-TARGET group id (for the shell highlight ring) — the
   // per-frame x/y writes during a drag never re-render the panel.
   const dragOverGroupId = useTabStore((s) => s.tabDrag?.overGroupId ?? null)
+  // The same for the view a dragged tab would split (its right half).
+  const dragSplitOverGroupId = useTabStore((s) => s.tabDrag?.splitOver ?? null)
   const {
     openNewConversationTab,
     closeTab,
     switchTab,
     resizeGroupSplit,
     onPreviewTabReplaced,
+    resizeSplitTab,
+    toggleSplitTabOrientation,
   } = useTabActions()
+  // Split tabs show their two panes side by side (or stacked) — on a desktop
+  // width, with both panes in the view. Mobile shows one session at a time.
+  const isMobile = useIsMobile()
+  const splitTabs = useTabStore((s) => s.splitTabs)
+  const shownSplit = useMemo(
+    () => (isMobile ? NO_SPLIT_TABS : shownSplitTabs(splitTabs, visibleTabIds)),
+    [isMobile, splitTabs, visibleTabIds]
+  )
   const newConversation = useMemo(() => {
     const activeTab = tabs.find((tab) => tab.id === activeTabId)
     if (!activeTab || !isDraftTab(activeTab)) return null
@@ -4906,6 +4931,27 @@ export function ConversationDetailPanel() {
     () => [...tabsByGroup.keys()].sort(),
     [tabsByGroup]
   )
+  // The split tab each group shows: when its selected tab is a pane of one
+  // whose two panes are both in it, and it isn't tiled (tiled, every tab is a
+  // tile anyway).
+  const splitByGroup = useMemo(() => {
+    const out = new Map<string, SplitTab & { host: string }>()
+    for (const groupId of orderedGroupIds) {
+      if (tileByGroup[groupId]) continue
+      const host = splitTabHostOf(shownSplit, groupSelection[groupId])
+      if (host == null) continue
+      const pair = shownSplit[host]
+      const members = tabsByGroup.get(groupId) ?? []
+      if (
+        !members.some((tab) => tab.id === host) ||
+        !members.some((tab) => tab.id === pair.partner)
+      ) {
+        continue
+      }
+      out.set(groupId, { host, ...pair })
+    }
+    return out
+  }, [orderedGroupIds, tileByGroup, shownSplit, groupSelection, tabsByGroup])
 
   const tileTabRefs = useRef<Map<string, HTMLDivElement | null>>(new Map())
   const groupContainerRef = useRef<HTMLDivElement | null>(null)
@@ -4964,8 +5010,25 @@ export function ConversationDetailPanel() {
   ) => {
     const inScope = visibleTabIds.has(tab.id)
     const active = inScope && tab.id === activeTabId
-    // Visible = tiled (all group members shown) or the group's selected tab.
-    const visible = inScope && (canTileG || tab.id === groupSelection[groupId])
+    // A pane of the split tab the group shows: on screen with the other one,
+    // in its own box with its own title bar.
+    const split = splitByGroup.get(groupId)
+    const paneSlot: "first" | "second" | null =
+      !split || !inScope
+        ? null
+        : tab.id === split.host
+          ? "first"
+          : tab.id === split.partner
+            ? "second"
+            : null
+    const paneRect: SplitPaneRect | null =
+      split && paneSlot ? splitTabPaneRects(split)[paneSlot] : null
+    // Visible = tiled (all group members shown), the group's selected tab, or
+    // a pane of the split tab it shows.
+    const visible =
+      inScope &&
+      (canTileG || tab.id === groupSelection[groupId] || paneSlot != null)
+    const severalShown = isSplit || canTileG || paneSlot != null
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
     const view = isSubagentTab(tab) ? (
       <SubagentTabView
@@ -4983,7 +5046,7 @@ export function ConversationDetailPanel() {
         agentType={tab.agentType}
         workingDir={tab.workingDir ?? folderPath}
         isActive={active}
-        showActiveFlow={(isSplit || canTileG) && active}
+        showActiveFlow={severalShown && active}
         reloadSignal={reloadByTabId[tab.id] ?? 0}
         groupId={groupId}
         isVisible={visible}
@@ -5003,27 +5066,59 @@ export function ConversationDetailPanel() {
         // scrollbar (a tile clips its content), so TileScrollContainer skips
         // the layout read its observer would otherwise force per mutation.
         data-tile-scroll-item=""
-        style={canTileG ? { order: indexInGroup } : undefined}
+        data-split-pane={paneSlot ?? undefined}
+        style={
+          canTileG
+            ? { order: indexInGroup }
+            : paneRect
+              ? {
+                  left: `${paneRect.x}%`,
+                  top: `${paneRect.y}%`,
+                  width: `${paneRect.w}%`,
+                  height: `${paneRect.h}%`,
+                }
+              : undefined
+        }
         className={cn(
           !inScope
             ? "conversation-tab-hidden absolute inset-0 invisible pointer-events-none"
-            : canTileG
-              ? cn(
-                  "relative h-full min-w-[24rem] flex-1 overflow-hidden",
-                  indexInGroup > 0 && "border-l border-border/50"
-                )
-              : visible
-                ? "h-full"
-                : "conversation-tab-hidden absolute inset-0 invisible pointer-events-none"
+            : paneRect
+              ? // Its title bar sits over the top padding (see below); the
+                // view fills the rest.
+                "absolute overflow-hidden pt-10"
+              : canTileG
+                ? cn(
+                    "relative h-full min-w-[24rem] flex-1 overflow-hidden",
+                    indexInGroup > 0 && "border-l border-border/50"
+                  )
+                : visible
+                  ? "h-full"
+                  : "conversation-tab-hidden absolute inset-0 invisible pointer-events-none"
         )}
         onPointerDownCapture={
           visible && !active ? () => switchTab(tab.id) : undefined
         }
       >
+        {/* A split tab's pane carries its own title bar: the session's
+            header, with the pane's controls. A conditional ahead of the view
+            is a reconciliation hole when absent, so the view keeps its slot
+            (and its live session) whether or not the tab is split. */}
+        {paneSlot && split && (
+          <SplitPaneHeader
+            tabId={tab.id}
+            slot={paneSlot}
+            focused={active}
+            orientation={split.orientation}
+            onClosePane={closeTab}
+            onToggleOrientation={toggleSplitTabOrientation}
+          >
+            <TabTitleBar tab={tab} folderPath={folderPath} />
+          </SplitPaneHeader>
+        )}
         {/* The visible active cue is now the composer's flowing gradient border
             (see message-input.tsx); keep a non-visual cue for assistive tech
             when several sessions are visible (tiled and/or split). */}
-        {(isSplit || canTileG) && active && (
+        {severalShown && active && (
           <span className="sr-only">{t("activeConversationIndicator")}</span>
         )}
         {/* A backgrounded tab is kept mounted and merely hidden (its session is
@@ -5064,6 +5159,7 @@ export function ConversationDetailPanel() {
     const selTabFolder = selTab
       ? allFolders.find((f) => f.id === selTab.folderId)
       : undefined
+    const split = splitByGroup.get(groupId)
     // NOTE: the strip / header / content stay PLAIN SIBLING SLOTS (no fragment
     // around any pair) — a `false` conditional is a reconciliation hole, so the
     // content keeps its slot across split flips; wrapping would shift slots and
@@ -5094,7 +5190,7 @@ export function ConversationDetailPanel() {
             {touchesRight && <SplitStripCornerReserve side="right" />}
           </div>
         )}
-        {isSplit && selTab && (
+        {isSplit && selTab && !split && (
           <div
             className="shrink-0"
             // Clicking a non-focused group's title bar focuses that group
@@ -5122,7 +5218,10 @@ export function ConversationDetailPanel() {
             )}
           </div>
         )}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          className="relative min-h-0 flex-1 overflow-hidden"
+          data-conv-group-content={groupId}
+        >
           <TileScrollContainer canTile={canTileG}>
             <div
               className={cn(
@@ -5143,12 +5242,27 @@ export function ConversationDetailPanel() {
               {stableTabViewOrder(groupTabs).map(({ tab, visualIndex }) =>
                 renderTabWrapper(tab, visualIndex, groupId, canTileG)
               )}
+              {/* The divider of the split tab shown here, between its
+                  panes: in the box the panes are laid out in, so it stays on
+                  their edge while a side panel slides. */}
+              {split && (
+                <SplitTabDivider
+                  key={`split-divider-${split.host}`}
+                  tabId={split.host}
+                  ratio={split.ratio}
+                  orientation={split.orientation}
+                  onResize={resizeSplitTab}
+                />
+              )}
             </div>
           </TileScrollContainer>
           {/* Drop-target cue while a tab from another group hovers here. */}
           {dragOverGroupId === groupId && (
             <div className="pointer-events-none absolute inset-0 z-30 bg-primary/5 ring-2 ring-inset ring-primary/30" />
           )}
+          {/* A tab held over the right half joins this view as its second
+              pane when dropped. */}
+          {dragSplitOverGroupId === groupId && <SplitTabDropZone />}
         </div>
       </div>
     )
@@ -5164,11 +5278,17 @@ export function ConversationDetailPanel() {
   const activeTabFolder = activeTab
     ? allFolders.find((f) => f.id === activeTab.folderId)
     : undefined
+  // A split tab in front: each pane has its own title bar.
+  const activeInSplit =
+    activeTabId != null &&
+    [...splitByGroup.values()].some(
+      (split) => split.host === activeTabId || split.partner === activeTabId
+    )
 
   return (
     <>
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
-        {!isSplit && activeTab && (
+        {!isSplit && activeTab && !activeInSplit && (
           <TabTitleBar tab={activeTab} folderPath={activeTabFolder?.path} />
         )}
         <ContextMenu

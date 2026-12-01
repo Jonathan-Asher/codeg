@@ -22,12 +22,16 @@ const tabItem = readFileSync(
 describe("tab strip draft gating", () => {
   it("keeps drafts out of every cross-group affordance", () => {
     expect(tabBar).toContain("const isDraft = tab.conversationId == null")
-    expect(tabBar).toContain("canSplitMove={canSplitMove && !isDraft}")
-    expect(tabBar).toContain("canMoveToGroup={!isDraft}")
-    // Both drag callbacks are withheld for drafts, so a draft drag can never
-    // register a drop target (no ghost, no highlight, no move).
-    expect(tabBar).toMatch(/onTabDrag=\{\s*crossDragEnabled && !isDraft/)
-    expect(tabBar).toMatch(/onTabDragEnd=\{\s*crossDragEnabled && !isDraft/)
+    // A split tab with a draft in a pane is bound to its group like the draft.
+    expect(tabBar).toMatch(/const groupBound =\s*isDraft \|\|/)
+    expect(tabBar).toContain("canSplitMove={canSplitMove && !groupBound}")
+    expect(tabBar).toContain("canMoveToGroup={!groupBound}")
+    // A draft's drag is tracked (a drop on its own view's right half splits
+    // it), but it never resolves a cross-group target: no ghost over another
+    // group, no highlight, no move.
+    expect(tabBar).toMatch(
+      /const crossTargetFor = useCallback\([\s\S]{0,200}if \(isDraftTab\(tab\) \|\| tab\.isAnchored === true\) return null/
+    )
   })
 
   it("gates only the move items, so a draft keeps the group-management menu", () => {

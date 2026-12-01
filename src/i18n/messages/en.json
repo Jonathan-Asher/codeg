@@ -533,6 +533,14 @@
         "title": "Switch Session in This Tab",
         "description": "Open the search panel to show another session in the current tab"
       },
+      "split_tab": {
+        "title": "Split Tab",
+        "description": "Pick a session to show beside the current one in the same tab"
+      },
+      "focus_split_pane": {
+        "title": "Switch Split Pane",
+        "description": "Move the focus to the other session of a split tab"
+      },
       "toggle_sidebar": {
         "title": "Toggle Left Sidebar",
         "description": "Show or hide the conversation list sidebar"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "Show all matching messages",
       "tabHint": "Tab: next search",
       "replaceModeTitle": "Switch this tab",
-      "replaceModeHint": "Enter opens the session in this tab · ⌘/Ctrl+Enter in a new tab"
+      "replaceModeHint": "Enter opens the session in this tab · ⌘/Ctrl+Enter in a new tab",
+      "splitModeTitle": "Split with…",
+      "splitModeHint": "Enter shows the session beside “{title}” in the same tab"
     },
     "folderTitleBar": {
       "showSidebar": "Show Sidebar",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "Change Splitter Orientation",
       "unsplit": "Unsplit",
       "unsplitAll": "Unsplit All",
+      "splitWith": "Split with…",
+      "changeSecondPane": "Change Second Pane…",
+      "unsplitTab": "Unsplit Tab",
+      "stackPanes": "Stack Panes",
+      "panesSideBySide": "Panes Side by Side",
+      "splitTab": "Split tab",
+      "closePane": "Close pane",
+      "splitDropHint": "Show side by side",
+      "splitTabOtherFolder": "While tabs follow the folder, a tab can be split only with a session of its own folder",
       "closeAll": "Close All",
       "tileDisplay": "Tile Display",
       "untileDisplay": "Exit Tile",

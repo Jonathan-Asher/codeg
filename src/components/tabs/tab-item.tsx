@@ -10,7 +10,7 @@ import {
 } from "react"
 import { Reorder, useMotionValue } from "motion/react"
 import type { PanInfo } from "motion/react"
-import { BotIcon, Pin, X } from "lucide-react"
+import { BotIcon, Columns2, Pin, Rows2, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -28,7 +28,10 @@ import {
   releaseDragSelectionGuard,
 } from "@/lib/drag-selection-guard"
 import type { ConversationStatus } from "@/lib/types"
-import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import {
+  ConversationStatusDot,
+  type ConversationStatusDotActivity,
+} from "@/components/conversations/conversation-status-dot"
 import { useBackgroundTitle } from "@/components/conversations/session-activity"
 import { useConversationBackground } from "@/stores/conversation-background-store"
 import { useConversationAttentionStore } from "@/stores/conversation-attention-store"
@@ -49,6 +52,7 @@ import {
 import { useLongPressDrag } from "@/hooks/use-long-press-drag"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
 import type { SplitDirection } from "@/lib/tab-group-layout"
+import type { SplitTabOrientation } from "@/lib/split-tabs"
 
 /** A group this tab could move to (every group EXCEPT the tab's own), labeled
  *  by its traversal-order number and its selected tab's title. */
@@ -147,6 +151,19 @@ interface TabItemProps {
   /** Brings the conversation workspace back over a workbench route, for the
    *  session menu's "New Conversation". Must be stable. */
   onOpenConversations?: () => void
+  /** A split tab: the tab in its second pane (`tab` is the first). The entry
+   *  shows both titles, each with its own status, and acts on the pair. */
+  splitPartner?: TabItemData
+  splitOrientation?: SplitTabOrientation
+  /** Which pane has the focus, while the split tab is the one in front. */
+  focusedPane?: "first" | "second" | null
+  /** A click on the second pane's half of a split tab focuses that pane. */
+  onFocusPane?: (tabId: string) => void
+  /** "Split with…" (or, on a split tab, "Change second pane…"): the picker
+   *  for this tab's second pane. */
+  onSplitWith?: (tabId: string) => void
+  onUnsplitTab?: (tabId: string) => void
+  onToggleSplitTabOrientation?: (tabId: string) => void
 }
 
 /** How far past its group's edge a drag must push before it reads as a
@@ -194,6 +211,13 @@ export const TabItem = memo(function TabItem({
   dimmed = false,
   accentStyle,
   onOpenConversations,
+  splitPartner,
+  splitOrientation = "row",
+  focusedPane = null,
+  onFocusPane,
+  onSplitWith,
+  onUnsplitTab,
+  onToggleSplitTabOrientation,
 }: TabItemProps) {
   const t = useTranslations("Folder.tabs")
   const tSidebar = useTranslations("Folder.sidebar")
@@ -211,30 +235,16 @@ export const TabItem = memo(function TabItem({
       conversationId != null &&
       s.conversations.find((c) => c.id === conversationId)?.talk_mode === true
   )
-  // Live background activity the review-status dot can't show: the agent
-  // running a turn of its own, or idle while its background tasks run.
-  const background = useConversationBackground(conversationId)
-  // A sub-agent the turn waits for is part of the turn, not background work.
-  const besideTurn = background
-    ? background.task_count -
-      (background.tasks ?? []).filter((task) => task.kind === "subagent").length
-    : 0
-  const dotActivity = background?.out_of_turn
-    ? "working"
-    : background && (besideTurn > 0 || background.held_open)
-      ? "background"
-      : null
-  const dotTitle = useBackgroundTitle(dotActivity ?? "idle", background, null)
-  // Blocked on the user (permission / question / plan): outranks the status
-  // dot, whose yellow would otherwise say only "running".
-  const attention = useConversationAttentionStore((s) =>
-    conversationId != null ? s.byConversationId.get(conversationId) : undefined
-  )
+  const { attention, dotActivity, dotTitle } = useTabStatusMark(conversationId)
 
   const resolvedFolderName = folderName ?? String(tab.folderId)
+  // A split tab names both its sessions.
+  const shownTitle = splitPartner
+    ? `${tab.title}  ⟷  ${splitPartner.title}`
+    : tab.title
   const baseTooltip = folderBranch
-    ? `${resolvedFolderName} · ${folderBranch}  —  ${tab.title}`
-    : `${resolvedFolderName}  —  ${tab.title}`
+    ? `${resolvedFolderName} · ${folderBranch}  —  ${shownTitle}`
+    : `${resolvedFolderName}  —  ${shownTitle}`
   const tooltip =
     !reorderable && dragDisabledHint
       ? `${baseTooltip}\n${dragDisabledHint}`
@@ -398,6 +408,23 @@ export const TabItem = memo(function TabItem({
     const target = moveTargets[0]
     if (target) onMoveToGroup(tab.id, target.groupId)
   }, [moveTargets, onMoveToGroup, tab.id])
+  const handleSplitWith = useCallback(
+    () => onSplitWith?.(tab.id),
+    [onSplitWith, tab.id]
+  )
+  const handleUnsplitTab = useCallback(
+    () => onUnsplitTab?.(tab.id),
+    [onUnsplitTab, tab.id]
+  )
+  const handleToggleSplitTabOrientation = useCallback(
+    () => onToggleSplitTabOrientation?.(tab.id),
+    [onToggleSplitTabOrientation, tab.id]
+  )
+  // The tab menu's session actions: the pane with the focus, for a split tab.
+  const menuConversationId =
+    splitPartner && focusedPane === "second"
+      ? splitPartner.conversationId
+      : conversationId
 
   const whileDrag = useMemo(() => ({ scale: 1.03 }), [])
 
@@ -422,6 +449,7 @@ export const TabItem = memo(function TabItem({
       data-active={embedded && isActive ? "true" : undefined}
       data-adjacent-active={embedded ? adjacentActive : undefined}
       data-anchored={anchored ? "true" : undefined}
+      data-split-tab={splitPartner ? splitPartner.id : undefined}
       className={cn(
         reorderable && "cursor-grab active:cursor-grabbing",
         // Embedded (browser-style): every tab is EQUAL width (`basis-48` = 12rem,
@@ -439,10 +467,16 @@ export const TabItem = memo(function TabItem({
         // pill, intrinsic size + horizontal scroll (mobile). A pinned tab is
         // compact and never shrinks: a fixed 7.5rem, under the 12rem basis of
         // the rest, whose title is cut short (globals.css `data-anchored`).
+        // A split tab holds two titles, so it is wider: half again a tab's
+        // basis, and a pinned one a wider compact size.
         embedded
           ? anchored
-            ? "browser-tab-item w-30 shrink-0 grow-0 data-[active=true]:z-10"
-            : "browser-tab-item min-w-28 grow-0 shrink basis-48 data-[active=true]:z-10"
+            ? splitPartner
+              ? "browser-tab-item w-48 shrink-0 grow-0 data-[active=true]:z-10"
+              : "browser-tab-item w-30 shrink-0 grow-0 data-[active=true]:z-10"
+            : splitPartner
+              ? "browser-tab-item min-w-40 grow-0 shrink basis-72 data-[active=true]:z-10"
+              : "browser-tab-item min-w-28 grow-0 shrink basis-48 data-[active=true]:z-10"
           : "rounded-full shrink-0",
         !isCoarsePointer &&
           (embedded
@@ -515,6 +549,22 @@ export const TabItem = memo(function TabItem({
                 style={accentStyle}
               />
             )}
+            {splitPartner &&
+              (splitOrientation === "column" ? (
+                <Rows2
+                  role="img"
+                  aria-label={t("splitTab")}
+                  data-split-tab-icon
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+              ) : (
+                <Columns2
+                  role="img"
+                  aria-label={t("splitTab")}
+                  data-split-tab-icon
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+              ))}
             {attention ? (
               <AttentionKindBadge
                 kind={attention}
@@ -551,15 +601,30 @@ export const TabItem = memo(function TabItem({
                 // ellipsis the overflowing title fades out on the right
                 // (browser-tab-label mask) — dissolving toward the close button so
                 // the whole width is used. Standalone: ellipsis cap in the scroll row.
+                // A split tab's first title sits mid-tab, clear of the close
+                // button: its fade stays narrow on hover (split-tab-label).
                 embedded
-                  ? "min-w-0 flex-1 overflow-hidden whitespace-nowrap browser-tab-label"
+                  ? splitPartner
+                    ? "min-w-0 flex-1 overflow-hidden whitespace-nowrap split-tab-label"
+                    : "min-w-0 flex-1 overflow-hidden whitespace-nowrap browser-tab-label"
                   : "truncate max-w-[8.75rem]",
-                !tab.isPinned && "[font-style:oblique]"
+                !tab.isPinned && "[font-style:oblique]",
+                focusedPane === "second" && "text-muted-foreground"
               )}
+              data-split-pane-title={splitPartner ? "first" : undefined}
               title={tooltip}
             >
               {tab.title}
             </span>
+            {splitPartner && (
+              <SplitPaneSegment
+                tab={splitPartner}
+                embedded={embedded}
+                dimmed={focusedPane === "first"}
+                tooltip={tooltip}
+                onFocus={onFocusPane}
+              />
+            )}
             {anchored ? (
               // Where the close button sits on other tabs, always shown. A
               // pinned tab has no close button, as in a browser.
@@ -647,11 +712,37 @@ export const TabItem = memo(function TabItem({
               offers (rename, fork, move, continue in another agent, pin,
               critical, Talk, details, status, delete…). A draft has no
               session yet, and a sub-agent's thread is no session row. */}
-          {conversationId != null && (
+          {menuConversationId != null && (
             <TabSessionActions
-              conversationId={conversationId}
+              conversationId={menuConversationId}
               onOpenConversations={onOpenConversations}
             />
+          )}
+          {/* One tab, two sessions: "Split with…" picks the session for its
+              second pane (the same switcher as ⌘K); on a split tab it changes
+              that pane, and the rest act on the pair. */}
+          {onSplitWith && (
+            <ContextMenuItem data-split-with onSelect={handleSplitWith}>
+              {splitPartner ? t("changeSecondPane") : t("splitWith")}
+            </ContextMenuItem>
+          )}
+          {splitPartner && onToggleSplitTabOrientation && (
+            <ContextMenuItem
+              data-split-tab-orientation
+              onSelect={handleToggleSplitTabOrientation}
+            >
+              {splitOrientation === "column"
+                ? t("panesSideBySide")
+                : t("stackPanes")}
+            </ContextMenuItem>
+          )}
+          {splitPartner && onUnsplitTab && (
+            <ContextMenuItem data-unsplit-tab onSelect={handleUnsplitTab}>
+              {t("unsplitTab")}
+            </ContextMenuItem>
+          )}
+          {(onSplitWith || (splitPartner && onUnsplitTab)) && (
+            <ContextMenuSeparator />
           )}
           {/* IDEA-style split-group vocabulary. Plain "Split" seeds the new
               group with a fresh draft (a conversation can't be open in two
@@ -776,5 +867,102 @@ function TabSessionActions({
       />
       <ContextMenuSeparator />
     </>
+  )
+}
+
+/**
+ * What a tab's status mark shows for its session: blocked on the user (a
+ * permission, a question, a plan), which outranks the dot, else the review
+ * status dot with the live background activity it can't show by itself (the
+ * agent running a turn of its own, or idle while its background tasks run).
+ * Subscribed per conversation, so another session's update re-renders nothing.
+ */
+function useTabStatusMark(conversationId: number | null) {
+  const background = useConversationBackground(conversationId)
+  // A sub-agent the turn waits for is part of the turn, not background work.
+  const besideTurn = background
+    ? background.task_count -
+      (background.tasks ?? []).filter((task) => task.kind === "subagent").length
+    : 0
+  const dotActivity: ConversationStatusDotActivity | null =
+    background?.out_of_turn
+      ? "working"
+      : background && (besideTurn > 0 || background.held_open)
+        ? "background"
+        : null
+  const dotTitle = useBackgroundTitle(dotActivity ?? "idle", background, null)
+  const attention = useConversationAttentionStore((s) =>
+    conversationId != null ? s.byConversationId.get(conversationId) : undefined
+  )
+  return { attention, dotActivity, dotTitle }
+}
+
+/**
+ * The second pane's half of a split tab's entry: its own status mark (so a
+ * pane that needs the user, or runs, says so whichever pane has the focus) and
+ * title. A click on it focuses that pane.
+ */
+function SplitPaneSegment({
+  tab,
+  embedded,
+  dimmed,
+  tooltip,
+  onFocus,
+}: {
+  tab: TabItemData
+  embedded: boolean
+  dimmed: boolean
+  tooltip: string
+  onFocus?: (tabId: string) => void
+}) {
+  const tSidebar = useTranslations("Folder.sidebar")
+  const { attention, dotActivity, dotTitle } = useTabStatusMark(
+    tab.conversationId
+  )
+  return (
+    <span
+      data-split-pane-segment={tab.id}
+      onClick={(event) => {
+        if (!onFocus) return
+        event.stopPropagation()
+        onFocus(tab.id)
+      }}
+      className={cn(
+        "flex min-w-0 flex-1 items-center gap-1.5 border-l border-current/15 pl-1.5",
+        dimmed && "text-muted-foreground"
+      )}
+    >
+      {attention ? (
+        <AttentionKindBadge
+          kind={attention}
+          label={tSidebar(ATTENTION_KIND_VISUAL[attention].label)}
+          testId="tab-attention-badge"
+          className="-mx-0.5"
+        />
+      ) : (
+        <ConversationStatusDot
+          status={tab.status as ConversationStatus | undefined}
+          activity={dotActivity}
+          title={dotTitle || undefined}
+        />
+      )}
+      {tab.kind === "subagent" ? (
+        <BotIcon
+          aria-hidden
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+      ) : null}
+      <span
+        className={cn(
+          embedded
+            ? "min-w-0 flex-1 overflow-hidden whitespace-nowrap browser-tab-label"
+            : "truncate max-w-[8.75rem]"
+        )}
+        data-split-pane-title="second"
+        title={tooltip}
+      >
+        {tab.title}
+      </span>
+    </span>
   )
 }

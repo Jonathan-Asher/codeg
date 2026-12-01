@@ -533,6 +533,14 @@
         "title": "Trocar a sessão desta aba",
         "description": "Abre o painel de busca para mostrar outra sessão na aba atual"
       },
+      "split_tab": {
+        "title": "Dividir aba",
+        "description": "Escolha uma sessão para mostrar ao lado da atual na mesma aba"
+      },
+      "focus_split_pane": {
+        "title": "Alternar painel dividido",
+        "description": "Move o foco para a outra sessão de uma aba dividida"
+      },
       "toggle_sidebar": {
         "title": "Alternar barra lateral esquerda",
         "description": "Mostra ou oculta a barra lateral da lista de conversas"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "Mostrar todas as mensagens correspondentes",
       "tabHint": "Tab: próxima busca",
       "replaceModeTitle": "Trocar esta aba",
-      "replaceModeHint": "Enter abre a sessão nesta aba · ⌘/Ctrl+Enter em uma aba nova"
+      "replaceModeHint": "Enter abre a sessão nesta aba · ⌘/Ctrl+Enter em uma aba nova",
+      "splitModeTitle": "Dividir com…",
+      "splitModeHint": "Enter mostra a sessão ao lado de “{title}” na mesma aba"
     },
     "folderTitleBar": {
       "showSidebar": "Mostrar barra lateral",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "Alternar orientação do divisor",
       "unsplit": "Desfazer divisão",
       "unsplitAll": "Desfazer todas as divisões",
+      "splitWith": "Dividir com…",
+      "changeSecondPane": "Trocar o segundo painel…",
+      "unsplitTab": "Desfazer divisão da aba",
+      "stackPanes": "Empilhar painéis",
+      "panesSideBySide": "Painéis lado a lado",
+      "splitTab": "Aba dividida",
+      "closePane": "Fechar painel",
+      "splitDropHint": "Mostrar lado a lado",
+      "splitTabOtherFolder": "Enquanto as abas seguem a pasta, uma aba só pode ser dividida com uma sessão da mesma pasta",
       "closeAll": "Fechar tudo",
       "tileDisplay": "Exibição em mosaico",
       "untileDisplay": "Sair do mosaico",

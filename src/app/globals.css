@@ -3858,6 +3858,19 @@ html.tab-drag-blocked * {
   mask-image: linear-gradient(to right, #000 calc(100% - 0.75rem), transparent);
 }
 
+/* A split tab's first title (`split-tab-label`) sits mid-tab, before the second
+   pane's half: the same narrow overflow fade, never widened on hover — the
+   close button is at the far end, over the second title. */
+.split-tab-label {
+  padding-right: 0.75rem;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 0.75rem),
+    transparent
+  );
+  mask-image: linear-gradient(to right, #000 calc(100% - 0.75rem), transparent);
+}
+
 /* Non-active tab on hover: its close button fades in (an absolute `right-2` / `w-4`
    overlay) over the label's right ~1rem. The narrow overflow-only fade above only
    softens 0.75rem, so on hover widen the fade to dissolve the title before the

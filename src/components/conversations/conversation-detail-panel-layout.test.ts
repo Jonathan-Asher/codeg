@@ -393,8 +393,33 @@ describe("ConversationDetailPanel split-group render model", () => {
     )
   })
 
-  it("marks the active session whenever several are visible (split or tiled)", () => {
-    expect(source).toContain("showActiveFlow={(isSplit || canTileG) && active}")
+  it("marks the active session whenever several are visible (split, tiled, or a split tab)", () => {
+    expect(source).toContain(
+      "const severalShown = isSplit || canTileG || paneSlot != null"
+    )
+    expect(source).toContain("showActiveFlow={severalShown && active}")
+  })
+
+  // A split tab's two panes are the same keep-alive tab wrappers as ever,
+  // only boxed side by side: the pane's title bar is a conditional slot ahead
+  // of the view (a hole when absent), so splitting or unsplitting a tab never
+  // remounts either session's view.
+  it("shows a split tab's panes in their own wrappers, view slots untouched", () => {
+    const start = source.indexOf("const renderTabWrapper = (")
+    const end = source.indexOf("const renderGroupShell = (groupId")
+    const wrapper = source.slice(start, end)
+    const headerIdx = wrapper.indexOf("{paneSlot && split && (")
+    const viewIdx = wrapper.indexOf(
+      "<OverlayHostHiddenProvider hidden={!visible}>"
+    )
+    expect(headerIdx).toBeGreaterThan(-1)
+    expect(viewIdx).toBeGreaterThan(headerIdx)
+    expect(wrapper.slice(headerIdx, viewIdx)).toContain("<SplitPaneHeader")
+    expect(wrapper.slice(headerIdx, viewIdx)).not.toContain("<>")
+    // Its divider sits in the box the panes are laid out in.
+    expect(source).toMatch(
+      /renderTabWrapper\(tab, visualIndex, groupId, canTileG\)\s*\)\}[\s\S]{0,400}<SplitTabDivider/
+    )
   })
 
   it("gives each split group its own strip and divider overlays only while split", () => {
@@ -415,10 +440,12 @@ describe("ConversationDetailPanel split-group render model", () => {
   it("pairs every split group with its own title bar and gates the global one", () => {
     const shellStart = source.indexOf("const renderGroupShell = (groupId")
     const shellBody = source.slice(shellStart, shellStart + 6000)
-    expect(shellBody).toContain("{isSplit && selTab && (")
+    // A split tab shown in the group gives each pane its own title bar
+    // instead (see `SplitPaneHeader`).
+    expect(shellBody).toContain("{isSplit && selTab && !split && (")
     expect(shellBody).toContain("<ConversationDetailHeader")
     expect(shellBody).toContain("tabId={selTab.id}")
-    expect(source).toContain("{!isSplit && activeTab && (")
+    expect(source).toContain("{!isSplit && activeTab && !activeInSplit && (")
   })
 
   // While split the workspace layout drops its title-bar strip row ENTIRELY —

@@ -533,6 +533,14 @@
         "title": "在此标签页切换会话",
         "description": "打开搜索面板，在当前标签页显示另一个会话"
       },
+      "split_tab": {
+        "title": "拆分标签页",
+        "description": "选择一个会话，在同一标签页内与当前会话并排显示"
+      },
+      "focus_split_pane": {
+        "title": "切换拆分窗格",
+        "description": "将焦点移到拆分标签页中的另一个会话"
+      },
       "toggle_sidebar": {
         "title": "切换左侧边栏",
         "description": "显示或隐藏会话列表侧边栏"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "显示所有匹配的消息",
       "tabHint": "Tab：下一个搜索",
       "replaceModeTitle": "切换此标签页",
-      "replaceModeHint": "Enter 在此标签页打开会话 · ⌘/Ctrl+Enter 在新标签页打开"
+      "replaceModeHint": "Enter 在此标签页打开会话 · ⌘/Ctrl+Enter 在新标签页打开",
+      "splitModeTitle": "拆分显示…",
+      "splitModeHint": "Enter 将会话显示在“{title}”旁边，同一标签页内"
     },
     "folderTitleBar": {
       "showSidebar": "显示侧边栏",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "切换分隔方向",
       "unsplit": "取消拆分",
       "unsplitAll": "全部取消拆分",
+      "splitWith": "拆分显示…",
+      "changeSecondPane": "更换第二个窗格…",
+      "unsplitTab": "取消拆分标签页",
+      "stackPanes": "上下排列窗格",
+      "panesSideBySide": "左右排列窗格",
+      "splitTab": "拆分标签页",
+      "closePane": "关闭窗格",
+      "splitDropHint": "并排显示",
+      "splitTabOtherFolder": "标签页跟随文件夹时，只能与同一文件夹的会话拆分显示",
       "closeAll": "关闭所有",
       "tileDisplay": "平铺显示",
       "untileDisplay": "取消平铺",

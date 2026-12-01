@@ -533,6 +533,14 @@
         "title": "在此分頁切換會話",
         "description": "打開搜尋面板，在目前分頁顯示另一個會話"
       },
+      "split_tab": {
+        "title": "分割分頁",
+        "description": "選擇一個工作階段，在同一分頁內與目前的工作階段並排顯示"
+      },
+      "focus_split_pane": {
+        "title": "切換分割窗格",
+        "description": "將焦點移到分割分頁中的另一個工作階段"
+      },
       "toggle_sidebar": {
         "title": "切換左側邊欄",
         "description": "顯示或隱藏會話列表側邊欄"
@@ -2909,7 +2917,9 @@
       "showAllMessages": "顯示所有相符的訊息",
       "tabHint": "Tab：下一個搜尋",
       "replaceModeTitle": "切換此分頁",
-      "replaceModeHint": "Enter 在此分頁開啟會話 · ⌘/Ctrl+Enter 在新分頁開啟"
+      "replaceModeHint": "Enter 在此分頁開啟會話 · ⌘/Ctrl+Enter 在新分頁開啟",
+      "splitModeTitle": "分割顯示…",
+      "splitModeHint": "Enter 將工作階段顯示在「{title}」旁邊，同一分頁內"
     },
     "folderTitleBar": {
       "showSidebar": "顯示側邊欄",
@@ -3131,6 +3141,15 @@
       "changeSplitterOrientation": "切換分隔方向",
       "unsplit": "取消拆分",
       "unsplitAll": "全部取消拆分",
+      "splitWith": "分割顯示…",
+      "changeSecondPane": "更換第二個窗格…",
+      "unsplitTab": "取消分割分頁",
+      "stackPanes": "上下排列窗格",
+      "panesSideBySide": "左右排列窗格",
+      "splitTab": "分割分頁",
+      "closePane": "關閉窗格",
+      "splitDropHint": "並排顯示",
+      "splitTabOtherFolder": "分頁跟隨資料夾時，只能與同一資料夾的工作階段分割顯示",
       "closeAll": "關閉所有",
       "tileDisplay": "平鋪顯示",
       "untileDisplay": "取消平鋪",

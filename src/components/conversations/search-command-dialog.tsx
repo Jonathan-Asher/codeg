@@ -17,12 +17,14 @@ import {
 import { flushSync } from "react-dom"
 import { formatDistance } from "date-fns"
 import { enUS, zhCN, zhTW } from "date-fns/locale"
-import { ArrowRightLeft, File, Folder } from "lucide-react"
+import { ArrowRightLeft, Columns2, File, Folder } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { useAuxPanelActions } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { prefetchConversationDetail } from "@/stores/conversation-runtime-store"
+import { useShallow } from "zustand/react/shallow"
 import { useTabStore } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useWorkspaceActions } from "@/contexts/workspace-context"
@@ -49,9 +51,10 @@ import {
   markQuickSwitchShown,
 } from "@/lib/quick-switch-perf"
 import {
-  setQuickSwitchReplaceMode,
+  resetQuickSwitchMode,
   useQuickSwitchMode,
 } from "@/lib/quick-switch-mode"
+import { splitTabHostOf } from "@/lib/split-tabs"
 import {
   intentFromModifiers,
   type SessionOpenIntent,
@@ -365,6 +368,27 @@ export function SearchCommandDialog({
   // in front. ⌘Enter / ⌥Enter (or a click with ⌘ / ⌥) ask for a new tab or
   // this tab in either mode; they are read off the key or click that picks.
   const replaceMode = useQuickSwitchMode((s) => s.replace)
+  // "Split with…" mode (the tab menu's item, or its shortcut): the pick opens
+  // in the second pane of this tab instead.
+  const splitTabId = useQuickSwitchMode((s) => s.splitTabId)
+  const splitTab = useTabStore(
+    useShallow((s) => {
+      if (splitTabId == null) return null
+      const host = splitTabHostOf(s.splitTabs, splitTabId) ?? splitTabId
+      const tab = s.tabs.find((t) => t.id === host)
+      if (!tab) return null
+      const partnerId = s.splitTabs[host]?.partner
+      const partner = partnerId
+        ? s.tabs.find((t) => t.id === partnerId)
+        : undefined
+      return {
+        id: host,
+        title: tab.title,
+        conversationId: tab.conversationId,
+        partnerConversationId: partner?.conversationId ?? null,
+      }
+    })
+  )
   const pickIntentRef = useRef<SessionOpenIntent | null>(null)
   const takePickIntent = useCallback((): SessionOpenIntent => {
     const asked = pickIntentRef.current ?? "auto"
@@ -465,39 +489,47 @@ export function SearchCommandDialog({
   // An open reads it directly, so even a hidden update still pending is
   // never shown stale.
   const deferredActiveConversationId = useDeferredValue(activeConversationId)
-  const currentConversationId = open
-    ? activeConversationId
-    : deferredActiveConversationId
+  // Splitting a tab, its own sessions are the ones not offered instead: the
+  // session in front may well be the one to show beside it.
+  const currentConversationId = splitTab
+    ? splitTab.conversationId
+    : open
+      ? activeConversationId
+      : deferredActiveConversationId
+  const alsoExcludedId = splitTab?.partnerConversationId ?? null
 
-  const recent = useMemo(
-    () =>
-      recentMode
-        ? recentSessions(recentSource, {
-            knownFolderIds,
-            excludeId: currentConversationId,
-            folderId: tabFolderId,
-            agentType: tabAgentFilter,
-            excludeFolderIds: archivedIds,
-            limit: RECENT_SESSION_LIMIT,
-          })
-        : NO_CONVERSATIONS,
-    [
-      recentMode,
-      recentSource,
+  const recent = useMemo(() => {
+    if (!recentMode) return NO_CONVERSATIONS
+    const list = recentSessions(recentSource, {
       knownFolderIds,
-      currentConversationId,
-      tabFolderId,
-      tabAgentFilter,
-      archivedIds,
-    ]
-  )
+      excludeId: currentConversationId,
+      folderId: tabFolderId,
+      agentType: tabAgentFilter,
+      excludeFolderIds: archivedIds,
+      limit: RECENT_SESSION_LIMIT,
+    })
+    return alsoExcludedId == null
+      ? list
+      : list.filter((c) => c.id !== alsoExcludedId)
+  }, [
+    recentMode,
+    recentSource,
+    knownFolderIds,
+    currentConversationId,
+    alsoExcludedId,
+    tabFolderId,
+    tabAgentFilter,
+    archivedIds,
+  ])
 
   const shownResults = useMemo(
     () =>
-      currentConversationId == null
+      currentConversationId == null && alsoExcludedId == null
         ? results
-        : results.filter((c) => c.id !== currentConversationId),
-    [results, currentConversationId]
+        : results.filter(
+            (c) => c.id !== currentConversationId && c.id !== alsoExcludedId
+          ),
+    [results, currentConversationId, alsoExcludedId]
   )
 
   // The selection: the row the user moved to, else the first recent row.
@@ -676,7 +708,7 @@ export function SearchCommandDialog({
     } else if (!open && wasOpen) {
       cancelQuickSwitchTypeahead()
       // The next opening is the plain switcher unless its shortcut says not.
-      setQuickSwitchReplaceMode(false)
+      resetQuickSwitchMode()
       pickIntentRef.current = null
       resetPendingRef.current = true
       cancelResetRef.current = afterNextPaint(() => {
@@ -701,6 +733,28 @@ export function SearchCommandDialog({
     }
   }, [])
 
+  // "Split with…": the pick goes to the tab's second pane. Refused only
+  // while tabs follow the folder, for another folder's session (a view shows
+  // one folder's tabs, so the pair could never show).
+  const tTabs = useTranslations("Folder.tabs")
+  const openInSplitTab = useCallback(
+    (target: { id: number; folderId: number; agentType: AgentType }) => {
+      if (!splitTab) return false
+      pickIntentRef.current = null
+      const done = useTabStore
+        .getState()
+        .splitTabWithConversation(
+          splitTab.id,
+          target.folderId,
+          target.id,
+          target.agentType
+        )
+      if (!done) toast(tTabs("splitTabOtherFolder"))
+      return true
+    },
+    [splitTab, tTabs]
+  )
+
   const handleSelectConversation = useCallback(
     (conv: DbConversationSummary) => {
       markQuickSwitchPick(conv.id)
@@ -709,13 +763,24 @@ export function SearchCommandDialog({
       // isn't stranded behind the route overlay — covers re-selecting the
       // already-active tab, which doesn't change activeTabId.
       openConversations()
-      openSession(
-        { id: conv.id, folderId: conv.folder_id, agentType: conv.agent_type },
-        { source: "switcher", intent: takePickIntent() }
-      )
+      const target = {
+        id: conv.id,
+        folderId: conv.folder_id,
+        agentType: conv.agent_type,
+      }
+      if (!openInSplitTab(target)) {
+        openSession(target, { source: "switcher", intent: takePickIntent() })
+      }
       onOpenChange(false)
     },
-    [openSession, onOpenChange, openConversations, releaseFocus, takePickIntent]
+    [
+      openInSplitTab,
+      openSession,
+      onOpenChange,
+      openConversations,
+      releaseFocus,
+      takePickIntent,
+    ]
   )
 
   const handleSelectMessageHit = useCallback(
@@ -725,18 +790,19 @@ export function SearchCommandDialog({
       // its find bar, so the matched turn is highlighted in context even when
       // it sits pages deep — also in a conversation that is already open.
       openConversations()
-      openSession(
-        {
-          id: hit.conversation_id,
-          folderId: hit.folder_id,
-          agentType: hit.agent_type,
-        },
-        { source: "switcher", intent: takePickIntent() }
-      )
+      const target = {
+        id: hit.conversation_id,
+        folderId: hit.folder_id,
+        agentType: hit.agent_type,
+      }
+      if (!openInSplitTab(target)) {
+        openSession(target, { source: "switcher", intent: takePickIntent() })
+      }
       setPendingFind(hit.conversation_id, query.trim())
       onOpenChange(false)
     },
     [
+      openInSplitTab,
       openSession,
       onOpenChange,
       openConversations,
@@ -968,7 +1034,24 @@ export function SearchCommandDialog({
     <>
       {/* "Switch this tab" mode says so first: Enter replaces the session in
           front rather than opening one beside it. */}
-      {replaceMode && (
+      {/* "Split with…" mode says so first: Enter shows the session beside
+          the tab's own, in the same tab. */}
+      {splitTab && (
+        <div
+          data-quick-switch-split-mode
+          // Clear of the dialog's close button, which sits over this row.
+          className="flex items-center gap-2 border-b bg-primary/6 py-2 ps-4 pe-10 text-sm"
+        >
+          <Columns2 className="h-4 w-4 shrink-0 text-primary" />
+          <span className="min-w-0 flex-1 truncate">
+            <span className="font-medium">{t("splitModeTitle")}</span>
+            <span className="ms-2 text-xs text-muted-foreground">
+              {t("splitModeHint", { title: splitTab.title })}
+            </span>
+          </span>
+        </div>
+      )}
+      {replaceMode && !splitTab && (
         <div
           data-quick-switch-replace-mode
           className="flex items-center gap-2 border-b bg-primary/6 px-4 py-2 text-sm"
