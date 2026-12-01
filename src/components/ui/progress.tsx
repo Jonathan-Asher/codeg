@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils"
 function Progress({
   className,
   value,
+  children,
   ...props
 }: React.ComponentProps<typeof ProgressPrimitive.Root>) {
   return (
@@ -24,6 +25,8 @@ function Progress({
         className="bg-primary h-full w-full flex-1 transition-transform"
         style={{ transform: `translateX(-${100 - (value || 0)}%)` }}
       />
+      {/* Drawn over the indicator (a part of the bar marked apart). */}
+      {children}
     </ProgressPrimitive.Root>
   )
 }

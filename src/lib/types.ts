@@ -3798,6 +3798,36 @@ export interface PlanUsagePoolAccount {
   reserve?: PlanUsagePoolReserve | null
   /** Its usage-limit resets, when the pool lists them. */
   resets?: PlanUsagePoolResets | null
+  /** How much of each window's use came through the pool and how much from
+   *  elsewhere, by window id (`five_hour`, `seven_day`), when the pool
+   *  estimates it. */
+  sources?: Record<string, PlanUsagePoolWindowSources> | null
+}
+
+/** The pool's estimate of where one window's use came from: its own
+ *  requests, or elsewhere (claude.ai, the Claude apps, Claude Code outside
+ *  the pool, other people on the account). Percents of the window. */
+export interface PlanUsagePoolWindowSources {
+  /** `learning`: the pool sent requests on the account this period but has
+   *  not seen enough of its meter yet to say what they used. */
+  state: "estimated" | "learning"
+  /** The reading the pool split. */
+  used_percent: number
+  pool_percent: number | null
+  elsewhere_percent: number | null
+  /** The band the pool puts elsewhere in. */
+  elsewhere_low: number | null
+  elsewhere_high: number | null
+  /** Use elsewhere seen for certain: the reading rose while the pool sent
+   *  nothing on the account. */
+  evidence_percent: number
+  confidence: "high" | "medium" | "low" | null
+  /** The pool's records begin after the period did. Absent = false. */
+  partial?: boolean
+  /** Nothing went through the pool this period. Absent = false. */
+  no_pool_use?: boolean
+  /** When the period began (epoch seconds). */
+  period_start: number | null
 }
 
 /** An account's reserve: the pool stops sending it new requests at

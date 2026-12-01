@@ -8632,6 +8632,21 @@
           "unsupported": "此帳號池無法透過 codeg 使用重設。請更新 maxpool。",
           "unreachable": "帳號池沒有回應。"
         }
+      },
+      "sources": {
+        "split": "來自帳號池 {pool}% · 其他來源 {elsewhere}%（{quality, select, exact {本週期帳號池沒有請求} rough {粗略估計} other {估計}}）",
+        "learning": "帳號池與其他來源：資料還不夠",
+        "learningEvidence": "帳號池與其他來源：資料還不夠 · 其他來源至少 {evidence}%",
+        "infoLabel": "這些用量來自哪裡",
+        "infoTitle": "這些用量來自哪裡",
+        "poolMeans": "來自帳號池：透過此帳號池送出的請求。",
+        "elsewhereMeans": "其他來源：此訂閱的其他任何使用 — 網頁版 claude.ai、Claude 桌面與行動應用程式、在帳號池之外執行的 Claude Code，或登入此帳號的其他人。",
+        "how": "額度會計入所有使用。帳號池依自身請求的花費，以及此帳號額度每 1% 過去的花費，估算自己的部分；其餘算作其他來源。",
+        "range": "其他來源大約在 {low}% 到 {high}% 之間。",
+        "evidence": "至少 {evidence}% 是確定的：帳號池沒有透過此帳號送出任何請求時，用量仍在上升。",
+        "partialNote": "帳號池的紀錄始於本週期開始之後，因此「其他來源」中可能包含帳號池自身較早的使用。",
+        "exactNote": "本週期帳號池沒有透過此帳號送出任何請求，因此全部來自其他來源。",
+        "learningNote": "帳號池還需要在此帳號上再送幾次自己的請求，才能算出每 1% 的花費。"
       }
     },
     "resets": {

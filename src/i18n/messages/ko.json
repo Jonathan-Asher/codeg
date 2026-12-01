@@ -8632,6 +8632,21 @@
           "unsupported": "이 계정 풀은 codeg에서 초기화를 사용할 수 없습니다. maxpool을 업데이트하세요.",
           "unreachable": "계정 풀이 응답하지 않습니다."
         }
+      },
+      "sources": {
+        "split": "풀 경유 {pool}% · 기타 {elsewhere}% ({quality, select, exact {이 기간에 풀 요청 없음} rough {대략적인 추정} other {추정}})",
+        "learning": "풀 경유와 기타 구분: 아직 데이터가 부족합니다",
+        "learningEvidence": "풀 경유와 기타 구분: 아직 데이터가 부족합니다 · 기타 최소 {evidence}%",
+        "infoLabel": "이 사용량의 출처",
+        "infoTitle": "이 사용량의 출처",
+        "poolMeans": "풀 경유: 이 계정 풀을 통해 보낸 요청.",
+        "elsewhereMeans": "기타: 이 구독의 다른 모든 사용 — 웹의 claude.ai, Claude 데스크톱·모바일 앱, 풀 밖에서 실행한 Claude Code, 이 계정에 로그인한 다른 사람.",
+        "how": "한도는 모든 사용을 셉니다. 풀은 자신의 요청 비용과 이 계정 한도 1%가 지금까지 든 비용으로 자기 몫을 추정하고, 나머지를 기타로 봅니다.",
+        "range": "기타는 아마 {low}%~{high}%입니다.",
+        "evidence": "최소 {evidence}%는 확실합니다: 풀이 이 계정으로 아무것도 보내지 않는 동안 미터가 올랐습니다.",
+        "partialNote": "풀의 기록이 이 기간 시작 이후부터 있어서, '기타'의 일부는 풀 자체의 이전 사용일 수 있습니다.",
+        "exactNote": "이 기간에 풀은 이 계정으로 아무것도 보내지 않았으므로 모두 기타에서 나왔습니다.",
+        "learningNote": "1%당 비용을 알려면 이 계정에서 풀 자체의 요청이 조금 더 필요합니다."
       }
     },
     "resets": {

@@ -8632,6 +8632,21 @@
           "unsupported": "Ce pool de comptes ne peut pas utiliser de réinitialisations depuis codeg. Mettez maxpool à jour.",
           "unreachable": "Le pool de comptes ne répond pas."
         }
+      },
+      "sources": {
+        "split": "{pool} % via le pool · {elsewhere} % ailleurs ({quality, select, exact {aucune requête du pool sur cette période} rough {estimation grossière} other {estimation}})",
+        "learning": "Pool ou ailleurs : pas encore assez de données",
+        "learningEvidence": "Pool ou ailleurs : pas encore assez de données · au moins {evidence} % ailleurs",
+        "infoLabel": "D’où vient cette utilisation",
+        "infoTitle": "D’où vient cette utilisation",
+        "poolMeans": "Via le pool : les requêtes envoyées par ce pool de comptes.",
+        "elsewhereMeans": "Ailleurs : toute autre utilisation de cet abonnement — claude.ai sur le web, les applications Claude pour ordinateur et mobile, Claude Code utilisé hors du pool, ou d’autres personnes connectées au compte.",
+        "how": "La limite compte tout. Le pool estime sa propre part à partir du coût de ses requêtes et de ce qu’a coûté jusqu’ici chaque pour cent de la limite de ce compte ; le reste vient d’ailleurs.",
+        "range": "Probablement entre {low} % et {high} % ailleurs.",
+        "evidence": "Au moins {evidence} % est certain : le compteur a augmenté alors que le pool n’envoyait rien sur ce compte.",
+        "partialNote": "Les enregistrements du pool commencent après le début de cette période : une partie de « ailleurs » peut être une utilisation antérieure du pool lui-même.",
+        "exactNote": "Le pool n’a rien envoyé sur ce compte pendant cette période : tout vient d’ailleurs.",
+        "learningNote": "Le pool a besoin de quelques requêtes de plus sur ce compte pour apprendre ce que coûte chaque pour cent."
       }
     },
     "resets": {

@@ -158,20 +158,30 @@ export function WindowResetText({
   )
 }
 
+/** The lighter, hatched look of the part of a bar used elsewhere: the bar's
+ *  own colour, washed out with the page background in diagonal stripes, so it
+ *  reads as the same bar in every tint and theme. */
+export const ELSEWHERE_HATCH =
+  "repeating-linear-gradient(135deg, color-mix(in oklab, var(--background) 72%, transparent) 0 2px, color-mix(in oklab, var(--background) 38%, transparent) 2px 4px)"
+
 /** A window's usage bar, tinted as it gets tight (or by `level`, when the
  *  caller judges tightness differently) and faded once the window has rolled
- *  over past its reading. */
+ *  over past its reading. `elsewhere` marks the part of the used share that
+ *  came from outside the account pool (percent positions on the bar), drawn
+ *  lighter and hatched. */
 export function WindowUsageBar({
   limit,
   title,
   now,
   level = usageLevel(limit.used_percent),
+  elsewhere = null,
   className,
 }: {
   limit: PlanUsageWindow
   title: string
   now: number
   level?: PlanUsageLevel
+  elsewhere?: { from: number; to: number } | null
   className?: string
 }) {
   const t = useTranslations("PlanUsage")
@@ -190,6 +200,22 @@ export function WindowUsageBar({
         hasWindowReset(limit, now) && "opacity-40",
         className
       )}
-    />
+    >
+      {elsewhere && elsewhere.to > elsewhere.from && (
+        <span
+          data-slot="progress-elsewhere"
+          data-from={elsewhere.from}
+          data-to={elsewhere.to}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0"
+          // The bar fills from the left in every direction.
+          style={{
+            left: `${elsewhere.from}%`,
+            width: `${elsewhere.to - elsewhere.from}%`,
+            backgroundImage: ELSEWHERE_HATCH,
+          }}
+        />
+      )}
+    </Progress>
   )
 }

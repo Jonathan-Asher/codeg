@@ -4,6 +4,7 @@ import type {
   PlanUsagePool,
   PlanUsagePoolAccount,
   PlanUsagePoolAccountState,
+  PlanUsagePoolWindowSources,
   PlanUsageReport,
   PlanUsageSnapshot,
   PlanUsageWindow,
@@ -166,6 +167,73 @@ export function splitPercent(usedPercent: number): {
 }
 
 export type PlanUsageLevel = "normal" | "high" | "critical"
+
+/** A pool window's use split by where it came from, in whole percents that
+ *  add up to the used percent shown (`splitPercent`). */
+export type PoolWindowSplit =
+  | {
+      kind: "split"
+      used: number
+      pool: number
+      elsewhere: number
+      /** The band the pool puts elsewhere in; equal ends when it is sure. */
+      low: number
+      high: number
+      /** Seen for certain (0 when none). */
+      evidence: number
+      /** `exact`: nothing went through the pool this period. `rough`: low
+       *  confidence, or records that start after the period did. */
+      quality: "exact" | "estimate" | "rough"
+      partial: boolean
+    }
+  | { kind: "learning"; used: number; evidence: number }
+
+/**
+ * The pool's estimate of where a window's use came from, fitted to the
+ * reading on screen: elsewhere is kept (never more than what is used) and the
+ * pool's part is the rest, so the two always add up to the used percent
+ * shown. `null` when the pool has no estimate for the window, or the window
+ * rolled over since its reading.
+ */
+export function poolWindowSplit(
+  limit: PlanUsageWindow,
+  sources: PlanUsagePoolWindowSources | null | undefined,
+  now: number
+): PoolWindowSplit | null {
+  if (!sources || hasWindowReset(limit, now)) return null
+  const { used } = splitPercent(limit.used_percent)
+  const whole = (value: number | null | undefined, fallback: number) =>
+    Number.isFinite(value)
+      ? Math.min(used, Math.max(0, Math.round(value as number)))
+      : fallback
+  const evidence = whole(sources.evidence_percent, 0)
+  if (sources.state === "learning") {
+    return { kind: "learning", used, evidence }
+  }
+  if (!Number.isFinite(sources.elsewhere_percent)) return null
+  const elsewhere = Math.max(whole(sources.elsewhere_percent, 0), evidence)
+  const low = Math.min(whole(sources.elsewhere_low, elsewhere), elsewhere)
+  const high = Math.max(whole(sources.elsewhere_high, elsewhere), elsewhere)
+  const partial = sources.partial === true
+  const quality =
+    sources.no_pool_use && !partial
+      ? "exact"
+      : partial ||
+          (sources.confidence !== "high" && sources.confidence !== "medium")
+        ? "rough"
+        : "estimate"
+  return {
+    kind: "split",
+    used,
+    pool: used - elsewhere,
+    elsewhere,
+    low,
+    high,
+    evidence,
+    quality,
+    partial,
+  }
+}
 
 export function usageLevel(usedPercent: number): PlanUsageLevel {
   if (usedPercent >= 90) return "critical"

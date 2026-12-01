@@ -17,6 +17,7 @@ import {
   poolNextReset,
   poolOrder,
   poolUsageLevel,
+  poolWindowSplit,
   servingAccount,
   splitPercent,
 } from "@/lib/plan-usage"
@@ -24,6 +25,7 @@ import type {
   PlanUsagePool,
   PlanUsagePoolAccount,
   PlanUsagePoolAccountState,
+  PlanUsagePoolWindowSources,
   PlanUsageWindow,
 } from "@/lib/types"
 import { poolOffersRecheck } from "@/lib/limit-resets"
@@ -44,6 +46,7 @@ import {
   PoolAccountResetsLine,
   PoolRecheckButton,
 } from "./plan-usage-pool-resets"
+import { PoolSourcesLine } from "./plan-usage-pool-sources"
 
 /**
  * The account pool's reading — every account the agent's requests are spread
@@ -614,6 +617,7 @@ function PoolAccountRow({
                   ? reserveAt
                   : null
               }
+              sources={account.sources?.[limit.id] ?? null}
               now={now}
               compact={compact}
             />
@@ -655,6 +659,7 @@ function PoolWindowRow({
   limit,
   threshold,
   reserveAt,
+  sources,
   now,
   compact,
 }: {
@@ -662,6 +667,8 @@ function PoolWindowRow({
   threshold: number
   /** Percent used where the account's reserve starts, drawn on the bar. */
   reserveAt: number | null
+  /** The pool's estimate of where this window's use came from. */
+  sources: PlanUsagePoolWindowSources | null
   now: number
   compact: boolean
 }) {
@@ -670,8 +677,9 @@ function PoolWindowRow({
   const { used, left } = splitPercent(limit.used_percent)
   const reset = hasWindowReset(limit, now)
   const level = reset ? "normal" : poolUsageLevel(limit.used_percent, threshold)
+  const split = poolWindowSplit(limit, sources, now)
   return (
-    <li data-window={limit.id} data-level={level}>
+    <li data-window={limit.id} data-level={level} data-sources={split?.kind}>
       <div
         className={cn(
           "flex items-baseline justify-between gap-2",
@@ -694,6 +702,11 @@ function PoolWindowRow({
           title={title}
           now={now}
           level={level}
+          elsewhere={
+            split?.kind === "split" && split.elsewhere > 0
+              ? { from: split.pool, to: split.used }
+              : null
+          }
           className={compact ? "mt-1 h-1" : "mt-1 h-1.5"}
         />
         {reserveAt != null && (
@@ -717,6 +730,9 @@ function PoolWindowRow({
           <WindowResetText limit={limit} now={now} />
         </span>
       </div>
+      {split && !compact && (
+        <PoolSourcesLine split={split} className="mt-0.5" />
+      )}
     </li>
   )
 }

@@ -8632,6 +8632,21 @@
           "unsupported": "Este pool de cuentas no puede usar reinicios desde codeg. Actualiza maxpool.",
           "unreachable": "El pool de cuentas no responde."
         }
+      },
+      "sources": {
+        "split": "{pool}% desde el pool · {elsewhere}% en otro lugar ({quality, select, exact {sin solicitudes del pool en este periodo} rough {estimación aproximada} other {estimación}})",
+        "learning": "Pool frente a otro lugar: aún no hay datos suficientes",
+        "learningEvidence": "Pool frente a otro lugar: aún no hay datos suficientes · al menos {evidence}% en otro lugar",
+        "infoLabel": "De dónde viene este uso",
+        "infoTitle": "De dónde viene este uso",
+        "poolMeans": "Desde el pool: solicitudes enviadas a través de este pool de cuentas.",
+        "elsewhereMeans": "En otro lugar: cualquier otro uso de esta suscripción — claude.ai en la web, las apps de Claude para escritorio y móvil, Claude Code fuera del pool u otras personas con sesión iniciada en la cuenta.",
+        "how": "El límite lo cuenta todo. El pool estima su propia parte a partir de lo que cuestan sus solicitudes y de lo que ha costado antes cada punto porcentual del límite de esta cuenta; el resto es de otro lugar.",
+        "range": "Probablemente entre {low}% y {high}% en otro lugar.",
+        "evidence": "Al menos {evidence}% es seguro: el contador subió mientras el pool no enviaba nada por esta cuenta.",
+        "partialNote": "Los registros del pool empiezan después del inicio de este periodo, así que parte de «otro lugar» puede ser uso anterior del propio pool.",
+        "exactNote": "El pool no envió nada por esta cuenta en este periodo, así que todo vino de otro lugar.",
+        "learningNote": "El pool necesita algunas solicitudes propias más en esta cuenta para saber cuánto cuesta cada punto porcentual."
       }
     },
     "resets": {

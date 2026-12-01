@@ -8632,6 +8632,21 @@
           "unsupported": "此账号池无法通过 codeg 使用重置。请更新 maxpool。",
           "unreachable": "账号池没有响应。"
         }
+      },
+      "sources": {
+        "split": "来自账号池 {pool}% · 其他来源 {elsewhere}%（{quality, select, exact {本周期账号池没有请求} rough {粗略估计} other {估计}}）",
+        "learning": "账号池与其他来源：数据还不够",
+        "learningEvidence": "账号池与其他来源：数据还不够 · 其他来源至少 {evidence}%",
+        "infoLabel": "这些用量来自哪里",
+        "infoTitle": "这些用量来自哪里",
+        "poolMeans": "来自账号池：通过此账号池发出的请求。",
+        "elsewhereMeans": "其他来源：此订阅的其他任何使用 — 网页版 claude.ai、Claude 桌面和移动应用、在账号池之外运行的 Claude Code，或登录此账号的其他人。",
+        "how": "额度会计入所有使用。账号池根据自身请求的花费，以及此账号额度每 1% 以往的花费，估算自己的部分；其余算作其他来源。",
+        "range": "其他来源大约在 {low}% 到 {high}% 之间。",
+        "evidence": "至少 {evidence}% 是确定的：账号池没有通过此账号发送任何请求时，用量仍在上升。",
+        "partialNote": "账号池的记录始于本周期开始之后，因此“其他来源”中可能包含账号池自身更早的使用。",
+        "exactNote": "本周期账号池没有通过此账号发送任何请求，因此全部来自其他来源。",
+        "learningNote": "账号池还需要在此账号上再发几次自己的请求，才能算出每 1% 的花费。"
       }
     },
     "resets": {

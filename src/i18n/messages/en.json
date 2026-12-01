@@ -8632,6 +8632,21 @@
           "unsupported": "This account pool can't use resets from codeg. Update maxpool.",
           "unreachable": "The account pool isn't answering."
         }
+      },
+      "sources": {
+        "split": "{pool}% from the pool · {elsewhere}% elsewhere ({quality, select, exact {no pool requests this period} rough {rough estimate} other {estimate}})",
+        "learning": "From the pool vs. elsewhere: not enough data yet",
+        "learningEvidence": "From the pool vs. elsewhere: not enough data yet · at least {evidence}% elsewhere",
+        "infoLabel": "Where this use came from",
+        "infoTitle": "Where this use came from",
+        "poolMeans": "From the pool: requests sent through this account pool.",
+        "elsewhereMeans": "Elsewhere: any other use of this subscription — claude.ai on the web, the Claude desktop and mobile apps, Claude Code run outside the pool, or other people signed in to the account.",
+        "how": "The limit counts all of it. The pool estimates its own part from what its requests cost and what each percent of this account's limit has cost before; the rest is elsewhere.",
+        "range": "Likely between {low}% and {high}% elsewhere.",
+        "evidence": "At least {evidence}% is certain: the meter rose while the pool sent nothing on this account.",
+        "partialNote": "The pool's records start after this period began, so part of “elsewhere” may be the pool's own earlier use.",
+        "exactNote": "The pool sent nothing on this account this period, so all of it came from elsewhere.",
+        "learningNote": "The pool needs a few more of its own requests on this account to learn what each percent costs."
       }
     },
     "resets": {

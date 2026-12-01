@@ -8632,6 +8632,21 @@
           "unsupported": "Dieser Konten-Pool kann keine Zurücksetzungen aus codeg nutzen. Aktualisiere maxpool.",
           "unreachable": "Der Konten-Pool antwortet nicht."
         }
+      },
+      "sources": {
+        "split": "{pool}% über den Pool · {elsewhere}% anderswo ({quality, select, exact {keine Pool-Anfragen in diesem Zeitraum} rough {grobe Schätzung} other {Schätzung}})",
+        "learning": "Pool oder anderswo: noch nicht genug Daten",
+        "learningEvidence": "Pool oder anderswo: noch nicht genug Daten · mindestens {evidence}% anderswo",
+        "infoLabel": "Woher diese Nutzung kommt",
+        "infoTitle": "Woher diese Nutzung kommt",
+        "poolMeans": "Über den Pool: Anfragen, die über diesen Konten-Pool gingen.",
+        "elsewhereMeans": "Anderswo: jede andere Nutzung dieses Abos — claude.ai im Web, die Claude-Apps für Desktop und Mobilgeräte, Claude Code außerhalb des Pools oder andere Personen, die im Konto angemeldet sind.",
+        "how": "Das Limit zählt alles. Der Pool schätzt seinen eigenen Anteil aus den Kosten seiner Anfragen und dem, was jedes Prozent des Limits dieses Kontos bisher gekostet hat; der Rest ist anderswo.",
+        "range": "Wahrscheinlich zwischen {low}% und {high}% anderswo.",
+        "evidence": "Mindestens {evidence}% sind sicher: Der Zähler stieg, während der Pool nichts über dieses Konto sendete.",
+        "partialNote": "Die Aufzeichnungen des Pools beginnen erst nach dem Start dieses Zeitraums, daher kann ein Teil von „anderswo“ frühere Nutzung des Pools selbst sein.",
+        "exactNote": "Der Pool hat in diesem Zeitraum nichts über dieses Konto gesendet, also stammt alles von anderswo.",
+        "learningNote": "Der Pool braucht noch einige eigene Anfragen über dieses Konto, um zu lernen, was ein Prozent kostet."
       }
     },
     "resets": {
