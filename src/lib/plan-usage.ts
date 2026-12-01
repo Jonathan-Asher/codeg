@@ -192,8 +192,8 @@ export type PoolWindowSplit =
  * The pool's estimate of where a window's use came from, fitted to the
  * reading on screen: elsewhere is kept (never more than what is used) and the
  * pool's part is the rest, so the two always add up to the used percent
- * shown. `null` when the pool has no estimate for the window, or the window
- * rolled over since its reading.
+ * shown. `null` when the pool has no estimate for the window, nothing of it
+ * is used, or the window rolled over since its reading.
  */
 export function poolWindowSplit(
   limit: PlanUsageWindow,
@@ -202,6 +202,7 @@ export function poolWindowSplit(
 ): PoolWindowSplit | null {
   if (!sources || hasWindowReset(limit, now)) return null
   const { used } = splitPercent(limit.used_percent)
+  if (used === 0) return null
   const whole = (value: number | null | undefined, fallback: number) =>
     Number.isFinite(value)
       ? Math.min(used, Math.max(0, Math.round(value as number)))

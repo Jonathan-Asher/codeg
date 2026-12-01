@@ -205,13 +205,14 @@ describe("poolWindowSplit", () => {
     ).toMatchObject({ quality: "estimate" })
   })
 
-  it("says learning plainly, and nothing for a missing estimate or a rolled-over window", () => {
+  it("says learning plainly, and nothing for a missing estimate, an unused or a rolled-over window", () => {
     expect(poolWindowSplit(session(63), learning(63), NOW)).toEqual({
       kind: "learning",
       used: 63,
       evidence: 0,
     })
     expect(poolWindowSplit(weekly(50), null, NOW)).toBeNull()
+    expect(poolWindowSplit(weekly(0), estimated(0, 0), NOW)).toBeNull()
     expect(
       poolWindowSplit(
         weekly(50, { resets_at: NOW - 60 }),
