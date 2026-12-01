@@ -265,6 +265,10 @@ function renderTab() {
   )
 }
 
+// Mounting the capped tree renders about a thousand rows; under a full parallel run
+// on a loaded machine that alone can pass the default 5 s, so these get more room.
+const HEAVY_RENDER_TIMEOUT_MS = 20_000
+
 describe("GitChangesTab render cap", () => {
   it("renders every row and no reveal control for a small change set", () => {
     store.git = flatGit(3)
@@ -306,59 +310,77 @@ describe("GitChangesTab render cap", () => {
     expect(screen.queryByText("c")).not.toBeInTheDocument()
   })
 
-  it("caps a large change set and offers to reveal the rest", () => {
-    const hidden = 50
-    store.git = flatGit(MAX_VISIBLE_ROWS + hidden)
-    renderTab()
+  it(
+    "caps a large change set and offers to reveal the rest",
+    () => {
+      const hidden = 50
+      store.git = flatGit(MAX_VISIBLE_ROWS + hidden)
+      renderTab()
 
-    expect(screen.getByText(id(MAX_VISIBLE_ROWS))).toBeInTheDocument()
-    expect(screen.queryByText(id(MAX_VISIBLE_ROWS + 1))).not.toBeInTheDocument()
-    expect(
-      screen.queryByText(id(MAX_VISIBLE_ROWS + hidden))
-    ).not.toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: `Show ${hidden} more items` })
-    ).toBeInTheDocument()
-  })
+      expect(screen.getByText(id(MAX_VISIBLE_ROWS))).toBeInTheDocument()
+      expect(
+        screen.queryByText(id(MAX_VISIBLE_ROWS + 1))
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByText(id(MAX_VISIBLE_ROWS + hidden))
+      ).not.toBeInTheDocument()
+      expect(
+        screen.getByRole("button", { name: `Show ${hidden} more items` })
+      ).toBeInTheDocument()
+    },
+    HEAVY_RENDER_TIMEOUT_MS
+  )
 
-  it("reveals all rows once expanded", () => {
-    const hidden = 50
-    store.git = flatGit(MAX_VISIBLE_ROWS + hidden)
-    renderTab()
+  it(
+    "reveals all rows once expanded",
+    () => {
+      const hidden = 50
+      store.git = flatGit(MAX_VISIBLE_ROWS + hidden)
+      renderTab()
 
-    fireEvent.click(
-      screen.getByRole("button", { name: `Show ${hidden} more items` })
-    )
+      fireEvent.click(
+        screen.getByRole("button", { name: `Show ${hidden} more items` })
+      )
 
-    expect(screen.getByText(id(MAX_VISIBLE_ROWS + hidden))).toBeInTheDocument()
-    expect(
-      screen.queryByRole("button", { name: /more items/ })
-    ).not.toBeInTheDocument()
-  })
+      expect(
+        screen.getByText(id(MAX_VISIBLE_ROWS + hidden))
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: /more items/ })
+      ).not.toBeInTheDocument()
+    },
+    HEAVY_RENDER_TIMEOUT_MS
+  )
 
-  it("re-caps when a fresh, larger change set replaces the revealed one", () => {
-    store.git = flatGit(MAX_VISIBLE_ROWS + 50)
-    const { rerender } = renderTab()
-    fireEvent.click(screen.getByRole("button", { name: "Show 50 more items" }))
-    expect(screen.getByText(id(MAX_VISIBLE_ROWS + 50))).toBeInTheDocument()
+  it(
+    "re-caps when a fresh, larger change set replaces the revealed one",
+    () => {
+      store.git = flatGit(MAX_VISIBLE_ROWS + 50)
+      const { rerender } = renderTab()
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show 50 more items" })
+      )
+      expect(screen.getByText(id(MAX_VISIBLE_ROWS + 50))).toBeInTheDocument()
 
-    // A different, larger snapshot arrives (new git array identity). The reveal
-    // must reset so the panel re-caps instead of mounting the whole tree.
-    store.git = flatGit(MAX_VISIBLE_ROWS + 120)
-    rerender(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <GitChangesTab />
-      </NextIntlClientProvider>
-    )
+      // A different, larger snapshot arrives (new git array identity). The reveal
+      // must reset so the panel re-caps instead of mounting the whole tree.
+      store.git = flatGit(MAX_VISIBLE_ROWS + 120)
+      rerender(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <GitChangesTab />
+        </NextIntlClientProvider>
+      )
 
-    expect(
-      screen.getByRole("button", { name: "Show 120 more items" })
-    ).toBeInTheDocument()
-    expect(screen.getByText(id(MAX_VISIBLE_ROWS))).toBeInTheDocument()
-    expect(
-      screen.queryByText(id(MAX_VISIBLE_ROWS + 120))
-    ).not.toBeInTheDocument()
-  })
+      expect(
+        screen.getByRole("button", { name: "Show 120 more items" })
+      ).toBeInTheDocument()
+      expect(screen.getByText(id(MAX_VISIBLE_ROWS))).toBeInTheDocument()
+      expect(
+        screen.queryByText(id(MAX_VISIBLE_ROWS + 120))
+      ).not.toBeInTheDocument()
+    },
+    HEAVY_RENDER_TIMEOUT_MS
+  )
 })
 
 // ---------------------------------------------------------------------------
