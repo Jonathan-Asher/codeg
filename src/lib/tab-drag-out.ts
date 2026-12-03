@@ -9,7 +9,9 @@
  * Desktop only: the app says what is under the cursor (`resolve_tab_drop`). A
  * workspace window of the same server takes the tabs where they were dropped;
  * nothing of ours there opens a new window at the drop point. A window of
- * another server, or this one again, leaves the tabs where they were.
+ * another server, or this one again, leaves the tabs where they were. A tab
+ * group dragged out arrives as a group; a tab dragged out of a group arrives
+ * on its own (and leaves the group here once the other window has it).
  *
  * WebKit keeps delivering pointer events to the page a drag started in while
  * the pointer is outside it (implicit capture), which is how the release out
@@ -23,6 +25,7 @@ import {
   canMoveTabsToWindow,
   moveTabsToNewWindow,
   moveTabsToWindow,
+  type MoveOptions,
 } from "@/lib/window-moves"
 
 /** What `resolve_tab_drop` reports: mirror of the Rust `TabDropTarget`. */
@@ -73,7 +76,10 @@ export function canDragTabsOut(tabIds: readonly string[]): boolean {
  * Tabs released outside the window (a strip entry, or a tab group's tabs):
  * the window under the cursor takes them, or a new one opens there.
  */
-export function dropTabsOutsideWindow(tabIds: readonly string[]): void {
+export function dropTabsOutsideWindow(
+  tabIds: readonly string[],
+  opts?: MoveOptions
+): void {
   if (!isDesktop() || !canMoveTabsToWindow(tabIds)) return
   void (async () => {
     let target: TabDropTarget
@@ -85,17 +91,26 @@ export function dropTabsOutsideWindow(tabIds: readonly string[]): void {
     }
     switch (target.kind) {
       case "window":
-        moveTabsToWindow(tabIds, target.label, {
-          x: target.clientX,
-          y: target.clientY,
-          scale: target.scaleFactor,
-        })
+        moveTabsToWindow(
+          tabIds,
+          target.label,
+          {
+            x: target.clientX,
+            y: target.clientY,
+            scale: target.scaleFactor,
+          },
+          opts
+        )
         return
       case "outside":
-        moveTabsToNewWindow(tabIds, {
-          x: target.screenX,
-          y: target.screenY,
-        })
+        moveTabsToNewWindow(
+          tabIds,
+          {
+            x: target.screenX,
+            y: target.screenY,
+          },
+          opts
+        )
         return
       case "otherServer":
         toast(otherServerMessage)
@@ -109,11 +124,15 @@ export function dropTabsOutsideWindow(tabIds: readonly string[]): void {
 /**
  * The strip's tear-off handler (`setTabTearOffHandler`): a release clearly
  * past the window's edge (`isOutsideViewport`; one on the edge is a drag that
- * overshot, and goes back) of tabs that can move.
+ * overshot, and goes back) of tabs that can move. A group's chip takes the
+ * group along.
  */
 export const windowTearOffHandler: TabTearOffHandler = {
   accepts: (request) =>
     isOutsideViewport(request.clientX, request.clientY) &&
     canDragTabsOut(request.tabIds),
-  drop: (request) => dropTabsOutsideWindow(request.tabIds),
+  drop: (request) =>
+    dropTabsOutsideWindow(request.tabIds, {
+      withGroups: request.kind === "group",
+    }),
 }

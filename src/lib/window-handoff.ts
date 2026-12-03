@@ -15,6 +15,10 @@
 
 import type { AgentType } from "@/lib/types"
 import type { SplitTabOrientation } from "@/lib/split-tabs"
+import {
+  isManualGroupColor,
+  type ManualGroupColor,
+} from "@/lib/manual-tab-groups"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import { postWindowMessage, windowBusKey } from "@/lib/window-bus"
 import { currentWindowId } from "@/lib/workspace-window"
@@ -39,6 +43,16 @@ export interface TransferSplit {
   orientation: SplitTabOrientation
 }
 
+/** A tab group (one the user made, see `manual-tab-groups`) moving whole:
+ *  its chip was dragged out. The receiving window makes it again. */
+export interface TransferGroup {
+  name: string
+  color: ManualGroupColor
+  collapsed: boolean
+  /** Its tabs, by index in `TabTransfer.tabs` (both panes of a split tab). */
+  tabs: number[]
+}
+
 export interface TabTransfer {
   transferId: string
   /** The sending window's bus key (`windowBusKey`). */
@@ -52,6 +66,9 @@ export interface TabTransfer {
   splits: TransferSplit[]
   /** The tab to show once they are in (an index into `tabs`). */
   activeIndex: number
+  /** Tab groups moving whole. Absent: the tabs arrive in no group (a tab
+   *  moved on its own leaves its group, as in a browser). */
+  groups?: TransferGroup[]
 }
 
 const WEB_HANDOFF_PREFIX = "workspace:window-handoff"
@@ -88,6 +105,39 @@ export function isTabTransfer(value: unknown): value is TabTransfer {
         t.tabs![split.second] != null
     )
   )
+}
+
+/**
+ * The well-formed groups of a transfer: tab indices in range, each tab in
+ * one group at most, a color this build knows (else grey). Read rather than
+ * trusted, like the rest of a message from another window.
+ */
+export function transferGroups(transfer: TabTransfer): TransferGroup[] {
+  if (!Array.isArray(transfer.groups)) return []
+  const taken = new Set<number>()
+  const out: TransferGroup[] = []
+  for (const entry of transfer.groups as unknown[]) {
+    if (typeof entry !== "object" || entry === null) continue
+    const g = entry as Partial<Record<keyof TransferGroup, unknown>>
+    if (!Array.isArray(g.tabs)) continue
+    const tabs = g.tabs.filter(
+      (i): i is number =>
+        typeof i === "number" &&
+        Number.isInteger(i) &&
+        i >= 0 &&
+        i < transfer.tabs.length &&
+        !taken.has(i)
+    )
+    if (tabs.length === 0) continue
+    for (const i of tabs) taken.add(i)
+    out.push({
+      name: typeof g.name === "string" ? g.name : "",
+      color: isManualGroupColor(g.color) ? g.color : "grey",
+      collapsed: g.collapsed === true,
+      tabs,
+    })
+  }
+  return out
 }
 
 /** Park the tabs a browser window is about to be opened with. */

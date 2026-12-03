@@ -231,9 +231,16 @@ describe("a tab released outside its window", () => {
     ).toBe(false)
   })
 
-  it("moves a tab into the window under the pointer", async () => {
+  it("moves a tab into the window under the pointer, loose", async () => {
     h.desktop = true
     seed([tab(1), tab(2), tab(3)])
+    useTabStore.getState().createManualTabGroup(id(2))
+    useTabStore
+      .getState()
+      .addTabToManualGroup(
+        id(3),
+        useTabStore.getState().manualGroups.members[id(2)]
+      )
     h.dropTarget = {
       kind: "window",
       label: "workspace-9",
@@ -247,6 +254,7 @@ describe("a tab released outside its window", () => {
     )
     const sent = lastTransfer()
     expect(sent.tabs.map((t) => t.conversationId)).toEqual([2])
+    expect(sent.groups).toBeUndefined()
     expect(h.posts).toContainEqual(
       expect.objectContaining({
         type: "transfer",
@@ -254,13 +262,23 @@ describe("a tab released outside its window", () => {
         dropPoint: { x: 30, y: 12, scale: 2 },
       })
     )
+    // Out of its group here once the other window has it; the group keeps
+    // the tab that stayed.
     handleTransferAck(sent.transferId, true)
     expect(ids()).toEqual([id(1), id(3)])
+    const { manualGroups } = useTabStore.getState()
+    expect(manualGroups.members[id(2)]).toBeUndefined()
+    expect(manualGroups.members[id(3)]).toBeDefined()
   })
 
-  it("opens a new window where a tab group's tabs were dropped", async () => {
+  it("takes a tab group's chip out as the group", async () => {
     h.desktop = true
     seed([tab(1), tab(2), tab(3)])
+    const groupId = useTabStore.getState().createManualTabGroup(id(2), {
+      name: "Work",
+      color: "purple",
+    })!
+    useTabStore.getState().addTabToManualGroup(id(3), groupId)
     h.dropTarget = { kind: "outside", screenX: 300, screenY: 200 }
     windowTearOffHandler.drop(
       tearOff({ kind: "group", tabIds: [id(2), id(3)], title: "Work" })
@@ -277,7 +295,12 @@ describe("a tab released outside its window", () => {
     }
     expect(at).toEqual({ x: 300, y: 200 })
     expect(handoff.tabs.map((t) => t.conversationId)).toEqual([2, 3])
+    expect(handoff.groups).toEqual([
+      { name: "Work", color: "purple", collapsed: false, tabs: [0, 1] },
+    ])
+    // The whole group leaves here once the new window has it.
     handleTransferAck(handoff.transferId, true)
     expect(ids()).toEqual([id(1)])
+    expect(useTabStore.getState().manualGroups.groups).toEqual({})
   })
 })

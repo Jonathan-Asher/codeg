@@ -25,7 +25,9 @@ import {
   ackWindowHandoff,
   newTransferId,
   takeWindowHandoff,
+  transferGroups,
   type TabTransfer,
+  type TransferGroup,
 } from "@/lib/window-handoff"
 import { windowBusKey } from "@/lib/window-bus"
 import { currentServerKey } from "@/lib/workspace-window"
@@ -558,13 +560,19 @@ export interface TabStoreState {
    *  chat drafts and sub-agent tabs keep live per-window state. */
   exportTabTransfer: (tabId: string) => TabTransfer | null
   /** `exportTabTransfer` for several strip entries at once (a tab group's
-   *  chip dragged out): null when any of them cannot move. */
-  exportTabsTransfer: (tabIds: readonly string[]) => TabTransfer | null
+   *  chip dragged out): null when any of them cannot move. `withGroups`: the
+   *  tab groups of the moved tabs go along (with the moved tabs only), for
+   *  the receiving window to make again; otherwise the tabs arrive loose. */
+  exportTabsTransfer: (
+    tabIds: readonly string[],
+    opts?: { withGroups?: boolean }
+  ) => TabTransfer | null
   /** Take tabs handed over by another window: a session already open here is
    *  focused, not duplicated; the rest land at `index` (a rawTabs slot; after
    *  the active tab when omitted) in `groupId` (the focused group when
-   *  omitted), a split tab is made again, and the handed-over active tab is
-   *  focused. False when nothing could be adopted. */
+   *  omitted), a split tab and a tab group moving whole are made again (a
+   *  group with the tabs that are new here), and the handed-over active tab
+   *  is focused. False when nothing could be adopted. */
   adoptTabTransfer: (
     transfer: TabTransfer,
     opts?: { index?: number; groupId?: string }
@@ -1715,6 +1723,25 @@ function seedFromHandoff(handoff: TabTransfer) {
     }
   }
   if (Object.keys(splits).length > 0) pendingStoredSplitTabs = splits
+  // A tab group dragged out whole arrives as a group, parked like a stored
+  // one (this window is new: it has no groups of its own yet).
+  const groups: Record<string, ManualTabGroup> = {}
+  const members: Record<string, string> = {}
+  for (const moved of transferGroups(handoff)) {
+    const group: ManualTabGroup = {
+      id: newManualGroupId(),
+      name: moved.name,
+      color: moved.color,
+      collapsed: moved.collapsed,
+    }
+    groups[group.id] = group
+    for (const index of moved.tabs) {
+      members[transferTabId(handoff.tabs[index])] = group.id
+    }
+  }
+  if (Object.keys(groups).length > 0) {
+    pendingStoredManualGroups = { groups, members }
+  }
 }
 
 /** Once a handed-over window has its tabs: the tab that was in front in the
@@ -4971,7 +4998,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
   exportTabTransfer: (tabId) => get().exportTabsTransfer([tabId]),
 
-  exportTabsTransfer: (tabIds) => {
+  exportTabsTransfer: (tabIds, opts) => {
     const st = get()
     // Every strip entry asked for, each with both panes when it is a split
     // tab, in strip order.
@@ -5006,6 +5033,26 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         : []
     })
     const focused = st.activeTabId != null ? ids.indexOf(st.activeTabId) : -1
+    const groups: TransferGroup[] = []
+    if (opts?.withGroups) {
+      const byGroup = new Map<string, number[]>()
+      ids.forEach((tabId, index) => {
+        const groupId = st.manualGroups.members[tabId]
+        if (groupId == null || !st.manualGroups.groups[groupId]) return
+        const list = byGroup.get(groupId)
+        if (list) list.push(index)
+        else byGroup.set(groupId, [index])
+      })
+      for (const [groupId, indices] of byGroup) {
+        const group = st.manualGroups.groups[groupId]
+        groups.push({
+          name: group.name,
+          color: group.color,
+          collapsed: group.collapsed,
+          tabs: indices,
+        })
+      }
+    }
     return {
       transferId: newTransferId(),
       source: windowBusKey(),
@@ -5021,6 +5068,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       })),
       splits,
       activeIndex: focused >= 0 ? focused : 0,
+      ...(groups.length > 0 ? { groups } : {}),
     }
   },
 
@@ -5037,6 +5085,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     let insertAt =
       opts?.index ?? (activeSlot >= 0 ? activeSlot + 1 : rawTabs.length)
     const ids: string[] = []
+    const addedIds = new Set<string>()
     let added = 0
     for (const moved of transfer.tabs) {
       const folderId = canonicalConversationFolder(
@@ -5081,6 +5130,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       insertAt = clampSlot(insertAt, rawTabs.length - 1) + 1
       groupOf[id] = targetGroup
       ids.push(id)
+      addedIds.add(id)
       added += 1
     }
     const active =
@@ -5118,6 +5168,29 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       }
     }
     if (paired) focusTab(active)
+    // A tab group dragged here whole is a group here too: its tabs that are
+    // new here (a session this window already showed stays where it was).
+    let manualGroups = get().manualGroups
+    for (const moved of transferGroups(transfer)) {
+      const members = moved.tabs
+        .map((index) => ids[index])
+        .filter((id): id is string => id != null && addedIds.has(id))
+      if (members.length === 0) continue
+      manualGroups = withNewManualGroup(
+        manualGroups,
+        {
+          id: newManualGroupId(),
+          name: moved.name,
+          color: moved.color,
+          collapsed: moved.collapsed,
+        },
+        members
+      )
+    }
+    if (manualGroups !== get().manualGroups) {
+      set({ manualGroups })
+      applyGroupInvariants()
+    }
     runtime.activateConversationPane()
     return added > 0 || ids.length > 0
   },

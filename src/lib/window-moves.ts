@@ -153,12 +153,20 @@ export function moveTabToNewWindow(
   return moveTabsToNewWindow([tabId], at)
 }
 
+/** What moves along with the tabs. */
+export interface MoveOptions {
+  /** The tabs' tab groups go too (a group's chip dragged out): they arrive
+   *  as a group. Otherwise they arrive as loose tabs. */
+  withGroups?: boolean
+}
+
 /** `moveTabToNewWindow` for several strip entries (a tab group dragged out). */
 export function moveTabsToNewWindow(
   tabIds: readonly string[],
-  at?: { x: number; y: number } | null
+  at?: { x: number; y: number } | null,
+  opts?: MoveOptions
 ): boolean {
-  const transfer = useTabStore.getState().exportTabsTransfer(tabIds)
+  const transfer = useTabStore.getState().exportTabsTransfer(tabIds, opts)
   if (!transfer) return false
   if (!isDesktop()) {
     // Synchronously, inside the click: an `open` after an await is a popup.
@@ -208,9 +216,10 @@ export function moveTabToWindow(
 export function moveTabsToWindow(
   tabIds: readonly string[],
   target: string,
-  dropPoint?: DropPoint | null
+  dropPoint?: DropPoint | null,
+  opts?: MoveOptions
 ): boolean {
-  const transfer = useTabStore.getState().exportTabsTransfer(tabIds)
+  const transfer = useTabStore.getState().exportTabsTransfer(tabIds, opts)
   if (!transfer) return false
   track(transfer)
   void postWindowMessage({

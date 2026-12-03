@@ -90,6 +90,15 @@ function opened(conversationId: number, over: Partial<OpenedTab> = {}) {
   } as OpenedTab
 }
 
+const movedTab = (conversationId: number) => ({
+  folderId: 1,
+  conversationId,
+  agentType: "claude_code" as const,
+  title: `S${conversationId}`,
+  isPinned: true,
+  isAnchored: false,
+})
+
 /** The user's tab groups as names → member tab ids, for comparing. */
 function manualGroupsByName(): Record<string, string[]> {
   const { manualGroups } = store()
@@ -310,6 +319,34 @@ describe("a window opened to hold moved tabs", () => {
     })
     expect(store().activeTabId).toBe(id(8, 2))
   })
+
+  it("makes a tab group dragged out whole a group again", async () => {
+    asWindow(79)
+    localStorage.setItem(
+      "workspace:window-handoff:79",
+      JSON.stringify(
+        transfer({
+          tabs: [movedTab(7), movedTab(8), movedTab(9)],
+          groups: [
+            { name: "Work", color: "purple", collapsed: true, tabs: [0, 1] },
+          ],
+          activeIndex: 2,
+        })
+      )
+    )
+    await hydrate()
+    expect(ids()).toEqual([id(7), id(8), id(9)])
+    expect(manualGroupsByName()).toEqual({ Work: [id(7), id(8)] })
+    const [group] = Object.values(store().manualGroups.groups)
+    expect(group).toMatchObject({ color: "purple", collapsed: true })
+    // Kept as this window's own record.
+    await vi.waitFor(() =>
+      expect(localStorage.getItem(manualGroupsKey("local:w79"))).toContain(
+        "Work"
+      )
+    )
+    expect(localStorage.getItem(manualGroupsKey("local"))).toBeNull()
+  })
 })
 
 describe("moving tabs between windows", () => {
@@ -436,6 +473,61 @@ describe("moving tabs between windows", () => {
       orientation: "row",
     })
     expect(store().activeTabId).toBe(id(7))
+  })
+
+  it("exports a tab group's tabs with the group only when asked", () => {
+    seed([conversationTab(1), conversationTab(2), conversationTab(3)])
+    const groupId = store().createManualTabGroup(id(2), {
+      name: "Work",
+      color: "green",
+    })!
+    store().addTabToManualGroup(id(3), groupId)
+    expect(store().exportTabsTransfer([id(2), id(3)])?.groups).toBeUndefined()
+    expect(
+      store().exportTabsTransfer([id(2), id(3)], { withGroups: true })?.groups
+    ).toEqual([
+      { name: "Work", color: "green", collapsed: false, tabs: [0, 1] },
+    ])
+    // Tabs of no group carry none.
+    expect(
+      store().exportTabsTransfer([id(1)], { withGroups: true })?.groups
+    ).toBeUndefined()
+  })
+
+  it("adopts a tab group as a group, with the tabs new here", () => {
+    seed([conversationTab(1), conversationTab(8)], id(1))
+    const own = store().createManualTabGroup(id(1), { name: "Mine" })!
+    store().adoptTabTransfer(
+      transfer({
+        tabs: [movedTab(7), movedTab(8), movedTab(9)],
+        groups: [
+          { name: "Work", color: "blue", collapsed: false, tabs: [0, 1, 2] },
+        ],
+      })
+    )
+    expect(ids()).toEqual([id(1), id(7), id(9), id(8)])
+    // Session 8 was already here and stays loose; this window's own group
+    // is untouched.
+    expect(manualGroupsByName()).toEqual({
+      Mine: [id(1)],
+      Work: [id(7), id(9)],
+    })
+    expect(store().manualGroups.groups[own]).toBeDefined()
+  })
+
+  it("ignores malformed groups in a transfer", () => {
+    seed([conversationTab(1)])
+    store().adoptTabTransfer(
+      transfer({
+        tabs: [movedTab(7)],
+        groups: [
+          { name: "Bad", color: "grey", collapsed: false, tabs: [4] },
+          "junk" as never,
+        ],
+      })
+    )
+    expect(ids()).toEqual([id(1), id(7)])
+    expect(store().manualGroups.groups).toEqual({})
   })
 
   it("lets go of moved tabs without offering them back for reopen", () => {
