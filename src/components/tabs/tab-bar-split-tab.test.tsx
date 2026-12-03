@@ -88,7 +88,6 @@ const item = (container: HTMLElement, id: string) =>
 beforeEach(() => {
   resetTabStore()
   window.localStorage.clear()
-  h.onReorder = null
   useAppWorkspaceStore.setState({
     allFolders: [folder],
     folders: [folder],

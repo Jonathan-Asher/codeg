@@ -113,7 +113,8 @@ const BLOCKED_SLOP_PX = 12
 const LONG_PRESS_MS = 400
 /** …moving less than this meanwhile (more is a scroll). */
 const TOUCH_SLOP_PX = 10
-/** Further than this above or below the strip, the tab is off it. */
+/** Further than this above, below or past the ends of the strip, the tab is
+ *  off it. */
 const OFF_STRIP_PX = 28
 /** How far past where it may go a lifted slot still follows the pointer. */
 const EDGE_GIVE_PX = 16
@@ -149,6 +150,7 @@ interface Drag {
   liftedLeft: number
   liftedWidth: number
   stripLeft: number
+  stripRight: number
   stripTop: number
   stripBottom: number
   /** Where the strip's visible row ends (its pinned buttons start). */
@@ -248,10 +250,14 @@ class StripDragController<T> {
     const opts = this.opts
     const { x, y } = press
     const outside = isOutsideWindow(x, y)
+    // Off the strip: above or below it, or past either end (a split group
+    // beside it has its own strip at the same height).
     const offStrip =
       outside ||
       y < drag.stripTop - OFF_STRIP_PX ||
-      y > drag.stripBottom + OFF_STRIP_PX
+      y > drag.stripBottom + OFF_STRIP_PX ||
+      x < drag.stripLeft - OFF_STRIP_PX ||
+      x > drag.stripRight + OFF_STRIP_PX
 
     // Near an end of a strip that scrolls, scroll it.
     let scroll = strip.scrollLeft
@@ -595,6 +601,7 @@ class StripDragController<T> {
       liftedLeft: boxes[from].left,
       liftedWidth,
       stripLeft: stripRect.left,
+      stripRight: stripRect.right,
       stripTop: stripRect.top,
       stripBottom: stripRect.bottom,
       visibleRight,
