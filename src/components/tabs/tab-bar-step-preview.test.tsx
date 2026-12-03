@@ -45,7 +45,10 @@ vi.mock("@/stores/tab-store", () => ({
   useVisibleConversationTabs: () => h.tabs,
   useVisibleConversationLayout: () => ({ type: "group", id: "g-main" }),
   useTabStore: <T,>(selector: (s: Record<string, unknown>) => T) =>
-    selector({ childSummaries: new Map(), manualGroups: { groups: {}, members: {} } }),
+    selector({
+      childSummaries: new Map(),
+      manualGroups: { groups: {}, members: {} },
+    }),
 }))
 vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({

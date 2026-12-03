@@ -231,7 +231,14 @@ describe("dragging with pinned tabs", () => {
     // Shown: pb1 pa2 | a1 a3 | b2. b2 dropped first among the pinned.
     dragSlotTo(container, "tab:b2", "tab:pb1")
     expect(pinned()).toEqual(["b2", "pb1", "pa2"])
-    expect(strip(container)).toEqual(["b2", "pb1", "pa2", "[folder-1]", "a1", "a3"])
+    expect(strip(container)).toEqual([
+      "b2",
+      "pb1",
+      "pa2",
+      "[folder-1]",
+      "a1",
+      "a3",
+    ])
     // Sorted by name, pa2 dropped among the rest: unpinned, and the view
     // puts it in its folder's group, by name.
     act(() => setView({ groupBy: "folder", sort: "name" }))

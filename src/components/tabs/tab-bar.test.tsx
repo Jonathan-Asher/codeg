@@ -53,7 +53,10 @@ vi.mock("@/stores/tab-store", () => ({
   // The strip arranges its tabs (grouping/sorting) through useArrangedTabs,
   // which reads the child summaries for the "recent" sort.
   useTabStore: <T,>(selector: (s: Record<string, unknown>) => T) =>
-    selector({ childSummaries: new Map(), manualGroups: { groups: {}, members: {} } }),
+    selector({
+      childSummaries: new Map(),
+      manualGroups: { groups: {}, members: {} },
+    }),
 }))
 vi.mock("@/contexts/tab-context", () => {
   const store = {

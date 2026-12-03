@@ -223,8 +223,7 @@ export function planTabDrag(
       ? options[0]
       : pickZone(options, xs[bestGap], left, width, original, {
           prev: bestGap > 0 ? xs[bestGap] - xs[bestGap - 1] : width,
-          next:
-            bestGap < xs.length - 1 ? xs[bestGap + 1] - xs[bestGap] : width,
+          next: bestGap < xs.length - 1 ? xs[bestGap + 1] - xs[bestGap] : width,
         })
   // Over places it can't go (another run): further from the nearest place
   // it can than a tab's width.

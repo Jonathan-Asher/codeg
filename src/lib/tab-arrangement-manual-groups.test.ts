@@ -35,14 +35,7 @@ const runs = (list: TabRun<T>[] | null) =>
   )
 
 // Manual order: e1 g1 z1 g2 e2 h1 — g = group g, h = group h.
-const TABS = [
-  tab("e1"),
-  tab("g1"),
-  tab("z1"),
-  tab("g2"),
-  tab("e2"),
-  tab("h1"),
-]
+const TABS = [tab("e1"), tab("g1"), tab("z1"), tab("g2"), tab("e2"), tab("h1")]
 const GROUPS: ManualGroupsView = {
   members: { g1: "g", g2: "g", h1: "h" },
   groups: { g: { collapsed: false }, h: { collapsed: true } },
@@ -56,12 +49,7 @@ describe("the user's groups, grouping off", () => {
       NONE,
       { manualGroups: GROUPS }
     )
-    expect(runs(arranged.runs)).toEqual([
-      "-:e1",
-      "g:g1,g2",
-      "-:z1,e2",
-      "h:h1",
-    ])
+    expect(runs(arranged.runs)).toEqual(["-:e1", "g:g1,g2", "-:z1,e2", "h:h1"])
     expect(ids(arranged.ordered)).toEqual(["e1", "g1", "g2", "z1", "e2", "h1"])
   })
 
@@ -83,9 +71,9 @@ describe("the user's groups, grouping off", () => {
     ])
     expect(ids(shownTabs(arranged, new Set(), "h1"))).toContain("h1")
     // `collapsedRuns` is the automatic groups' and folds no user's group.
-    expect(
-      ids(shownTabs(arranged, new Set(["manual-g"]), "e1"))
-    ).toContain("g1")
+    expect(ids(shownTabs(arranged, new Set(["manual-g"]), "e1"))).toContain(
+      "g1"
+    )
   })
 
   it("sorted, puts the groups first, each sorted inside, then the rest sorted", () => {

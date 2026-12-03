@@ -255,7 +255,11 @@ describe("a drop on the strip", () => {
     const gid = store().createManualTabGroup(id(1))!
     const byId = new Map(store().rawTabs.map((t) => [t.id, t]))
     const order = [id(1), id(4), id(2), id(3)].map((tabId) => byId.get(tabId)!)
-    store().commitTabStripDrop({ ordered: order, tabId: id(4), manualGroupId: gid })
+    store().commitTabStripDrop({
+      ordered: order,
+      tabId: id(4),
+      manualGroupId: gid,
+    })
     expect(ids()).toEqual([id(1), id(4), id(2), id(3)])
     expect(groupOf(id(4))).toBe(gid)
 
@@ -325,8 +329,20 @@ describe("groups survive a restart, per server", () => {
       JSON.stringify({
         v: 1,
         groups: [
-          { id: "g1", name: "A", color: "red", collapsed: false, tabs: [id(1), id(2)] },
-          { id: "g2", name: "B", color: "blue", collapsed: false, tabs: [id(9)] },
+          {
+            id: "g1",
+            name: "A",
+            color: "red",
+            collapsed: false,
+            tabs: [id(1), id(2)],
+          },
+          {
+            id: "g2",
+            name: "B",
+            color: "blue",
+            collapsed: false,
+            tabs: [id(9)],
+          },
         ],
       })
     )
@@ -339,7 +355,9 @@ describe("groups survive a restart, per server", () => {
   it("keeps the stored groups when the tab list can't be read", async () => {
     const stored = JSON.stringify({
       v: 1,
-      groups: [{ id: "g1", name: "", color: "red", collapsed: false, tabs: [id(1)] }],
+      groups: [
+        { id: "g1", name: "", color: "red", collapsed: false, tabs: [id(1)] },
+      ],
     })
     localStorage.setItem(LOCAL_KEY, stored)
     resetTabStore()

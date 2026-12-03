@@ -26,7 +26,13 @@ function row(...spec: string[]): { slots: StripSlot[]; boxes: SlotBox[] } {
     let slot: StripSlot
     let width = 100
     if (s.startsWith("p:")) {
-      slot = { key: s, kind: "tab", tabId: s.slice(2), anchored: true, runKey: "anchored" }
+      slot = {
+        key: s,
+        kind: "tab",
+        tabId: s.slice(2),
+        anchored: true,
+        runKey: "anchored",
+      }
       width = 60
     } else if (s.startsWith("c#")) {
       slot = { key: s, kind: "chip", runKey: s.slice(2) }
@@ -174,9 +180,11 @@ describe("dropping a tab among the pinned tabs", () => {
 
   it("can't pin by dragging to the front of a strip with no pinned tab", () => {
     const plain = row("t:a", "t:b")
-    expect(planTabDrag(plain.slots, plain.boxes, 1, -50, FREE).target).toEqual(
-      { gap: 0, anchored: false, groupId: null }
-    )
+    expect(planTabDrag(plain.slots, plain.boxes, 1, -50, FREE).target).toEqual({
+      gap: 0,
+      anchored: false,
+      groupId: null,
+    })
   })
 })
 
@@ -251,7 +259,14 @@ describe("dropping a group's chip", () => {
   })
 
   it("moves an automatic group between runs", () => {
-    const { slots, boxes } = row("c#r1", "t:a#r1", "c#r2", "t:b#r2", "c#r3", "t:c#r3")
+    const { slots, boxes } = row(
+      "c#r1",
+      "t:a#r1",
+      "c#r2",
+      "t:b#r2",
+      "c#r3",
+      "t:c#r3"
+    )
     const plan = (left: number) =>
       planRunDrag(slots, boxes, 4, 2, left, "auto", false)
     expect(plan(0)).toMatchObject({ gap: 0, changed: true })
@@ -278,14 +293,28 @@ describe("making room and writing the drop", () => {
     const tabs = ["a", "b", "c", "d"].map((id) => ({ id }))
     const ids = (list: readonly { id: string }[]) => list.map((t) => t.id)
     expect(
-      ids(orderAfterDrop(tabs, ["d"], { before: "tab", tabId: "b" }, () => undefined))
+      ids(
+        orderAfterDrop(
+          tabs,
+          ["d"],
+          { before: "tab", tabId: "b" },
+          () => undefined
+        )
+      )
     ).toEqual(["a", "d", "b", "c"])
     expect(
-      ids(orderAfterDrop(tabs, ["a", "b"], { before: "run", runKey: "r" }, () => "d"))
+      ids(
+        orderAfterDrop(
+          tabs,
+          ["a", "b"],
+          { before: "run", runKey: "r" },
+          () => "d"
+        )
+      )
     ).toEqual(["c", "a", "b", "d"])
-    expect(orderAfterDrop(tabs, ["d"], { before: "end" }, () => undefined)).toBe(
-      tabs
-    )
+    expect(
+      orderAfterDrop(tabs, ["d"], { before: "end" }, () => undefined)
+    ).toBe(tabs)
   })
 
   it("orders a lane with the lifted tab put in at the gap", () => {

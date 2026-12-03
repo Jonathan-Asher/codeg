@@ -147,9 +147,13 @@ describe("a group's tabs stay together in the order", () => {
 
   it("draws a group's later tabs back to its first one", () => {
     const tabs = ["a", "b", "c", "d", "e"].map((id) => ({ id }))
-    expect(withManualGroupsTogether(tabs, members).map((t) => t.id)).toEqual(
-      ["a", "b", "d", "c", "e"]
-    )
+    expect(withManualGroupsTogether(tabs, members).map((t) => t.id)).toEqual([
+      "a",
+      "b",
+      "d",
+      "c",
+      "e",
+    ])
     const together = ["a", "b", "d", "c"].map((id) => ({ id }))
     expect(withManualGroupsTogether(together, members)).toBe(together)
   })
@@ -173,9 +177,9 @@ describe("a group's tabs stay together in the order", () => {
     expect(
       orderWithGroupMoved(order, members, "g1", -1, { isAnchored })
     ).toEqual(["p", "b", "d", "a", "c", "e"])
-    expect(orderWithGroupMoved(order, members, "g1", 1, { isAnchored })).toEqual(
-      ["p", "a", "c", "b", "d", "e"]
-    )
+    expect(
+      orderWithGroupMoved(order, members, "g1", 1, { isAnchored })
+    ).toEqual(["p", "a", "c", "b", "d", "e"])
     // Never past the pinned tabs.
     expect(
       orderWithGroupMoved(["p", "b", "d"], members, "g1", -1, { isAnchored })
@@ -226,9 +230,7 @@ describe("stored per server", () => {
 
   it("reads back what it stored", () => {
     const stored = persistManualGroups(TWO, (id) => id)
-    const back = readPersistedManualGroups(
-      JSON.parse(JSON.stringify(stored))
-    )
+    const back = readPersistedManualGroups(JSON.parse(JSON.stringify(stored)))
     expect(back).toEqual(TWO)
   })
 
@@ -258,7 +260,13 @@ describe("stored per server", () => {
         { id: "g0", tabs: [] },
         { id: "g1", name: 7, color: "teal", tabs: ["a", 3, "", "b"] },
         // A tab can be in one group: the first keeps it.
-        { id: "g2", name: "Docs", color: "green", collapsed: true, tabs: ["a"] },
+        {
+          id: "g2",
+          name: "Docs",
+          color: "green",
+          collapsed: true,
+          tabs: ["a"],
+        },
         { id: "g1", tabs: ["c"] },
       ],
     })

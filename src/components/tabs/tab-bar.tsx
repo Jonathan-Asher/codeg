@@ -944,14 +944,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         return { kind: "run", runKind, count }
       },
     }),
-    [
-      autoRunCount,
-      grouped,
-      runKinds,
-      slots,
-      sortDrags,
-      sortIsManual,
-    ]
+    [autoRunCount, grouped, runKinds, slots, sortDrags, sortIsManual]
   )
   const dragModelRef = useRef(dragModel)
   useEffect(() => {

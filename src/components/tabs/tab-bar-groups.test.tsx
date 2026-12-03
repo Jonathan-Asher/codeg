@@ -288,9 +288,9 @@ describe("the chip's menu", () => {
     fireEvent.click(screen.getByText("Move group left"))
     expect(strip(container).slice(0, 3)).toEqual(["[work]", "b1", "b2"])
     chipMenu(container, "work")
-    expect(
-      document.querySelector("[data-group-move-left]")
-    ).toHaveAttribute("data-disabled")
+    expect(document.querySelector("[data-group-move-left]")).toHaveAttribute(
+      "data-disabled"
+    )
 
     fireEvent.click(screen.getByText("Ungroup"))
     expect(groups().work).toBeUndefined()
