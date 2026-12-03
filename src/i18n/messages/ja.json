@@ -3193,7 +3193,13 @@
       "bandOther": "その他",
       "chatGroup": "チャット",
       "forking": "分岐中…",
-      "subagentTab": "サブエージェント"
+      "subagentTab": "サブエージェント",
+      "moveTabToNewWindow": "タブを新しいウインドウに移動",
+      "moveSplitTabToNewWindow": "分割タブを新しいウインドウに移動",
+      "moveTabToWindow": "タブをウインドウに移動",
+      "moveSplitTabToWindow": "分割タブをウインドウに移動",
+      "moveTabFailed": "タブを別のウインドウに移動できませんでした",
+      "moveTabOtherServer": "そのウインドウは別のサーバーのものなので、タブはここに残りました"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> のサブエージェント · {type} · 読み取り専用",

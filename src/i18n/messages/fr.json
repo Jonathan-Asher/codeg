@@ -3193,7 +3193,13 @@
       "bandOther": "Autres",
       "chatGroup": "Chat",
       "forking": "Bifurcation…",
-      "subagentTab": "Sous-agent"
+      "subagentTab": "Sous-agent",
+      "moveTabToNewWindow": "Déplacer l’onglet dans une nouvelle fenêtre",
+      "moveSplitTabToNewWindow": "Déplacer l’onglet partagé dans une nouvelle fenêtre",
+      "moveTabToWindow": "Déplacer l’onglet vers la fenêtre",
+      "moveSplitTabToWindow": "Déplacer l’onglet partagé vers la fenêtre",
+      "moveTabFailed": "L’onglet n’a pas pu être déplacé dans l’autre fenêtre",
+      "moveTabOtherServer": "Cette fenêtre affiche un autre serveur, l’onglet reste ici"
     },
     "subagentTab": {
       "bar": "Sous-agent de <link>{parent}</link> · {type} · lecture seule",

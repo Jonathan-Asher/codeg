@@ -3193,7 +3193,13 @@
       "bandOther": "其他",
       "chatGroup": "聊天",
       "forking": "正在分叉…",
-      "subagentTab": "子代理"
+      "subagentTab": "子代理",
+      "moveTabToNewWindow": "將分頁移至新視窗",
+      "moveSplitTabToNewWindow": "將分割分頁移至新視窗",
+      "moveTabToWindow": "將分頁移至視窗",
+      "moveSplitTabToWindow": "將分割分頁移至視窗",
+      "moveTabFailed": "無法將分頁移到另一個視窗",
+      "moveTabOtherServer": "該視窗連線的是另一台伺服器，分頁保留在此處"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> 的子代理 · {type} · 唯讀",

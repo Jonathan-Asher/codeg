@@ -3193,7 +3193,13 @@
       "bandOther": "기타",
       "chatGroup": "채팅",
       "forking": "분기하는 중…",
-      "subagentTab": "하위 에이전트"
+      "subagentTab": "하위 에이전트",
+      "moveTabToNewWindow": "탭을 새 창으로 이동",
+      "moveSplitTabToNewWindow": "분할 탭을 새 창으로 이동",
+      "moveTabToWindow": "탭을 창으로 이동",
+      "moveSplitTabToWindow": "분할 탭을 창으로 이동",
+      "moveTabFailed": "탭을 다른 창으로 옮기지 못했습니다",
+      "moveTabOtherServer": "그 창은 다른 서버를 보여 주므로 탭은 여기에 남았습니다"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link>의 하위 에이전트 · {type} · 읽기 전용",

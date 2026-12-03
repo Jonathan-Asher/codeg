@@ -9,11 +9,25 @@ import { useShallow } from "zustand/react/shallow"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { prewarmConversationsFromDisk } from "@/stores/conversation-runtime-store"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
+import { getFolderConversation } from "@/lib/api"
 import {
-  getFolderConversation,
-  listOpenedTabs,
-  saveOpenedTabs,
-} from "@/lib/api"
+  currentSplitTabsKey,
+  draftIdsInStoredRecords,
+  isServerSyncedTabSet,
+  loadTabSet,
+  readTabGroupsRecord,
+  saveTabSet,
+  writeTabGroupsRecord,
+  writeWindowTabs,
+} from "@/lib/tab-set-backend"
+import {
+  ackWindowHandoff,
+  newTransferId,
+  takeWindowHandoff,
+  type TabTransfer,
+} from "@/lib/window-handoff"
+import { windowBusKey } from "@/lib/window-bus"
+import { currentServerKey } from "@/lib/workspace-window"
 import { resolveDefaultAgent } from "@/lib/resolve-default-agent"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -58,7 +72,6 @@ import {
   snapshotStripTab,
 } from "@/lib/closed-tab-stack"
 import { hasOpenMessageEdit } from "@/lib/open-message-edits"
-import { getActiveRemoteConnectionId } from "@/lib/transport"
 import {
   NO_SPLIT_TABS,
   clampSplitTabRatio,
@@ -351,6 +364,9 @@ export interface TabStoreState {
        *  conversation that is already open is focused where it is, and a
        *  preview still replaces the group's current preview in place. */
       index?: number
+      /** Open it in THIS window even when another window of the same server
+       *  shows it (see `setCrossWindowOpenHandler`). */
+      here?: boolean
     }
   ) => void
   /**
@@ -509,6 +525,28 @@ export interface TabStoreState {
   /** Back to two plain tabs: the first pane keeps the tab, the second gets a
    *  tab of its own right after it. The first pane has the focus after. */
   unsplitTab: (tabId: string) => void
+
+  // ── Moving tabs between windows (see `window-handoff.ts`) ────────────────
+  /** The strip entry `tabId` is in (a tab, or both panes of its split tab),
+   *  ready to hand to another window — or null when it cannot move: drafts,
+   *  chat drafts and sub-agent tabs keep live per-window state. */
+  exportTabTransfer: (tabId: string) => TabTransfer | null
+  /** Take tabs handed over by another window: a session already open here is
+   *  focused, not duplicated; the rest land at `index` (a rawTabs slot; after
+   *  the active tab when omitted) in `groupId` (the focused group when
+   *  omitted), a split tab is made again, and the handed-over active tab is
+   *  focused. False when nothing could be adopted. */
+  adoptTabTransfer: (
+    transfer: TabTransfer,
+    opts?: { index?: number; groupId?: string }
+  ) => boolean
+  /** Let go of tabs another window has taken: closed without a reopen-stack
+   *  entry (they are open elsewhere). */
+  releaseTransferredTabs: (transfer: TabTransfer) => void
+  /** Close every tab of a deleted conversation, and its sub-agent tabs. What
+   *  the server does to a primary window's synced set; an extra window does
+   *  it itself. */
+  closeTabsOfDeletedConversation: (conversationId: number) => void
   /** Close the split tab `tabId` is in: both panes (a plain close of a pane,
    *  `closeTab`, leaves the other one as the tab). */
   closeSplitTab: (tabId: string) => void
@@ -576,18 +614,11 @@ export interface TabStoreState {
 
 /** Legacy pre-groups tile flag — read once as the first group's default. */
 const TILE_MODE_STORAGE_KEY = "workspace:tile-mode"
-/** Device-local split-group state (layout tree, assignments, selection, tile
- *  flags), keyed by canonical tab ids. See `persistGroupState`. */
-const TAB_GROUPS_STORAGE_KEY = "workspace:tab-groups:v1"
-/** Device-local split tabs (`splitTabs`), one record per server: a window of a
- *  remote workspace shares this origin's storage with the local one, and the
- *  two hold different tabs. */
-const SPLIT_TABS_STORAGE_KEY_PREFIX = "workspace:split-tabs:v1"
-
-function splitTabsStorageKey(): string {
-  const remoteId = getActiveRemoteConnectionId()
-  return `${SPLIT_TABS_STORAGE_KEY_PREFIX}:${remoteId != null ? `remote-${remoteId}` : "local"}`
-}
+// Device-local split-group state (layout tree, assignments, selection, tile
+// flags, drafts), keyed by canonical tab ids, and the split tabs: one record
+// per WINDOW (`tabGroupsKey` / `currentSplitTabsKey` in `tab-set-backend.ts`).
+// Windows of different servers share this origin's storage and hold different
+// tabs, and so do two windows of the same server.
 
 /** Per-window/session identity stamped on every tab save and echoed back on
  *  `tabs://changed`, so this client ignores its own broadcast (echo
@@ -621,6 +652,25 @@ function defaultRuntime(): TabRuntime {
 }
 
 let runtime: TabRuntime = defaultRuntime()
+
+/**
+ * Asked before `openTab` opens a session this window does not show: true when
+ * another window of the same server shows it and has been asked to focus it
+ * (then nothing opens here). Installed by the workspace's window bridge (see
+ * `window-registry.ts`); absent, every open is local.
+ */
+export type CrossWindowOpenHandler = (target: {
+  folderId: number
+  conversationId: number
+  agentType: AgentType
+}) => boolean
+let crossWindowOpen: CrossWindowOpenHandler | null = null
+
+export function setCrossWindowOpenHandler(
+  handler: CrossWindowOpenHandler | null
+): void {
+  crossWindowOpen = handler
+}
 
 // ── Cross-client / coordination state (non-reactive; see original TabProvider) ──
 // `version` — last workspace tab version this client observed/applied; every
@@ -1178,7 +1228,7 @@ function readPersistedGroupState(): {
   })
   if (typeof window === "undefined") return fallback()
   try {
-    const raw = localStorage.getItem(TAB_GROUPS_STORAGE_KEY)
+    const raw = readTabGroupsRecord()
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, unknown>
       if (parsed && isLayoutNode(parsed.layout)) {
@@ -1320,11 +1370,7 @@ function persistGroupState() {
   })
   if (blob === lastGroupBlob) return
   lastGroupBlob = blob
-  try {
-    localStorage.setItem(TAB_GROUPS_STORAGE_KEY, blob)
-  } catch {
-    /* ignore */
-  }
+  writeTabGroupsRecord(blob)
 }
 
 /** A tab's restart-stable id: what `hydrate` gives it back (a conversation
@@ -1347,7 +1393,7 @@ function restartTabId(tab: TabItemInternal): string | null {
 function readStoredSplitTabs(): SplitTabs {
   if (typeof window === "undefined") return NO_SPLIT_TABS
   try {
-    const raw = localStorage.getItem(splitTabsStorageKey())
+    const raw = localStorage.getItem(currentSplitTabsKey())
     lastSplitTabsBlob = raw
     return raw ? readPersistedSplitTabs(JSON.parse(raw)) : NO_SPLIT_TABS
   } catch {
@@ -1371,9 +1417,9 @@ function persistSplitTabsState(st: TabStoreState) {
   lastSplitTabsBlob = blob
   try {
     if (record.tabs.length === 0) {
-      localStorage.removeItem(splitTabsStorageKey())
+      localStorage.removeItem(currentSplitTabsKey())
     } else {
-      localStorage.setItem(splitTabsStorageKey(), blob)
+      localStorage.setItem(currentSplitTabsKey(), blob)
     }
   } catch {
     /* ignore */
@@ -1456,6 +1502,60 @@ function mergeRestoredDrafts(restored: TabItemInternal[]): {
 }
 
 /** Trailing-debounced persist for divider drags (per-frame ratio writes). */
+/** The canonical tab id of a handed-over tab. */
+function transferTabId(moved: TabTransfer["tabs"][number]): string {
+  return makeConversationTabId(
+    moved.folderId,
+    moved.agentType,
+    moved.conversationId
+  )
+}
+
+/**
+ * A window opened to hold moved tabs starts from them: its stored tab set is
+ * replaced by them (the active one marked), and a split tab among them is
+ * parked for the first invariant pass the way a stored one is.
+ */
+function seedFromHandoff(handoff: TabTransfer) {
+  const active = Math.max(
+    0,
+    Math.min(handoff.activeIndex, handoff.tabs.length - 1)
+  )
+  writeWindowTabs(
+    handoff.tabs.map((moved, position) => ({
+      id: 0,
+      folder_id: moved.folderId,
+      conversation_id: moved.conversationId,
+      agent_type: moved.agentType,
+      position,
+      is_active: position === active,
+      is_pinned: true,
+      is_anchored: moved.isAnchored,
+    }))
+  )
+  if (handoff.split && handoff.tabs.length === 2) {
+    const [first, second] = handoff.tabs.map(transferTabId)
+    if (first !== second) {
+      pendingStoredSplitTabs = {
+        [first]: {
+          partner: second,
+          ratio: clampSplitTabRatio(handoff.split.ratio),
+          orientation: handoff.split.orientation,
+        },
+      }
+    }
+  }
+}
+
+/** Once a handed-over window has its tabs: the tab that was in front in the
+ *  window they came from is in front here. */
+function focusHandoffTab(handoff: TabTransfer) {
+  const moved = handoff.tabs[handoff.activeIndex] ?? handoff.tabs[0]
+  if (!moved) return
+  const id = transferTabId(moved)
+  if (useTabStore.getState().rawTabs.some((t) => t.id === id)) focusTab(id)
+}
+
 function schedulePersistGroupState() {
   if (groupPersistTimer) clearTimeout(groupPersistTimer)
   groupPersistTimer = setTimeout(() => {
@@ -2255,6 +2355,20 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       conversationId,
       agentType
     )
+    // Shown by another window of this server: that window's tab is focused
+    // instead of a second one opening here.
+    if (
+      opts?.here !== true &&
+      findTabIndexForConversation(
+        get().rawTabs,
+        folderId,
+        agentType,
+        conversationId
+      ) < 0 &&
+      crossWindowOpen?.({ folderId, conversationId, agentType }) === true
+    ) {
+      return
+    }
     useFolderTabsStore.getState().activateScope(folderScope(folderId))
     const prevState = get()
     const existingIndex = findTabIndexForConversation(
@@ -3820,8 +3934,17 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     )
     void (async () => {
       let snapshotLoaded = false
+      // A window opened to hold moved tabs ("Move tab to new window", a tab
+      // dragged out) starts from the tabs it was handed, never from whatever
+      // its record holds.
+      let handoff: TabTransfer | null = null
+      if (!isServerSyncedTabSet()) {
+        handoff = await takeWindowHandoff().catch(() => null)
+        if (cancelled) return
+        if (handoff) seedFromHandoff(handoff)
+      }
       try {
-        const snap = await listOpenedTabs()
+        const snap = await loadTabSet()
         if (cancelled) return
         snapshotLoaded = true
         tabsSnapshotLoaded = true
@@ -3899,7 +4022,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
           buildPersistItems(withDrafts, restoredActive)
         )
       } catch (err) {
-        console.error("[TabStore] listOpenedTabs failed:", err)
+        console.error("[TabStore] loading the tab set failed:", err)
         if (!cancelled) {
           // The snapshot is the CONVERSATION half only; the drafts are
           // device-local and still valid, so restore them rather than starting
@@ -3942,14 +4065,22 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
           // safe once the tab set is known — after a failed fetch every key
           // would look orphaned and the user's unsent text would be deleted.
           if (snapshotLoaded) {
+            // Other windows' drafts are alive too: their ids are in their
+            // own stored records.
             sweepOrphanDraftKeys(
               () =>
-                new Set(
-                  get()
+                new Set([
+                  ...get()
                     .rawTabs.filter(isDraftTab)
-                    .map((tab) => tab.id)
-                )
+                    .map((tab) => tab.id),
+                  ...draftIdsInStoredRecords(),
+                ])
             )
+          }
+          if (handoff) {
+            // The moved tabs are here: the window they came from may let go.
+            focusHandoffTab(handoff)
+            ackWindowHandoff(handoff)
           }
           // Apply a remote change that raced ahead of hydration. Call
           // applyRemoteSnapshot directly (not handleTabsChanged): `pending` is
@@ -3994,7 +4125,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const expectedVersion = version
     saveTimer = setTimeout(() => {
       saveTimer = null
-      saveOpenedTabs(items, expectedVersion, TAB_ORIGIN)
+      saveTabSet(items, expectedVersion, TAB_ORIGIN)
         .then((res) => {
           version = Math.max(version, res.version)
           if (!res.accepted) {
@@ -4167,6 +4298,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   handleTabsChanged: (change) => {
+    // An extra window's tab set is its own; the server's is another window's.
+    if (!isServerSyncedTabSet()) return
     if (change.origin === TAB_ORIGIN) {
       // Our own accepted save, echoed back: nothing to apply, but the snapshot
       // is authoritative — record it as the merge ancestor in case it beats the
@@ -4189,8 +4322,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   refetchTabs: async () => {
+    // Nothing to catch up on: nobody else writes an extra window's tab set.
+    if (!isServerSyncedTabSet()) return
     try {
-      const snap = await listOpenedTabs()
+      const snap = await loadTabSet()
       const change: TabsChanged = {
         version: snap.version,
         origin: "server",
@@ -4421,6 +4556,154 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       })
     } else {
       clearLastActiveContext()
+    }
+  },
+
+  exportTabTransfer: (tabId) => {
+    const st = get()
+    const host = splitTabHostOf(st.splitTabs, tabId) ?? tabId
+    const pair = st.splitTabs[host]
+    const ids = pair ? [host, pair.partner] : [tabId]
+    const tabs: TabItemInternal[] = []
+    for (const id of ids) {
+      const tab = st.rawTabs.find((t) => t.id === id)
+      if (!tab || tab.conversationId == null || isSubagentTab(tab)) return null
+      tabs.push(tab)
+    }
+    const focused = st.activeTabId != null ? ids.indexOf(st.activeTabId) : -1
+    return {
+      transferId: newTransferId(),
+      source: windowBusKey(),
+      serverKey: currentServerKey(),
+      tabs: tabs.map((tab) => ({
+        folderId: tab.folderId,
+        conversationId: tab.conversationId as number,
+        agentType: tab.agentType,
+        title: tab.title,
+        // Moved on purpose: kept, never the receiving group's preview.
+        isPinned: true,
+        isAnchored: tab.isAnchored === true,
+      })),
+      split: pair ? { ratio: pair.ratio, orientation: pair.orientation } : null,
+      activeIndex: focused >= 0 ? focused : 0,
+    }
+  },
+
+  adoptTabTransfer: (transfer, opts) => {
+    if (transfer.tabs.length === 0) return false
+    const st = get()
+    const targetGroup = resolveTargetGroup(st, opts?.groupId)
+    let rawTabs = st.rawTabs
+    const groupOf = { ...st.groupOf }
+    const activeSlot =
+      st.activeTabId != null
+        ? rawTabs.findIndex((t) => t.id === st.activeTabId)
+        : -1
+    let insertAt =
+      opts?.index ?? (activeSlot >= 0 ? activeSlot + 1 : rawTabs.length)
+    const ids: string[] = []
+    let added = 0
+    for (const moved of transfer.tabs) {
+      const folderId = canonicalConversationFolder(
+        moved.folderId,
+        moved.conversationId,
+        moved.agentType
+      )
+      const existing = findTabIndexForConversation(
+        rawTabs,
+        folderId,
+        moved.agentType,
+        moved.conversationId
+      )
+      if (existing >= 0) {
+        const tab = rawTabs[existing]
+        if (!tab.isPinned) {
+          rawTabs = rawTabs.map((t, i) =>
+            i === existing ? { ...t, isPinned: true } : t
+          )
+        }
+        ids.push(tab.id)
+        continue
+      }
+      const id = makeConversationTabId(
+        folderId,
+        moved.agentType,
+        moved.conversationId
+      )
+      const tab: TabItemInternal = {
+        id,
+        kind: "conversation",
+        folderId,
+        conversationId: moved.conversationId,
+        agentType: moved.agentType,
+        title:
+          formatConversationTitle(moved.title) ||
+          runtime.labels.untitledConversation,
+        isPinned: true,
+        ...(moved.isAnchored ? { isAnchored: true as const } : {}),
+      }
+      rawTabs = insertTab(rawTabs, tab, insertAt)
+      insertAt = clampSlot(insertAt, rawTabs.length - 1) + 1
+      groupOf[id] = targetGroup
+      ids.push(id)
+      added += 1
+    }
+    const active =
+      ids[Math.max(0, Math.min(transfer.activeIndex, ids.length - 1))]
+    noteTabRequested(active)
+    set({ rawTabs, groupOf, activeTabId: active })
+    recomputeTabs()
+    if (transfer.split && ids.length === 2 && ids[0] !== ids[1]) {
+      if (pairSplitPanes(ids[0], ids[1])) {
+        const pair = get().splitTabs[ids[0]]
+        if (pair) {
+          set({
+            splitTabs: {
+              ...get().splitTabs,
+              [ids[0]]: {
+                ...pair,
+                ratio: clampSplitTabRatio(transfer.split.ratio),
+                orientation: transfer.split.orientation,
+              },
+            },
+          })
+        }
+        focusTab(active)
+      }
+    }
+    runtime.activateConversationPane()
+    return added > 0 || ids.length > 0
+  },
+
+  releaseTransferredTabs: (transfer) => {
+    for (const moved of transfer.tabs) {
+      const st = get()
+      const folderId = canonicalConversationFolder(
+        moved.folderId,
+        moved.conversationId,
+        moved.agentType
+      )
+      const index = findTabIndexForConversation(
+        st.rawTabs,
+        folderId,
+        moved.agentType,
+        moved.conversationId
+      )
+      if (index >= 0) {
+        st.closeTab(st.rawTabs[index].id, { recordForReopen: false })
+      }
+    }
+  },
+
+  closeTabsOfDeletedConversation: (conversationId) => {
+    const doomed = get().rawTabs.filter(
+      (tab) =>
+        tab.conversationId === conversationId ||
+        (isSubagentTab(tab) &&
+          tab.subagent.parentConversationId === conversationId)
+    )
+    for (const tab of doomed) {
+      get().closeTab(tab.id, { recordForReopen: false })
     }
   },
 

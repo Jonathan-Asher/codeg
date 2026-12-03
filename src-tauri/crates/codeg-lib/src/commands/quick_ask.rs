@@ -162,11 +162,8 @@ pub fn centered_origin(
 /// workspace (`main`), `Some(Some(id))` for a `remote-workspace-{id}` window,
 /// `None` for any window that is not a workspace.
 pub fn workspace_backend_of(label: &str) -> Option<Option<i32>> {
-    if label == "main" {
-        return Some(None);
-    }
-    let id = label.strip_prefix("remote-workspace-")?;
-    id.parse::<i32>().ok().map(Some)
+    crate::commands::workspace_window_kind::WorkspaceWindow::from_label(label)
+        .map(|window| window.connection_id())
 }
 
 /// The workspace window that serves a backend.
@@ -1246,6 +1243,9 @@ mod tests {
     fn workspace_labels_map_to_backends() {
         assert_eq!(workspace_backend_of("main"), Some(None));
         assert_eq!(workspace_backend_of("remote-workspace-7"), Some(Some(7)));
+        // Extra windows serve the backend of their workspace.
+        assert_eq!(workspace_backend_of("workspace-42"), Some(None));
+        assert_eq!(workspace_backend_of("remote-workspace-7-42"), Some(Some(7)));
         assert_eq!(workspace_backend_of("remote-workspace-x"), None);
         assert_eq!(workspace_backend_of("settings"), None);
         assert_eq!(workspace_backend_of("quick-ask"), None);

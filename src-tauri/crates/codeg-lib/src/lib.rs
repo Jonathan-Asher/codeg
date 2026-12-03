@@ -193,13 +193,11 @@ mod tauri_app {
     static APP_QUITTING: AtomicBool = AtomicBool::new(false);
 
     /// Any window other than `main` that hosts a workspace — the
-    /// `remote-workspace-{id}` windows. Aux windows (settings, commit, pets)
-    /// are deliberately excluded: they follow the workspace, they are not
-    /// workspaces.
+    /// `remote-workspace-{id}` windows and the extra windows of any
+    /// workspace. Aux windows (settings, commit, pets) are deliberately
+    /// excluded: they follow the workspace, they are not workspaces.
     fn other_workspace_windows_open(app: &tauri::AppHandle) -> bool {
-        app.webview_windows().keys().any(|label| {
-            label.starts_with(remote_workspace_commands::REMOTE_WORKSPACE_LABEL_PREFIX)
-        })
+        workspace_windows::other_workspace_windows_open(app)
     }
 
     /// Everything a quit does before the process goes.
@@ -2132,14 +2130,33 @@ mod tauri_app {
                     talk_voice_commands::window_gone(&label);
                 }
 
-                // With the last remote workspace window gone, a main window
-                // that is still hidden — a launch into a remote workspace hid
-                // it — would leave the app running with nothing on screen.
-                if label.starts_with(remote_workspace_commands::REMOTE_WORKSPACE_LABEL_PREFIX)
+                // With the last workspace window other than `main` gone — a
+                // remote one or an extra one — a main window that is still
+                // hidden (a launch into a remote workspace hid it, or it was
+                // closed to the tray) would leave the app running with nothing
+                // on screen.
+                let workspace = workspace_windows::WorkspaceWindow::from_label(&label);
+                if workspace.is_some_and(workspace_windows::WorkspaceWindow::is_other_than_main)
                     && matches!(event, tauri::WindowEvent::Destroyed)
                     && !APP_QUITTING.load(Ordering::Relaxed)
                 {
                     workspace_windows::resurface_main_if_stranded(window.app_handle(), &label);
+                    // An extra local window closed by the user takes its
+                    // terminals with it: nothing else shows them. Its
+                    // sessions stay, as when its tabs close.
+                    if matches!(
+                        workspace,
+                        Some(workspace_windows::WorkspaceWindow::LocalExtra { .. })
+                    ) {
+                        if let Some(tm) = window.app_handle().try_state::<TerminalManager>() {
+                            let killed = tm.kill_by_owner_window(&label);
+                            if killed > 0 {
+                                tracing::info!(
+                                    "[TERM] {label} closed killed_terminals={killed}"
+                                );
+                            }
+                        }
+                    }
                 }
 
                 if (label == "settings" || label.starts_with("remote-settings-"))
@@ -2583,6 +2600,11 @@ mod tauri_app {
                 remote_workspace_commands::open_remote_workspace,
                 workspace_windows::show_local_workspace,
                 workspace_windows::take_workspace_restore_failures,
+                workspace_windows::open_workspace_window,
+                workspace_windows::take_workspace_window_handoff,
+                workspace_windows::list_workspace_windows,
+                workspace_windows::focus_workspace_window,
+                workspace_windows::resolve_tab_drop,
                 remote_proxy_commands::remote_http_call,
                 remote_proxy_commands::remote_cache_forge_image,
                 remote_proxy_commands::remote_upload_attachment,

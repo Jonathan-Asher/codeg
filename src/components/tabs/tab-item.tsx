@@ -50,6 +50,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { useLongPressDrag } from "@/hooks/use-long-press-drag"
+import { TabWindowMenuItems } from "./tab-window-menu"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
 import type { SplitDirection } from "@/lib/tab-group-layout"
 import type { SplitTabOrientation } from "@/lib/split-tabs"
@@ -708,6 +709,7 @@ export const TabItem = memo(function TabItem({
             </ContextMenuItem>
           )}
           <ContextMenuSeparator />
+          <TabWindowMenuItems tabId={tab.id} isSplit={splitPartner != null} />
           {/* The session's own actions, the very ones its sidebar row
               offers (rename, fork, move, continue in another agent, pin,
               critical, Talk, details, status, delete…). A draft has no

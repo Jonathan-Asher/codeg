@@ -1,0 +1,477 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import * as api from "@/lib/api"
+import {
+  popClosedTab,
+  resetClosedTabStackForTests,
+} from "@/lib/closed-tab-stack"
+import { __resetWorkspaceWindowForTests } from "@/lib/workspace-window"
+import {
+  LEGACY_TAB_GROUPS_KEY,
+  LEGACY_TAB_GROUPS_MIGRATED_AT_KEY,
+  tabGroupsKey,
+  windowTabsKey,
+} from "@/lib/tab-set-backend"
+import type { TabTransfer } from "@/lib/window-handoff"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "./app-workspace-store"
+import { useFolderTabsStore } from "./folder-tabs-store"
+import {
+  resetTabStore,
+  setCrossWindowOpenHandler,
+  useTabStore,
+  type TabItemInternal,
+} from "./tab-store"
+import type { FolderDetail, OpenedTab } from "@/lib/types"
+
+const remote = vi.hoisted(() => ({ id: null as number | null }))
+const bus = vi.hoisted(() => ({ posts: [] as unknown[] }))
+
+vi.mock("@/lib/api", () => ({
+  listOpenedTabs: vi.fn(),
+  saveOpenedTabs: vi.fn(async () => ({ accepted: true, version: 2, tabs: [] })),
+  getFolderConversation: vi.fn(),
+}))
+
+vi.mock("@/lib/platform", () => ({
+  subscribe: vi.fn(),
+  onTransportReconnect: vi.fn(),
+}))
+
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  getActiveRemoteConnectionId: () => remote.id,
+}))
+
+vi.mock("@/lib/window-bus", () => ({
+  windowBusKey: () => "web-self",
+  postWindowMessage: vi.fn(async (message: unknown) => {
+    bus.posts.push(message)
+  }),
+}))
+
+const folder = (id: number) =>
+  ({ id, name: `repo${id}`, path: `/repo${id}` }) as unknown as FolderDetail
+
+const id = (conversationId: number, folderId = 1) =>
+  `conv-${folderId}-claude_code-${conversationId}`
+
+function conversationTab(
+  conversationId: number,
+  over: Partial<TabItemInternal> = {}
+): TabItemInternal {
+  return {
+    id: id(conversationId, over.folderId ?? 1),
+    kind: "conversation",
+    folderId: 1,
+    conversationId,
+    agentType: "claude_code",
+    title: `Session ${conversationId}`,
+    isPinned: true,
+    ...over,
+  }
+}
+
+function opened(conversationId: number, over: Partial<OpenedTab> = {}) {
+  return {
+    id: conversationId,
+    folder_id: 1,
+    conversation_id: conversationId,
+    agent_type: "claude_code",
+    position: 0,
+    is_active: false,
+    is_pinned: true,
+    ...over,
+  } as OpenedTab
+}
+
+function transfer(over: Partial<TabTransfer> = {}): TabTransfer {
+  return {
+    transferId: "t-1",
+    source: "main",
+    serverKey: "local",
+    tabs: [
+      {
+        folderId: 1,
+        conversationId: 7,
+        agentType: "claude_code",
+        title: "Seven",
+        isPinned: true,
+        isAnchored: false,
+      },
+    ],
+    split: null,
+    activeIndex: 0,
+    ...over,
+  }
+}
+
+const store = () => useTabStore.getState()
+const ids = () => store().rawTabs.map((t) => t.id)
+
+function seed(tabs: TabItemInternal[], activeTabId = tabs[0].id) {
+  useTabStore.setState({ rawTabs: tabs, activeTabId, tabsHydrated: true })
+}
+
+async function hydrate() {
+  store().hydrate()
+  await vi.waitFor(() => expect(store().tabsHydrated).toBe(true))
+}
+
+/** Become an extra window (`?win=…`) or the primary one, as the store sees it
+ *  from module load. */
+function asWindow(windowId: number | null) {
+  __resetWorkspaceWindowForTests(windowId)
+  resetTabStore()
+}
+
+beforeEach(() => {
+  remote.id = null
+  bus.posts = []
+  localStorage.clear()
+  vi.mocked(api.listOpenedTabs).mockReset()
+  vi.mocked(api.saveOpenedTabs).mockClear()
+  asWindow(null)
+  resetAppWorkspaceStore()
+  resetClosedTabStackForTests()
+  useFolderTabsStore.setState({ enabled: false, scope: "global" })
+  useAppWorkspaceStore.setState({
+    folders: [folder(1), folder(2)],
+    allFolders: [folder(1), folder(2)],
+    conversationsLoading: false,
+  })
+})
+
+afterEach(() => {
+  setCrossWindowOpenHandler(null)
+  __resetWorkspaceWindowForTests()
+  vi.useRealTimers()
+})
+
+describe("an extra window keeps its own tab set on this device", () => {
+  it("restores from its record, never from the server's set", async () => {
+    asWindow(41)
+    localStorage.setItem(
+      windowTabsKey("local:w41"),
+      JSON.stringify({
+        version: 3,
+        items: [opened(5, { position: 0 }), opened(6, { position: 1, is_active: true })],
+      })
+    )
+    await hydrate()
+    expect(api.listOpenedTabs).not.toHaveBeenCalled()
+    expect(ids()).toEqual([id(5), id(6)])
+    expect(store().activeTabId).toBe(id(6))
+  })
+
+  it("saves to its record without touching the server", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    asWindow(41)
+    await hydrate()
+    seed([conversationTab(8), conversationTab(9)], id(9))
+    store().runSaveEffect()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.saveOpenedTabs).not.toHaveBeenCalled()
+    const stored = JSON.parse(localStorage.getItem(windowTabsKey("local:w41"))!)
+    expect(stored.items.map((t: OpenedTab) => t.conversation_id)).toEqual([
+      8, 9,
+    ])
+    expect(
+      stored.items.find((t: OpenedTab) => t.is_active)?.conversation_id
+    ).toBe(9)
+  })
+
+  it("ignores the server's tab set changing", async () => {
+    asWindow(41)
+    await hydrate()
+    seed([conversationTab(8)])
+    store().handleTabsChanged({
+      version: 99,
+      origin: "other-client",
+      tabs: [opened(1), opened(2)],
+    })
+    await store().refetchTabs()
+    expect(ids()).toEqual([id(8)])
+    expect(api.listOpenedTabs).not.toHaveBeenCalled()
+  })
+
+  it("the primary window still syncs with the server", async () => {
+    vi.mocked(api.listOpenedTabs).mockResolvedValue({
+      version: 1,
+      items: [opened(3)],
+    })
+    await hydrate()
+    expect(api.listOpenedTabs).toHaveBeenCalledTimes(1)
+    expect(ids()).toEqual([id(3)])
+  })
+
+  it("closes the tabs of a deleted session, and its sub-agent tabs", () => {
+    seed([
+      conversationTab(8),
+      conversationTab(9),
+      {
+        id: "sub-9-x",
+        kind: "subagent",
+        folderId: 1,
+        conversationId: null,
+        agentType: "claude_code",
+        title: "Explore",
+        isPinned: true,
+        subagent: { parentConversationId: 9, toolCallId: "x" },
+      },
+    ])
+    store().closeTabsOfDeletedConversation(9)
+    expect(ids()).toEqual([id(8)])
+    // Gone for good: not offered back by "reopen closed tab".
+    expect(popClosedTab()).toBeNull()
+  })
+})
+
+describe("a window opened to hold moved tabs", () => {
+  it("starts from the handed-over tabs, not from a stale record, and acks", async () => {
+    asWindow(77)
+    localStorage.setItem(
+      windowTabsKey("local:w77"),
+      JSON.stringify({ version: 1, items: [opened(1)] })
+    )
+    localStorage.setItem(
+      "workspace:window-handoff:77",
+      JSON.stringify(transfer({ source: "web-source" }))
+    )
+    await hydrate()
+    expect(ids()).toEqual([id(7)])
+    expect(store().activeTabId).toBe(id(7))
+    // Taken once.
+    expect(localStorage.getItem("workspace:window-handoff:77")).toBeNull()
+    expect(bus.posts).toContainEqual(
+      expect.objectContaining({
+        type: "transfer-ack",
+        to: "web-source",
+        transferId: "t-1",
+        accepted: true,
+      })
+    )
+  })
+
+  it("makes a handed-over split tab again", async () => {
+    asWindow(78)
+    localStorage.setItem(
+      "workspace:window-handoff:78",
+      JSON.stringify(
+        transfer({
+          tabs: [
+            {
+              folderId: 1,
+              conversationId: 7,
+              agentType: "claude_code",
+              title: "Seven",
+              isPinned: true,
+              isAnchored: false,
+            },
+            {
+              folderId: 2,
+              conversationId: 8,
+              agentType: "claude_code",
+              title: "Eight",
+              isPinned: true,
+              isAnchored: false,
+            },
+          ],
+          split: { ratio: 0.3, orientation: "column" },
+          activeIndex: 1,
+        })
+      )
+    )
+    await hydrate()
+    expect(ids()).toEqual([id(7), id(8, 2)])
+    expect(store().splitTabs).toEqual({
+      [id(7)]: { partner: id(8, 2), ratio: 0.3, orientation: "column" },
+    })
+    expect(store().activeTabId).toBe(id(8, 2))
+  })
+})
+
+describe("moving tabs between windows", () => {
+  it("exports a tab, or a split tab with both panes", () => {
+    seed([conversationTab(1), conversationTab(2), conversationTab(3)], id(2))
+    useTabStore.setState({
+      splitTabs: {
+        [id(2)]: { partner: id(3), ratio: 0.4, orientation: "row" },
+      },
+    })
+    const single = store().exportTabTransfer(id(1))
+    expect(single?.tabs.map((t) => t.conversationId)).toEqual([1])
+    expect(single?.split).toBeNull()
+    expect(single?.serverKey).toBe("local")
+    expect(single?.source).toBe("web-self")
+
+    const pair = store().exportTabTransfer(id(3))
+    expect(pair?.tabs.map((t) => t.conversationId)).toEqual([2, 3])
+    expect(pair?.split).toEqual({ ratio: 0.4, orientation: "row" })
+    expect(pair?.activeIndex).toBe(0)
+  })
+
+  it("does not export drafts or sub-agent tabs", () => {
+    seed([
+      {
+        id: "new-1",
+        kind: "conversation",
+        folderId: 1,
+        conversationId: null,
+        agentType: "claude_code",
+        title: "New",
+        isPinned: true,
+      },
+    ])
+    expect(store().exportTabTransfer("new-1")).toBeNull()
+  })
+
+  it("adopts tabs after the active one, focused and kept", () => {
+    seed([conversationTab(1), conversationTab(2)], id(1))
+    expect(store().adoptTabTransfer(transfer())).toBe(true)
+    expect(ids()).toEqual([id(1), id(7), id(2)])
+    expect(store().activeTabId).toBe(id(7))
+    expect(store().rawTabs[1].isPinned).toBe(true)
+  })
+
+  it("adopts at a dropped slot", () => {
+    seed([conversationTab(1), conversationTab(2)], id(2))
+    store().adoptTabTransfer(transfer(), { index: 0 })
+    expect(ids()).toEqual([id(7), id(1), id(2)])
+  })
+
+  it("focuses a session it already shows instead of adding a second tab", () => {
+    seed([conversationTab(1), conversationTab(7, { isPinned: false })], id(1))
+    expect(store().adoptTabTransfer(transfer())).toBe(true)
+    expect(ids()).toEqual([id(1), id(7)])
+    expect(store().activeTabId).toBe(id(7))
+    expect(store().rawTabs[1].isPinned).toBe(true)
+  })
+
+  it("adopts a split tab as a split tab", () => {
+    seed([conversationTab(1)])
+    store().adoptTabTransfer(
+      transfer({
+        tabs: [
+          {
+            folderId: 1,
+            conversationId: 7,
+            agentType: "claude_code",
+            title: "Seven",
+            isPinned: true,
+            isAnchored: false,
+          },
+          {
+            folderId: 1,
+            conversationId: 8,
+            agentType: "claude_code",
+            title: "Eight",
+            isPinned: true,
+            isAnchored: false,
+          },
+        ],
+        split: { ratio: 0.7, orientation: "row" },
+      })
+    )
+    expect(ids()).toEqual([id(1), id(7), id(8)])
+    expect(store().splitTabs[id(7)]).toEqual({
+      partner: id(8),
+      ratio: 0.7,
+      orientation: "row",
+    })
+    expect(store().activeTabId).toBe(id(7))
+  })
+
+  it("lets go of moved tabs without offering them back for reopen", () => {
+    seed([conversationTab(1), conversationTab(7)], id(7))
+    store().releaseTransferredTabs(transfer())
+    expect(ids()).toEqual([id(1)])
+    expect(store().activeTabId).toBe(id(1))
+    expect(popClosedTab()).toBeNull()
+  })
+})
+
+describe("a session another window shows", () => {
+  it("is focused there instead of opening here", () => {
+    const asked: number[] = []
+    setCrossWindowOpenHandler(({ conversationId }) => {
+      asked.push(conversationId)
+      return conversationId === 9
+    })
+    seed([conversationTab(1)])
+    store().openTab(1, 9, "claude_code", true)
+    expect(ids()).toEqual([id(1)])
+    expect(asked).toEqual([9])
+    // Not shown elsewhere: opens here as before.
+    store().openTab(1, 10, "claude_code", true)
+    expect(ids()).toEqual([id(1), id(10)])
+  })
+
+  it("opens here when this window already shows it, or when asked to", () => {
+    const handler = vi.fn(() => true)
+    setCrossWindowOpenHandler(handler)
+    seed([conversationTab(1), conversationTab(2)], id(2))
+    store().openTab(1, 1, "claude_code", true)
+    expect(store().activeTabId).toBe(id(1))
+    store().openTab(1, 9, "claude_code", true, undefined, { here: true })
+    expect(ids()).toContain(id(9))
+    expect(handler).not.toHaveBeenCalled()
+  })
+})
+
+describe("per-window group records", () => {
+  it("keeps the local, remote and extra windows' layouts apart", async () => {
+    vi.mocked(api.listOpenedTabs).mockResolvedValue({
+      version: 1,
+      items: [opened(3)],
+    })
+    await hydrate()
+    await vi.waitFor(() =>
+      expect(localStorage.getItem(tabGroupsKey("local"))).not.toBeNull()
+    )
+    expect(localStorage.getItem(LEGACY_TAB_GROUPS_KEY)).toBeNull()
+
+    asWindow(41)
+    await hydrate()
+    seed([conversationTab(8), conversationTab(9)], id(8))
+    store().switchTab(id(9))
+    await vi.waitFor(() =>
+      expect(localStorage.getItem(tabGroupsKey("local:w41"))).toContain(
+        id(9)
+      )
+    )
+    expect(localStorage.getItem(tabGroupsKey("local"))).not.toContain(id(9))
+  })
+
+  it("a primary window starts from the old shared record once", async () => {
+    localStorage.setItem(
+      LEGACY_TAB_GROUPS_KEY,
+      JSON.stringify({
+        layout: { type: "group", id: "g-legacy" },
+        assignments: {},
+        selection: {},
+        tileByGroup: { "g-legacy": true },
+        drafts: [],
+      })
+    )
+    resetTabStore()
+    expect(store().tileByGroup).toEqual({ "g-legacy": true })
+    expect(localStorage.getItem(LEGACY_TAB_GROUPS_MIGRATED_AT_KEY)).not.toBe(
+      null
+    )
+
+    // An extra window never reads it.
+    asWindow(41)
+    expect(store().tileByGroup).toEqual({})
+
+    // Past the migration window it is gone for any window still without one.
+    __resetWorkspaceWindowForTests(null)
+    remote.id = 9
+    localStorage.setItem(LEGACY_TAB_GROUPS_MIGRATED_AT_KEY, "1")
+    resetTabStore()
+    expect(store().tileByGroup).toEqual({})
+    expect(localStorage.getItem(LEGACY_TAB_GROUPS_KEY)).toBeNull()
+  })
+})

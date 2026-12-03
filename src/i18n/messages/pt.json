@@ -3193,7 +3193,13 @@
       "bandOther": "Outras",
       "chatGroup": "Chat",
       "forking": "Bifurcando…",
-      "subagentTab": "Subagente"
+      "subagentTab": "Subagente",
+      "moveTabToNewWindow": "Mover guia para nova janela",
+      "moveSplitTabToNewWindow": "Mover guia dividida para nova janela",
+      "moveTabToWindow": "Mover guia para a janela",
+      "moveSplitTabToWindow": "Mover guia dividida para a janela",
+      "moveTabFailed": "Não foi possível mover a guia para a outra janela",
+      "moveTabOtherServer": "Essa janela mostra outro servidor, então a guia ficou aqui"
     },
     "subagentTab": {
       "bar": "Subagente de <link>{parent}</link> · {type} · somente leitura",

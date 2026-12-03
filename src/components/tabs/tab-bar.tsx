@@ -104,6 +104,7 @@ import { ForkPlaceholderTab } from "./fork-placeholder-tab"
 import { useForkPlaceholderStore } from "@/stores/fork-placeholder-store"
 import { useTabStepStore } from "@/stores/tab-step-store"
 import { GroupDropMarker, TabGroupLabel } from "./tab-group-label"
+import { onTabDraggedOutOfWindow } from "@/lib/tab-drag-out"
 
 /** i18n keys (Folder.tabs) for the view menu and the status band labels.
  *  `as const` keeps them literal: next-intl's `t` is typed against the
@@ -434,6 +435,11 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       info: PanInfo
     ) => {
       const { x, y } = clientPointFromDrag(event, info)
+      // Released outside the window: another window takes it, or a new one.
+      if (onTabDraggedOutOfWindow(tab.id, x, y)) {
+        endTabDrag()
+        return
+      }
       const splitOver = resolveSplitTarget(x, y, tab)
       const target = splitOver ? null : crossTargetFor(tab, x, y)
       endTabDrag()

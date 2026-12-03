@@ -167,6 +167,8 @@ pub mod workspace_file_search;
 /// Content search for the file tree tab (both runtimes).
 pub mod workspace_search;
 pub mod workspace_state;
+/// Which workspace window a label names (every runtime).
+pub mod workspace_window_kind;
 #[cfg(feature = "tauri-runtime")]
 pub mod workspace_windows;
 /// What a removed worktree does to the workspace — shared by the branch

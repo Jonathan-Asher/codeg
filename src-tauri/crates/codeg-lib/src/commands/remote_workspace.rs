@@ -29,12 +29,6 @@ const REMOTE_HEALTH_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(feature = "tauri-runtime")]
 const IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Label prefix of the window that hosts a saved connection's workspace —
-/// `remote-workspace-{id}`, one per connection. Defined with the other
-/// workspace window labels; re-exported for the callers that reach it here.
-#[cfg(feature = "tauri-runtime")]
-pub(crate) use crate::commands::workspace_windows::REMOTE_WORKSPACE_LABEL_PREFIX;
-
 #[cfg(feature = "tauri-runtime")]
 pub(crate) fn new_remote_window_instance_id() -> String {
     format!("rw-{}", uuid::Uuid::new_v4().simple())
@@ -384,7 +378,8 @@ pub(crate) fn build_remote_workspace_window(
         .inner_size(1260.0, 860.0)
         .min_inner_size(400.0, 600.0)
         .focused(focus)
-        .center();
+        .center()
+        .on_document_title_changed(crate::commands::workspace_windows::follow_document_title);
     let builder = crate::commands::windows::apply_platform_window_style(builder);
     // Remote workspace windows load the same `/workspace` route with the taller
     // h-10 title bar, so they get the workspace traffic-light position (not the

@@ -16,6 +16,7 @@
     "pet-panel",
     "quick-ask",
     "remote-workspace-*",
+    "workspace-*",
     "remote-settings-*",
     "remote-commit-*",
     "remote-merge-*",
