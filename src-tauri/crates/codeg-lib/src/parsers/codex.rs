@@ -38,9 +38,11 @@ pub struct CodexParser {
 /// rollout here, flat, and `thread/unarchive` moves it back.
 const ARCHIVED_SESSIONS_DIR: &str = "archived_sessions";
 
-/// An archived rollout codex stored compressed. Codex reads both this and a
-/// plain `.jsonl` in `archived_sessions/`.
-const ARCHIVED_COMPRESSED_SUFFIX: &str = ".jsonl.zst";
+/// A rollout codex stored compressed (zstd). Codex compresses the rollouts of
+/// threads that have gone quiet, in `sessions/` as well as in
+/// `archived_sessions/`, and reads both shapes; so does codeg. codeg only ever
+/// reads them: it never writes, recompresses or renames a rollout.
+const COMPRESSED_ROLLOUT_SUFFIX: &str = ".jsonl.zst";
 
 /// How far into a rollout to look for the `session_meta` carrying its history
 /// pointer. It is line 0 in every file on disk; the slack is for a future
@@ -65,11 +67,11 @@ struct RolloutFileName<'a> {
 impl<'a> RolloutFileName<'a> {
     fn parse(path: &'a Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?.strip_prefix("rollout-")?;
-        // An archived rollout may be stored compressed (`.jsonl.zst`); the
-        // name encodes the same ids either way.
+        // A rollout may be stored compressed (`.jsonl.zst`); the name encodes
+        // the same ids either way.
         let core = name
             .strip_suffix(".jsonl")
-            .or_else(|| name.strip_suffix(ARCHIVED_COMPRESSED_SUFFIX))?;
+            .or_else(|| name.strip_suffix(COMPRESSED_ROLLOUT_SUFFIX))?;
         let timestamp = core.get(..19)?;
         chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%dT%H-%M-%S").ok()?;
         let ids = core.get(19..)?.strip_prefix('-')?;
@@ -133,15 +135,39 @@ fn inherited_history_pointer(lines: &[String]) -> Option<(usize, String, u64)> {
     })
 }
 
-/// Every line of a rollout file. An archived rollout codex compressed
-/// (`.jsonl.zst`) is decoded on the way; a line that is not UTF-8 ends the
-/// read, as it always has for a plain file.
+/// A rollout file by its name: `rollout-….jsonl`, or the same compressed.
+fn is_rollout_file(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.starts_with("rollout-")
+        && (name.ends_with(".jsonl") || name.ends_with(COMPRESSED_ROLLOUT_SUFFIX))
+}
+
+/// `paths` without a compressed rollout whose plain file is there too.
+fn prefer_plain_rollouts(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let plain: HashSet<PathBuf> = paths
+        .iter()
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+        .cloned()
+        .collect();
+    if plain.len() < paths.len() {
+        paths.retain(|path| {
+            path.extension().and_then(|e| e.to_str()) != Some("zst")
+                // `x.jsonl.zst` → `x.jsonl`
+                || !plain.contains(&path.with_extension(""))
+        });
+    }
+    paths
+}
+
+/// Every line of a rollout file. A rollout codex compressed (`.jsonl.zst`) is
+/// decoded on the way, in memory: the file is only opened for reading. A line
+/// that is not UTF-8 ends the read, as it always has for a plain file.
 fn read_rollout_file(path: &Path) -> Result<Vec<String>, ParseError> {
     let file = fs::File::open(path)?;
     let compressed = path
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(ARCHIVED_COMPRESSED_SUFFIX));
+        .is_some_and(|name| name.ends_with(COMPRESSED_ROLLOUT_SUFFIX));
     if compressed {
         let decoder = zstd::stream::read::Decoder::new(file)?;
         return Ok(BufReader::new(decoder)
@@ -362,19 +388,21 @@ impl CodexParser {
     }
 
     /// Every rollout file under the sessions root, in traversal order.
+    ///
+    /// Compressed ones included (`.jsonl.zst`): codex compresses the rollout
+    /// of a thread that went quiet, and that file is then the only copy of its
+    /// history. A rollout on disk both ways (codex wrote it out again) is
+    /// read from the plain file, the one codex writes to.
     fn rollout_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        WalkDir::new(&self.base_dir)
-            .into_iter()
-            .filter_map(Result::ok)
-            .map(walkdir::DirEntry::into_path)
-            .filter(|path| {
-                path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                    && path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .starts_with("rollout-")
-            })
+        prefer_plain_rollouts(
+            WalkDir::new(&self.base_dir)
+                .into_iter()
+                .filter_map(Result::ok)
+                .map(walkdir::DirEntry::into_path)
+                .filter(|path| is_rollout_file(path.as_path()))
+                .collect(),
+        )
+        .into_iter()
     }
 
     /// The rollouts of archived threads (`archived_sessions/`, plain or
@@ -388,16 +416,16 @@ impl CodexParser {
             .base_dir
             .parent()
             .map(|home| home.join(ARCHIVED_SESSIONS_DIR));
-        archived
-            .into_iter()
-            .flat_map(|dir| WalkDir::new(dir).max_depth(1).into_iter())
-            .filter_map(Result::ok)
-            .map(walkdir::DirEntry::into_path)
-            .filter(|path| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                name.starts_with("rollout-")
-                    && (name.ends_with(".jsonl") || name.ends_with(ARCHIVED_COMPRESSED_SUFFIX))
-            })
+        prefer_plain_rollouts(
+            archived
+                .into_iter()
+                .flat_map(|dir| WalkDir::new(dir).max_depth(1).into_iter())
+                .filter_map(Result::ok)
+                .map(walkdir::DirEntry::into_path)
+                .filter(|path| is_rollout_file(path.as_path()))
+                .collect(),
+        )
+        .into_iter()
     }
 
     /// The rollout file a history pointer names. Codex embeds the id in the
@@ -946,10 +974,17 @@ impl CodexParser {
         }
 
         let id = conversation_id.unwrap_or_else(|| {
-            path.file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string()
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            // The same stem for a compressed rollout as for its plain file.
+            name.strip_suffix(COMPRESSED_ROLLOUT_SUFFIX)
+                .or_else(|| name.strip_suffix(".jsonl"))
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    path.file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                })
         });
 
         let folder_path = cwd.clone();
@@ -1065,12 +1100,9 @@ impl AgentParser for CodexParser {
                     .filter_map(|e| e.ok())
                     .map(walkdir::DirEntry::into_path)
                     .find(|path| {
-                        path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                            && path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .contains(conversation_id)
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        (name.ends_with(".jsonl") || name.ends_with(COMPRESSED_ROLLOUT_SUFFIX))
+                            && name.contains(conversation_id)
                     })
             })
             .or_else(|| self.find_archived_rollout(conversation_id));
@@ -8328,6 +8360,228 @@ mod tests {
         }
     }
 
+    /// A rollout written the way codex stores the rollout of a thread that
+    /// went quiet: zstd-compressed, beside the plain ones.
+    fn write_compressed_rollout(sessions_dir: &Path, file_name: &str, lines: &[String]) {
+        let dir = sessions_dir.join("2026").join("09").join("21");
+        fs::create_dir_all(&dir).expect("create rollout dir");
+        let body = format!("{}\n", lines.join("\n"));
+        let bytes = zstd::stream::encode_all(body.as_bytes(), 0).expect("compress");
+        fs::write(dir.join(format!("{file_name}.zst")), bytes).expect("write compressed rollout");
+    }
+
+    /// One whole codex turn at `ord`..`ord + 3`: started, the prompt, the
+    /// answer, complete.
+    fn turn_lines(ord: u64, prompt: &str, answer: &str) -> Vec<String> {
+        let at = |n: u64| format!("2026-09-21T02:{:02}:{:02}.000Z", ord, n);
+        vec![
+            event_line(
+                &at(0),
+                ord,
+                serde_json::json!({"type": "task_started", "turn_id": format!("turn-{ord}")}),
+            ),
+            event_line(
+                &at(1),
+                ord + 1,
+                serde_json::json!({"type": "user_message", "message": prompt}),
+            ),
+            event_line(
+                &at(2),
+                ord + 2,
+                serde_json::json!({"type": "agent_message", "message": answer}),
+            ),
+            event_line(
+                &at(3),
+                ord + 3,
+                serde_json::json!({"type": "task_complete", "turn_id": format!("turn-{ord}")}),
+            ),
+        ]
+    }
+
+    /// Codex compresses the rollout of a thread that went quiet
+    /// (`rollout-….jsonl.zst` in `sessions/`), and that file is then the only
+    /// copy of its history: such a conversation used to open empty in codeg,
+    /// and was missing from the import picker. It is listed and opens whole
+    /// now, and reading it changes nothing on disk.
+    #[test]
+    fn a_rollout_codex_compressed_opens_with_all_its_turns() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let thread = "01a0ea00-0000-7000-8000-000000000001";
+        let mut lines = vec![header_line(0, thread, serde_json::json!({}))];
+        lines.extend(turn_lines(1, "first question", "first answer"));
+        lines.extend(turn_lines(5, "second question", "second answer"));
+        let name = format!("rollout-2026-09-21T10-00-00-{thread}.jsonl");
+        write_compressed_rollout(&sessions_dir, &name, &lines);
+        let file = sessions_dir
+            .join("2026")
+            .join("09")
+            .join("21")
+            .join(format!("{name}.zst"));
+        let bytes_before = fs::read(&file).expect("read");
+        let modified_before = fs::metadata(&file).and_then(|m| m.modified()).ok();
+
+        let parser = CodexParser::with_base_dir(sessions_dir.clone());
+        let listed = parser.list_conversations().expect("list");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].id, thread);
+        assert!(listed[0].message_count > 0);
+        let detail = parser.get_conversation(thread).expect("opens");
+        assert_eq!(
+            rendered_texts(&detail),
+            vec![
+                "first question",
+                "first answer",
+                "second question",
+                "second answer"
+            ]
+        );
+
+        assert_eq!(fs::read(&file).expect("read"), bytes_before, "untouched");
+        assert_eq!(
+            fs::metadata(&file).and_then(|m| m.modified()).ok(),
+            modified_before
+        );
+        let on_disk: Vec<String> = walkdir::WalkDir::new(&sessions_dir)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(on_disk, vec![format!("{name}.zst")], "nothing written");
+    }
+
+    /// A fork codex compressed points at its parent's rollout, plain or
+    /// compressed itself, and inherits its history up to the cut either way.
+    #[test]
+    fn a_compressed_fork_inherits_a_plain_or_a_compressed_parent() {
+        for parent_compressed in [false, true] {
+            let temp_dir = tempfile::tempdir().expect("create temp dir");
+            let sessions_dir = temp_dir.path().join("sessions");
+            let parent = "01a0eb00-0000-7000-8000-000000000001";
+            let child = "01a0eb01-0000-7000-8000-000000000002";
+            let parent_lines = vec![
+                header_line(0, parent, serde_json::json!({})),
+                prompt_line(1, "p1"),
+                prompt_line(2, "p2, after the fork point"),
+            ];
+            let forked = vec![
+                header_line(
+                    2,
+                    child,
+                    serde_json::json!({
+                        "forked_from_id": parent,
+                        "forked_from_ordinal_exclusive": 2,
+                        "history_base": history_base(parent, &parent_lines, 2)
+                    }),
+                ),
+                prompt_line(3, "c3"),
+            ];
+            let parent_name = format!("rollout-2026-09-21T10-00-00-{parent}.jsonl");
+            if parent_compressed {
+                write_compressed_rollout(&sessions_dir, &parent_name, &parent_lines);
+            } else {
+                write_rollout(&sessions_dir, &parent_name, &parent_lines);
+            }
+            write_compressed_rollout(
+                &sessions_dir,
+                &format!("rollout-2026-09-21T10-01-00-{child}.jsonl"),
+                &forked,
+            );
+
+            let parser = CodexParser::with_base_dir(sessions_dir);
+            let detail = parser.get_conversation(child).expect("fork parses");
+            assert_eq!(
+                rendered_texts(&detail),
+                vec!["p1", "c3"],
+                "parent compressed: {parent_compressed}"
+            );
+            let mut listed: Vec<String> = parser
+                .list_conversations()
+                .expect("list")
+                .into_iter()
+                .map(|summary| summary.id)
+                .collect();
+            listed.sort();
+            assert_eq!(listed, vec![parent.to_string(), child.to_string()]);
+        }
+    }
+
+    /// A rollout on disk both ways (codex wrote a compressed one out again) is
+    /// listed once and read from the plain file, the one codex writes to.
+    #[test]
+    fn a_plain_rollout_wins_over_its_compressed_copy() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let thread = "01a0ec00-0000-7000-8000-000000000001";
+        let name = format!("rollout-2026-09-21T10-00-00-{thread}.jsonl");
+        let older = vec![
+            header_line(0, thread, serde_json::json!({})),
+            prompt_line(1, "q1"),
+        ];
+        let mut newer = older.clone();
+        newer.push(prompt_line(2, "q2, written since"));
+        write_compressed_rollout(&sessions_dir, &name, &older);
+        write_rollout(&sessions_dir, &name, &newer);
+
+        let parser = CodexParser::with_base_dir(sessions_dir);
+        let listed = parser.list_conversations().expect("list");
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        let detail = parser.get_conversation(thread).expect("opens");
+        assert_eq!(rendered_texts(&detail), vec!["q1", "q2, written since"]);
+    }
+
+    #[test]
+    fn only_a_compressed_copy_with_its_plain_file_beside_it_is_dropped() {
+        let paths = vec![
+            PathBuf::from("/s/a/rollout-1-x.jsonl.zst"),
+            PathBuf::from("/s/a/rollout-1-x.jsonl"),
+            PathBuf::from("/s/b/rollout-1-y.jsonl.zst"),
+            PathBuf::from("/s/b/rollout-1-z.jsonl"),
+        ];
+        assert_eq!(
+            super::prefer_plain_rollouts(paths),
+            vec![
+                PathBuf::from("/s/a/rollout-1-x.jsonl"),
+                PathBuf::from("/s/b/rollout-1-y.jsonl.zst"),
+                PathBuf::from("/s/b/rollout-1-z.jsonl"),
+            ]
+        );
+    }
+
+    /// Manual check against a real Codex home, read-only: every thread named
+    /// in `CODEG_CODEX_CHECK_THREADS` (comma-separated) is opened from
+    /// `CODEG_CODEX_CHECK_HOME` and its turn count printed.
+    /// `CODEG_CODEX_CHECK_HOME=… CODEG_CODEX_CHECK_THREADS=… cargo test --lib
+    /// real_codex_threads_open -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_codex_threads_open() {
+        let (Some(home), Some(threads)) = (
+            env::var_os("CODEG_CODEX_CHECK_HOME"),
+            env::var("CODEG_CODEX_CHECK_THREADS").ok(),
+        ) else {
+            eprintln!("CODEG_CODEX_CHECK_HOME / CODEG_CODEX_CHECK_THREADS unset; skipping");
+            return;
+        };
+        let parser = CodexParser::with_base_dir(PathBuf::from(home).join("sessions"));
+        let mut opened = 0;
+        let threads: Vec<&str> = threads.split(',').map(str::trim).collect();
+        for thread in &threads {
+            match parser.get_conversation(thread) {
+                Ok(detail) => {
+                    let turns = detail.turns.len();
+                    if turns > 0 {
+                        opened += 1;
+                    }
+                    eprintln!("{thread}: {turns} turns, title {:?}", detail.summary.title);
+                }
+                Err(e) => eprintln!("{thread}: {e}"),
+            }
+        }
+        eprintln!("{opened} of {} threads open with turns", threads.len());
+    }
+
     /// The import picker offers back the conversations codeg deleted, whose
     /// threads it archived: only those threads, each from its newest rollout,
     /// under the name codeg gave it.
@@ -8578,7 +8832,7 @@ mod tests {
             )),
             Some(("2026-09-21T10-05-00".into(), thread.into(), revert.into()))
         );
-        // A rollout codex stored compressed, as it does in `archived_sessions/`.
+        // A rollout codex stored compressed, as it does with quiet threads.
         assert_eq!(
             parsed(format!("rollout-2026-09-21T10-00-00-{thread}.jsonl.zst")),
             Some(("2026-09-21T10-00-00".into(), thread.into(), thread.into()))
