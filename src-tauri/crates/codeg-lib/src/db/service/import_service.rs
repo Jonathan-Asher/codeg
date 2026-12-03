@@ -552,6 +552,61 @@ pub(crate) async fn sync_imported_sessions(
     refreshed
 }
 
+/// Add the archived Codex threads of conversations codeg deleted to a listing
+/// of local sessions, so the import picker can offer them back like any other
+/// deleted conversation.
+///
+/// Deleting a Codex conversation archives its thread in Codex
+/// (`acp::codex_threads`), which moves the rollout to `archived_sessions/`,
+/// where no parser listing looks: an archived thread is off Codex's own lists,
+/// and off codeg's. Only the threads codeg holds a deleted conversation for
+/// come back here; one archived in the Codex app stays out of the picker, as
+/// before. Restoring one unarchives it ([`import_one`]).
+pub(crate) async fn add_archived_codex_sessions(
+    conn: &DatabaseConnection,
+    envs: &AgentEnvs,
+    summaries: &mut Vec<(AgentType, ConversationSummary)>,
+) {
+    let deleted = match conversation::Entity::find()
+        .filter(conversation::Column::AgentType.eq(agent_type_db_str(&AgentType::Codex)))
+        .filter(conversation::Column::DeletedAt.is_not_null())
+        .filter(conversation::Column::ParentId.is_null())
+        .filter(conversation::Column::ExternalId.is_not_null())
+        .all(conn)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("Could not read deleted Codex conversations: {e}");
+            return;
+        }
+    };
+    let listed: HashSet<&str> = summaries
+        .iter()
+        .filter(|(agent_type, _)| *agent_type == AgentType::Codex)
+        .map(|(_, summary)| summary.id.as_str())
+        .collect();
+    let wanted: HashSet<String> = deleted
+        .into_iter()
+        .filter_map(|row| row.external_id)
+        .filter(|id| !listed.contains(id.as_str()))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let env = envs.get(AgentType::Codex);
+    let archived = tokio::task::spawn_blocking(move || {
+        crate::parsers::codex::CodexParser::for_env(&env).archived_summaries(&wanted)
+    })
+    .await
+    .unwrap_or_default();
+    summaries.extend(
+        archived
+            .into_iter()
+            .map(|summary| (AgentType::Codex, summary)),
+    );
+}
+
 /// Insert a brand-new conversation, or — when it already exists — refresh it in
 /// place from the freshly parsed session file (see [`refresh_existing`]). A
 /// soft-deleted row is restored first when `deleted` says so (see
@@ -610,6 +665,17 @@ async fn import_one(
         if restoring {
             won_restore =
                 conversation_service::restore_soft_deleted(conn, existing.id, folder_id).await?;
+            // Deleting a Codex conversation archived its thread in Codex
+            // (`acp::codex_threads`): bring it back, or the restored
+            // conversation could not be resumed. A thread that was never
+            // archived is left as it is.
+            if won_restore && *agent_type == AgentType::Codex {
+                crate::acp::codex_threads::request(
+                    conn,
+                    &summary.id,
+                    crate::acp::codex_threads::ThreadChange::Unarchive,
+                );
+            }
             // Bring the in-memory model in line with what the UPDATE just
             // wrote, so `refresh_existing`'s mirrored guards (which read this
             // model, not the DB) see a live row and let the title/activity
@@ -1114,6 +1180,134 @@ mod tests {
         );
         assert_eq!(rows[0].updated_at, later, "adopts the newer activity");
         assert_eq!(rows[0].message_count, 9);
+    }
+
+    /// Deleting a Codex conversation archived its thread in Codex; restoring it
+    /// from the picker brings the thread back, once. Other agents' restores ask
+    /// Codex for nothing.
+    #[tokio::test]
+    async fn restoring_a_codex_conversation_unarchives_its_thread() {
+        use crate::acp::codex_threads::{tests::take_recorded, ThreadChange};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-import-codex").await;
+        let mut codex = summary("thread-1", Some("Investments"));
+        codex.agent_type = AgentType::Codex;
+        import_one_skip(&db.conn, folder, &AgentType::Codex, &codex)
+            .await
+            .expect("import");
+        let id = find_id(&db.conn, "thread-1").await;
+        conversation_service::soft_delete(&db.conn, id)
+            .await
+            .expect("soft delete");
+        import_one_skip(&db.conn, folder, &AgentType::ClaudeCode, &summary("ext-1", None))
+            .await
+            .expect("import");
+        let claude = find_id(&db.conn, "ext-1").await;
+        conversation_service::soft_delete(&db.conn, claude)
+            .await
+            .expect("soft delete");
+        take_recorded();
+
+        let restore = |agent_type: AgentType, summary: ConversationSummary| {
+            let conn = db.conn.clone();
+            async move {
+                import_one(
+                    &conn,
+                    folder,
+                    &agent_type,
+                    &summary,
+                    DeletedPolicy::Restore,
+                    &HashSet::new(),
+                )
+                .await
+                .expect("restore")
+            }
+        };
+        assert_eq!(
+            restore(AgentType::Codex, codex.clone()).await,
+            ImportOutcome::Restored
+        );
+        assert_eq!(
+            take_recorded(),
+            vec![("thread-1".to_string(), ThreadChange::Unarchive)]
+        );
+
+        restore(AgentType::Codex, codex).await;
+        assert_eq!(
+            restore(AgentType::ClaudeCode, summary("ext-1", None)).await,
+            ImportOutcome::Restored
+        );
+        assert!(
+            take_recorded().is_empty(),
+            "a live row, and a Claude Code one, ask Codex for nothing"
+        );
+    }
+
+    /// The picker lists the archived threads of deleted Codex conversations,
+    /// and no other archived thread.
+    #[tokio::test]
+    async fn the_archived_threads_of_deleted_codex_conversations_are_listed() {
+        let home = tempfile::tempdir().expect("codex home");
+        let archived_dir = home.path().join("archived_sessions");
+        std::fs::create_dir_all(&archived_dir).expect("archived dir");
+        std::fs::create_dir_all(home.path().join("sessions")).expect("sessions dir");
+        let deleted = "01a0e900-0000-7000-8000-000000000001";
+        let archived_in_codex = "01a0e901-0000-7000-8000-000000000002";
+        for thread in [deleted, archived_in_codex] {
+            std::fs::write(
+                archived_dir.join(format!("rollout-2026-09-21T10-00-00-{thread}.jsonl")),
+                format!(
+                    "{}\n{}\n",
+                    serde_json::json!({
+                        "timestamp": "2026-09-21T02:00:00.000Z",
+                        "type": "session_meta",
+                        "payload": {"id": thread, "cwd": "/tmp/work"}
+                    }),
+                    serde_json::json!({
+                        "timestamp": "2026-09-21T02:00:01.000Z",
+                        "type": "event_msg",
+                        "payload": {"type": "user_message", "message": "hello"}
+                    }),
+                ),
+            )
+            .expect("write rollout");
+        }
+        let mut envs = AgentEnvs::default();
+        envs.insert(
+            AgentType::Codex,
+            AgentEnv::with_overrides(&[(
+                "CODEX_HOME",
+                home.path().to_str().expect("utf-8 path"),
+            )]),
+        );
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/work").await;
+        let mut codex = summary(deleted, Some("Ibkr report (before edit)"));
+        codex.agent_type = AgentType::Codex;
+        import_one_skip(&db.conn, folder, &AgentType::Codex, &codex)
+            .await
+            .expect("import");
+        let id = find_id(&db.conn, deleted).await;
+
+        let mut summaries = Vec::new();
+        add_archived_codex_sessions(&db.conn, &envs, &mut summaries).await;
+        assert!(summaries.is_empty(), "a live conversation's thread is not added");
+
+        conversation_service::soft_delete(&db.conn, id)
+            .await
+            .expect("soft delete");
+        add_archived_codex_sessions(&db.conn, &envs, &mut summaries).await;
+        let listed: Vec<(AgentType, String)> = summaries
+            .iter()
+            .map(|(agent_type, summary)| (*agent_type, summary.id.clone()))
+            .collect();
+        assert_eq!(listed, vec![(AgentType::Codex, deleted.to_string())]);
+
+        // Already listed (the thread was unarchived since): not added twice.
+        add_archived_codex_sessions(&db.conn, &envs, &mut summaries).await;
+        assert_eq!(summaries.len(), 1);
     }
 
     #[tokio::test]

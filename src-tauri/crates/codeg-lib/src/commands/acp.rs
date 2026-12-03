@@ -12063,6 +12063,29 @@ pub(crate) async fn build_session_runtime_env(
     build_runtime_env_for_agent(db, agent_type, session_id, data_dir, false).await
 }
 
+/// The environment codeg launches Codex with, as far as Codex's own store of
+/// threads goes: the agent's settings and local config (where a `CODEX_HOME`
+/// moves the store) and the model provider codeg configured for it. Used to
+/// name and archive threads (`acp::codex_threads`) in a process that opens no
+/// session and runs no command, so it gets no git credential helper, and is
+/// not refused when Codex is turned off in settings: its threads still belong
+/// to the conversations codeg deletes or renames.
+pub(crate) async fn codex_store_env(
+    conn: &sea_orm::DatabaseConnection,
+) -> Result<BTreeMap<String, String>, AcpError> {
+    let setting = agent_setting_service::get_by_agent_type(conn, AgentType::Codex)
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?;
+    let local_config_json = load_agent_local_config_json(AgentType::Codex);
+    let mut runtime_env = build_runtime_env_from_setting(
+        AgentType::Codex,
+        setting.as_ref(),
+        local_config_json.as_deref(),
+    );
+    apply_model_provider_env(AgentType::Codex, setting.as_ref(), &mut runtime_env, conn).await;
+    Ok(runtime_env)
+}
+
 /// Settings may inspect Pi's local model catalog while the agent is disabled.
 /// Reuse the exact launch environment, bypassing only the connection permission
 /// gate; this path starts no ACP session and sends no prompt.

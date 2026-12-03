@@ -1471,6 +1471,8 @@ impl CliRunService {
                 {
                     tracing::warn!("[cli] run {}: could not name the fork: {e}", run.id);
                 }
+                crate::acp::codex_threads::name_thread_of(&self.db.conn, forked.conversation_id)
+                    .await;
                 crate::commands::conversations::emit_conversation_upsert(
                     &self.emitter,
                     &self.db.conn,

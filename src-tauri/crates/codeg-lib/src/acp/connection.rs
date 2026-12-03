@@ -3136,7 +3136,7 @@ fn npx_launch_extra_args(agent_type: AgentType) -> &'static [&'static str] {
     }
 }
 
-async fn build_agent(
+pub(crate) async fn build_agent(
     agent_type: AgentType,
     runtime_env: &BTreeMap<String, String>,
     cwd: &Path,
