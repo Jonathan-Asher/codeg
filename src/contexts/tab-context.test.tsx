@@ -2339,7 +2339,7 @@ describe("TabProvider tab groups", () => {
     })
     const movedGroup = groupOfId("conv-1-codex-2")
 
-    const blobRaw = localStorage.getItem("workspace:tab-groups:v1")
+    const blobRaw = localStorage.getItem("workspace:tab-groups:v2:local")
     expect(blobRaw).not.toBeNull()
     const blob = JSON.parse(blobRaw!) as {
       assignments: Record<string, string>
@@ -2376,7 +2376,9 @@ describe("TabProvider tab groups", () => {
     const draft = store().rawTabs.find((t) => t.conversationId == null)!
     expect(groupOfId(draft.id)).toBe(g1)
 
-    const blob = JSON.parse(localStorage.getItem("workspace:tab-groups:v1")!)
+    const blob = JSON.parse(
+      localStorage.getItem("workspace:tab-groups:v2:local")!
+    )
     expect(blob.drafts).toHaveLength(1)
     expect(blob.drafts[0]).toMatchObject({ id: draft.id, group: g1 })
     expect(blob.activeDraft).toBe(draft.id)
@@ -2409,7 +2411,7 @@ describe("TabProvider tab groups", () => {
     })
     const g1 = newLeafBeside(home)
     const draft = store().rawTabs.find((t) => t.conversationId == null)!
-    const goodBlob = localStorage.getItem("workspace:tab-groups:v1")!
+    const goodBlob = localStorage.getItem("workspace:tab-groups:v2:local")!
     // Unsent text in BOTH drafts' composers (per-tab keys).
     saveMessageInputDraftV2(buildNewConversationDraftStorageKey(draft.id), {
       type: "doc",
@@ -2431,7 +2433,7 @@ describe("TabProvider tab groups", () => {
     })
 
     // The on-disk layout is untouched, so the next good launch still restores it.
-    expect(localStorage.getItem("workspace:tab-groups:v1")).toBe(goodBlob)
+    expect(localStorage.getItem("workspace:tab-groups:v2:local")).toBe(goodBlob)
     // The unsent text survives.
     expect(
       loadMessageInputDraftV2(buildNewConversationDraftStorageKey(draft.id))
@@ -2546,11 +2548,13 @@ describe("TabProvider tab groups", () => {
       store().splitTab("conv-1-codex-2", "right", { move: true })
     })
     const movedGroup = groupOfId("conv-1-codex-2")
-    const blob = JSON.parse(localStorage.getItem("workspace:tab-groups:v1")!)
+    const blob = JSON.parse(
+      localStorage.getItem("workspace:tab-groups:v2:local")!
+    )
     delete blob.drafts
     delete blob.activeDraft
     first.unmount()
-    localStorage.setItem("workspace:tab-groups:v1", JSON.stringify(blob))
+    localStorage.setItem("workspace:tab-groups:v2:local", JSON.stringify(blob))
     act(() => {
       resetTabStore()
     })
@@ -2605,7 +2609,7 @@ describe("TabProvider tab groups", () => {
 
     expect(groupOfId(draft.id)).toBe(g1)
     const blob = JSON.parse(
-      localStorage.getItem("workspace:tab-groups:v1")!
+      localStorage.getItem("workspace:tab-groups:v2:local")!
     ) as { assignments: Record<string, string> }
     expect(blob.assignments["conv-1-codex-99"]).toBe(g1)
   })

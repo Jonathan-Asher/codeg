@@ -2899,12 +2899,11 @@ fn address_refusal(app: &AppHandle, raw: &str) -> Result<Url, AppCommandError> {
     Ok(url)
 }
 
-/// Whether a workspace window (`main` or a remote workspace) is open to take an
-/// agent's tab.
+/// Whether a workspace window (`main`, a remote workspace, or an extra window
+/// of either) is open to take an agent's tab.
 fn workspace_window_open(app: &AppHandle) -> bool {
     app.webview_windows().keys().any(|label| {
-        label == "main"
-            || label.starts_with(crate::commands::remote_workspace::REMOTE_WORKSPACE_LABEL_PREFIX)
+        crate::commands::workspace_window_kind::WorkspaceWindow::from_label(label).is_some()
     })
 }
 

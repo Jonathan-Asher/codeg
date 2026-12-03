@@ -57,11 +57,10 @@ const SESSION_KEY: &str = "workspace_windows_session";
 /// format to recognise this one by.
 const SESSION_VERSION: u32 = 1;
 
-/// Label of the local workspace window.
-pub const LOCAL_WORKSPACE_LABEL: &str = "main";
-
-/// Label prefix of the remote workspace windows; the connection id follows.
-pub const REMOTE_WORKSPACE_LABEL_PREFIX: &str = "remote-workspace-";
+pub use crate::commands::workspace_window_kind::{
+    WorkspaceWindow, LOCAL_EXTRA_LABEL_PREFIX, LOCAL_WORKSPACE_LABEL,
+    REMOTE_WORKSPACE_LABEL_PREFIX, WINDOW_ID_PARAM,
+};
 
 /// Sent to `main` once a remote workspace that could not be reopened has been
 /// parked for it. Carries nothing: the failures are taken with
@@ -69,39 +68,6 @@ pub const REMOTE_WORKSPACE_LABEL_PREFIX: &str = "remote-workspace-";
 /// listening loses nothing. Mirrored by `WORKSPACE_RESTORE_FAILED_EVENT` in
 /// `src/lib/workspace-restore.ts`.
 pub const RESTORE_FAILED_EVENT: &str = "workspace://restore-failed";
-
-/// A workspace window, as the stored list names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum WorkspaceWindow {
-    /// `main`.
-    Local,
-    /// The window of one saved remote connection.
-    Remote { connection_id: i32 },
-}
-
-impl WorkspaceWindow {
-    /// The workspace window `label` names, if it names one.
-    pub fn from_label(label: &str) -> Option<Self> {
-        if label == LOCAL_WORKSPACE_LABEL {
-            return Some(Self::Local);
-        }
-        let id = label.strip_prefix(REMOTE_WORKSPACE_LABEL_PREFIX)?;
-        let connection_id: i32 = id.parse().ok()?;
-        // Only the spelling `label()` produces: `+3` and `03` parse, but no
-        // window of this app is called that.
-        (connection_id.to_string() == id).then_some(Self::Remote { connection_id })
-    }
-
-    pub fn label(self) -> String {
-        match self {
-            Self::Local => LOCAL_WORKSPACE_LABEL.to_string(),
-            Self::Remote { connection_id } => {
-                format!("{REMOTE_WORKSPACE_LABEL_PREFIX}{connection_id}")
-            }
-        }
-    }
-}
 
 /// A remote workspace that was open at the last quit and did not come back.
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +126,9 @@ struct RestorePlan {
     show_local: bool,
     /// Remote connections to reopen, least recently focused first.
     remotes: Vec<i32>,
+    /// Extra windows to reopen (local ones, and those of remote connections
+    /// that still exist), least recently focused first.
+    extras: Vec<WorkspaceWindow>,
     /// The window to leave in front once everything is back.
     front: WorkspaceWindow,
 }
@@ -178,21 +147,26 @@ fn plan_restore(
     let restorable: Vec<WorkspaceWindow> = remembered
         .iter()
         .copied()
-        .filter(|window| match window {
-            WorkspaceWindow::Local => true,
-            WorkspaceWindow::Remote { connection_id } => connection_exists(*connection_id),
+        .filter(|window| match window.connection_id() {
+            None => true,
+            Some(connection_id) => connection_exists(connection_id),
         })
         .collect();
     let remotes: Vec<i32> = restorable
         .iter()
         .filter_map(|window| match window {
             WorkspaceWindow::Remote { connection_id } => Some(*connection_id),
-            WorkspaceWindow::Local => None,
+            _ => None,
         })
+        .collect();
+    let extras: Vec<WorkspaceWindow> = restorable
+        .iter()
+        .copied()
+        .filter(|window| window.window_id().is_some())
         .collect();
     let show_local = local_requested
         || !local_can_hide
-        || remotes.is_empty()
+        || (remotes.is_empty() && extras.is_empty())
         || restorable.contains(&WorkspaceWindow::Local);
     let front = if local_requested {
         WorkspaceWindow::Local
@@ -202,6 +176,7 @@ fn plan_restore(
     RestorePlan {
         show_local,
         remotes,
+        extras,
         front,
     }
 }
@@ -467,10 +442,41 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             }
         }
         tauri::WindowEvent::Destroyed => {
-            record(window.app_handle(), |state| state.mark_closed(workspace));
+            let app = window.app_handle();
+            // Not a close once the quit has begun: the window comes back at the
+            // next launch, its tabs with it.
+            let closed_by_user = app
+                .try_state::<WorkspaceWindowSession>()
+                .map(|session| !session.lock().frozen)
+                .unwrap_or(true);
+            record(app, |state| state.mark_closed(workspace));
+            if workspace.window_id().is_some() {
+                take_handoff(&workspace.label());
+            }
+            let payload = WindowClosed {
+                label: workspace.label(),
+                closed_by_user,
+            };
+            if let Err(err) = app.emit(WINDOW_CLOSED_EVENT, payload) {
+                tracing::warn!("[workspace-windows] failed to announce a closed window: {err}");
+            }
         }
         _ => {}
     }
+}
+
+/// Sent to every webview when a workspace window is destroyed: the others
+/// forget what it showed, and drop an extra window's device-local records when
+/// the user closed it. Mirrored by `WINDOW_CLOSED_EVENT` in
+/// `src/components/workspace/workspace-window-bridge.tsx`.
+pub const WINDOW_CLOSED_EVENT: &str = "workspace://window-closed";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowClosed {
+    label: String,
+    /// False when the window went down with a quit (it comes back).
+    closed_by_user: bool,
 }
 
 /// Write the final list, and stop recording: the windows about to go away are
@@ -497,6 +503,8 @@ pub struct Restore {
     plan: RestorePlan,
     /// The remote connections to reopen, in `plan.remotes` order.
     connections: Vec<RemoteWorkspaceConnectionInfo>,
+    /// The connections the remote extra windows in `plan.extras` show.
+    extra_connections: HashMap<i32, RemoteWorkspaceConnectionInfo>,
 }
 
 impl Restore {
@@ -520,6 +528,7 @@ impl Restore {
             RestorePlan {
                 show_local: true,
                 remotes: Vec::new(),
+                extras: Vec::new(),
                 front: WorkspaceWindow::Local,
             },
         );
@@ -572,7 +581,7 @@ pub async fn load_restore(
     let mut connections: HashMap<i32, RemoteWorkspaceConnectionInfo> = HashMap::new();
     if remembered
         .iter()
-        .any(|window| matches!(window, WorkspaceWindow::Remote { .. }))
+        .any(|window| window.connection_id().is_some())
     {
         match remote_workspace_connection_service::list(conn).await {
             Ok(list) => {
@@ -589,12 +598,22 @@ pub async fn load_restore(
         local_requested,
         local_can_hide,
     );
+    let extra_connections = plan
+        .extras
+        .iter()
+        .filter_map(|window| window.connection_id())
+        .filter_map(|id| connections.get(&id).map(|c| (id, c.clone())))
+        .collect();
     let connections = plan
         .remotes
         .iter()
         .filter_map(|id| connections.remove(id))
         .collect();
-    Restore { plan, connections }
+    Restore {
+        plan,
+        connections,
+        extra_connections,
+    }
 }
 
 /// Start reopening what `restore` lists. Called by the setup hook once `main`
@@ -603,7 +622,12 @@ pub fn begin_restore(app: &AppHandle, restore: Restore) {
     let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
         return;
     };
-    let Restore { plan, connections } = restore;
+    let Restore {
+        plan,
+        connections,
+        extra_connections,
+    } = restore;
+    let extras = plan.extras.clone();
     {
         let mut state = session.lock();
         if plan.show_local {
@@ -614,24 +638,27 @@ pub fn begin_restore(app: &AppHandle, restore: Restore) {
             .map(|connection| WorkspaceWindow::Remote {
                 connection_id: connection.id,
             })
+            .chain(extras.iter().copied())
             .collect();
-        state.restoring = !connections.is_empty();
+        state.restoring = !state.pending.is_empty();
         state.restore_front = Some(plan.front);
     }
-    if connections.is_empty() {
+    if connections.is_empty() && extras.is_empty() {
         session.lock().complete_restore();
         schedule_write(app);
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        reopen_remote_windows(&app, connections, plan.front).await;
+        reopen_remote_windows(&app, connections, extras, extra_connections, plan.front).await;
     });
 }
 
 async fn reopen_remote_windows(
     app: &AppHandle,
     connections: Vec<RemoteWorkspaceConnectionInfo>,
+    extras: Vec<WorkspaceWindow>,
+    extra_connections: HashMap<i32, RemoteWorkspaceConnectionInfo>,
     front: WorkspaceWindow,
 ) {
     let mut failures = Vec::new();
@@ -662,7 +689,54 @@ async fn reopen_remote_windows(
             });
         }
     }
+    // The extra windows, after the primaries they belong with. Like a remote
+    // primary, a remote extra is built without asking its server first.
+    for window in extras {
+        let connection = window
+            .connection_id()
+            .and_then(|id| extra_connections.get(&id));
+        if let Err(error) = reopen_extra_window(app, window, connection) {
+            if app.get_webview_window(&window.label()).is_some() {
+                continue;
+            }
+            tracing::warn!(
+                "[workspace-windows] could not reopen {}: {} {}",
+                window.label(),
+                error.message,
+                error.detail.as_deref().unwrap_or_default()
+            );
+            if let Some(connection) = connection {
+                failures.push(WorkspaceRestoreFailure {
+                    connection_id: connection.id,
+                    name: connection.name.clone(),
+                    error,
+                });
+            }
+        }
+    }
     finish_restore(app, front, failures);
+}
+
+fn reopen_extra_window(
+    app: &AppHandle,
+    window: WorkspaceWindow,
+    connection: Option<&RemoteWorkspaceConnectionInfo>,
+) -> Result<(), AppCommandError> {
+    if let Some(session) = app.try_state::<WorkspaceWindowSession>() {
+        if !session.lock().should_reopen(window) {
+            return Ok(());
+        }
+    }
+    if app.get_webview_window(&window.label()).is_some() {
+        return Ok(());
+    }
+    if window.connection_id().is_some() && connection.is_none() {
+        return Err(AppCommandError::not_found(format!(
+            "Remote connection for {} not found",
+            window.label()
+        )));
+    }
+    build_extra_window(app, window, connection, ExtraPlacement::Remembered, false)
 }
 
 fn reopen_remote_window(
@@ -846,7 +920,8 @@ pub(crate) fn ensure_main_window(app: &AppHandle, workspace_path: &Path, visible
         .title("Codeg")
         .inner_size(1260.0, 860.0)
         .min_inner_size(400.0, 600.0)
-        .visible(visible);
+        .visible(visible)
+        .on_document_title_changed(follow_document_title);
     let builder = windows::apply_platform_window_style(builder);
     // The workspace title bar is taller than the shared default (it hosts
     // the tab strips), so nudge the native macOS traffic lights down to
@@ -895,7 +970,7 @@ pub(crate) fn show_local_workspace_window(app: &AppHandle) {
 /// count by name rather than trusting it to have left the window registry
 /// already.
 pub(crate) fn resurface_main_if_stranded(app: &AppHandle, closed: &str) {
-    let remaining = remote_workspace_windows(app)
+    let remaining = other_workspace_windows(app)
         .iter()
         .filter(|(label, _)| label != closed)
         .count();
@@ -917,15 +992,26 @@ pub async fn show_local_workspace(app: AppHandle) -> Result<(), AppCommandError>
     Ok(())
 }
 
-/// The open remote workspace windows, ordered by label.
-fn remote_workspace_windows(app: &AppHandle) -> Vec<(String, tauri::WebviewWindow)> {
+/// The open workspace windows other than `main` — remote ones and extra
+/// ones — ordered by label.
+fn other_workspace_windows(app: &AppHandle) -> Vec<(String, tauri::WebviewWindow)> {
     let mut open: Vec<_> = app
         .webview_windows()
         .into_iter()
-        .filter(|(label, _)| label.starts_with(REMOTE_WORKSPACE_LABEL_PREFIX))
+        .filter(|(label, _)| {
+            WorkspaceWindow::from_label(label).is_some_and(WorkspaceWindow::is_other_than_main)
+        })
         .collect();
     open.sort_by(|(a, _), (b, _)| a.cmp(b));
     open
+}
+
+/// Whether any workspace window other than `main` is open: closing `main`
+/// then closes only `main`, and the app keeps running for the others.
+pub(crate) fn other_workspace_windows_open(app: &AppHandle) -> bool {
+    app.webview_windows().keys().any(|label| {
+        WorkspaceWindow::from_label(label).is_some_and(WorkspaceWindow::is_other_than_main)
+    })
 }
 
 fn presence(window: &tauri::WebviewWindow) -> WindowPresence {
@@ -937,6 +1023,508 @@ fn presence(window: &tauri::WebviewWindow) -> WindowPresence {
     } else {
         WindowPresence::Hidden
     }
+}
+
+// ---------------------------------------------------------------------------
+// Extra windows: several windows of one workspace, each with its own tabs.
+// ---------------------------------------------------------------------------
+
+/// Where a new extra window goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ExtraPlacement {
+    /// Back where it was at the last quit: the window-state plugin restores
+    /// its bounds, which it keeps by label, as the window is built.
+    Remembered,
+    /// At this spot (logical screen coordinates, top-left origin), with this
+    /// size: a tab dropped outside every window, or one cascaded from the
+    /// window it was opened from.
+    At {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+}
+
+/// The default size of a workspace window, as `main` and the remote windows
+/// are built.
+const WORKSPACE_WINDOW_SIZE: (f64, f64) = (1260.0, 860.0);
+
+/// How far a new window sits from the one it was opened from, so both stay
+/// visible and the new one reads as its child.
+const CASCADE_OFFSET: f64 = 28.0;
+
+/// Where a window lands relative to a tab dropped at the cursor: the cursor
+/// over its tab strip, a little in from the left.
+const DROP_OFFSET: (f64, f64) = (160.0, 18.0);
+
+/// Copy a workspace page's `document.title` into the native title — what the
+/// Window menu, ⌘`, Mission Control and the Dock list. The page names the tab
+/// in front, its folder and its server (`src/lib/workspace-window-title.ts`),
+/// so two windows of the same workspace read apart.
+pub(crate) fn follow_document_title(window: tauri::WebviewWindow, title: String) {
+    if !title.trim().is_empty() {
+        let _ = window.set_title(&title);
+    }
+}
+
+/// Build the extra window `window` (an extra window of the local workspace or
+/// of `connection`). No health check for a remote one: its transport recovers
+/// and reports an unreachable server itself, as the primary window's does.
+pub(crate) fn build_extra_window(
+    app: &AppHandle,
+    window: WorkspaceWindow,
+    connection: Option<&RemoteWorkspaceConnectionInfo>,
+    placement: ExtraPlacement,
+    focus: bool,
+) -> Result<(), AppCommandError> {
+    debug_assert!(window.window_id().is_some());
+    let label = window.label();
+    let mut route = window.route();
+    let instance_id =
+        connection.map(|_| crate::commands::remote_workspace::new_remote_window_instance_id());
+    if let Some(id) = &instance_id {
+        route.push_str(&format!("&remoteWindowId={id}"));
+    }
+    let title = match connection {
+        Some(connection) => format!("Codeg - {}", connection.name),
+        None => "Codeg".to_string(),
+    };
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(route.into()))
+        .title(title)
+        .min_inner_size(400.0, 600.0)
+        .focused(focus)
+        .on_document_title_changed(follow_document_title);
+    let builder = match placement {
+        ExtraPlacement::Remembered => builder
+            .inner_size(WORKSPACE_WINDOW_SIZE.0, WORKSPACE_WINDOW_SIZE.1)
+            .center(),
+        ExtraPlacement::At {
+            x,
+            y,
+            width,
+            height,
+        } => builder.inner_size(width, height).position(x, y),
+    };
+    let builder = windows::apply_platform_window_style(builder);
+    #[cfg(target_os = "macos")]
+    let builder =
+        builder.traffic_light_position(windows::workspace_window_traffic_light_position());
+    let built = builder
+        .build()
+        .map_err(|e| AppCommandError::window("Failed to open a workspace window", e.to_string()))?;
+    if let Some(instance_id) = instance_id {
+        if let Some(proxy) =
+            app.try_state::<std::sync::Arc<crate::commands::remote_proxy::RemoteProxyState>>()
+        {
+            proxy
+                .inner()
+                .register_window_instance_cleanup(&built, instance_id);
+        }
+    }
+    windows::post_window_setup(&built);
+    if focus {
+        note_shown(app, &label);
+    } else {
+        note_opened(app, window);
+    }
+    Ok(())
+}
+
+/// Tabs parked for a window that is being built to hold them, by its label,
+/// until its page takes them ([`take_workspace_window_handoff`]). Opaque here:
+/// the pages agree on the shape (`TabTransfer`, `src/lib/window-handoff.ts`).
+static HANDOFFS: Mutex<Option<HashMap<String, serde_json::Value>>> = Mutex::new(None);
+
+fn park_handoff(label: &str, handoff: serde_json::Value) {
+    let mut parked = HANDOFFS.lock().unwrap_or_else(|e| e.into_inner());
+    parked
+        .get_or_insert_with(HashMap::new)
+        .insert(label.to_string(), handoff);
+}
+
+fn take_handoff(label: &str) -> Option<serde_json::Value> {
+    let mut parked = HANDOFFS.lock().unwrap_or_else(|e| e.into_inner());
+    parked.as_mut().and_then(|map| map.remove(label))
+}
+
+/// Draw an id for a new extra window: never 0, never one a window or the
+/// remembered list already uses.
+fn draw_window_id(taken: impl Fn(u32) -> bool) -> u32 {
+    loop {
+        let id: u32 = rand::random();
+        if id != 0 && !taken(id) {
+            return id;
+        }
+    }
+}
+
+/// A point on screen, in logical pixels from the top-left of the primary
+/// display.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub struct ScreenPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Where a new window opened from `source` goes: at `at` (a tab dropped
+/// there) with the cursor over its tab strip, else cascaded from `source`;
+/// the size of `source` either way. Positions never go above or left of the
+/// screen's origin.
+fn placement_from(
+    source_origin: Option<(f64, f64)>,
+    source_size: Option<(f64, f64)>,
+    at: Option<ScreenPoint>,
+) -> ExtraPlacement {
+    let (width, height) = source_size.unwrap_or(WORKSPACE_WINDOW_SIZE);
+    let (x, y) = match (at, source_origin) {
+        (Some(at), _) => (at.x - DROP_OFFSET.0, at.y - DROP_OFFSET.1),
+        (None, Some((x, y))) => (x + CASCADE_OFFSET, y + CASCADE_OFFSET),
+        (None, None) => return ExtraPlacement::Remembered,
+    };
+    ExtraPlacement::At {
+        x: x.max(0.0),
+        y: y.max(0.0),
+        width,
+        height,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedWorkspaceWindow {
+    pub label: String,
+    pub window_id: u32,
+}
+
+/// Open a new workspace window of the local workspace (`remote_connection_id`
+/// `None`) or of a saved remote connection, holding `handoff` — the tabs being
+/// moved into it, taken by its page with [`take_workspace_window_handoff`] —
+/// or nothing (Window › New Window). `at`: where a tab was dropped; the window
+/// cascades from the calling window otherwise.
+#[tauri::command]
+pub async fn open_workspace_window(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    remote_connection_id: Option<i32>,
+    handoff: Option<serde_json::Value>,
+    at: Option<ScreenPoint>,
+) -> Result<OpenedWorkspaceWindow, AppCommandError> {
+    let connection = match remote_connection_id {
+        None => None,
+        Some(id) => {
+            let db = app
+                .try_state::<AppDatabase>()
+                .ok_or_else(|| AppCommandError::not_found("Database is not ready"))?;
+            let connection = remote_workspace_connection_service::get(&db.conn, id)
+                .await
+                .map_err(AppCommandError::db)?
+                .ok_or_else(|| {
+                    AppCommandError::not_found(format!("Remote connection {id} not found"))
+                })?;
+            Some(connection)
+        }
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let source_origin = window
+        .outer_position()
+        .ok()
+        .map(|p| (p.x as f64 / scale, p.y as f64 / scale));
+    let source_size = window
+        .inner_size()
+        .ok()
+        .map(|s| (s.width as f64 / scale, s.height as f64 / scale));
+    let placement = placement_from(source_origin, source_size, at);
+    open_extra_window(&app, connection.as_ref(), handoff, placement)
+}
+
+/// Draw an id, park the handoff, build the window in front.
+pub(crate) fn open_extra_window(
+    app: &AppHandle,
+    connection: Option<&RemoteWorkspaceConnectionInfo>,
+    handoff: Option<serde_json::Value>,
+    placement: ExtraPlacement,
+) -> Result<OpenedWorkspaceWindow, AppCommandError> {
+    let remembered: Vec<WorkspaceWindow> = app
+        .try_state::<WorkspaceWindowSession>()
+        .map(|session| session.lock().snapshot())
+        .unwrap_or_default();
+    let window_id = draw_window_id(|id| {
+        remembered.iter().any(|w| w.window_id() == Some(id))
+            || app
+                .get_webview_window(&WorkspaceWindow::extra(connection.map(|c| c.id), id).label())
+                .is_some()
+    });
+    let window = WorkspaceWindow::extra(connection.map(|c| c.id), window_id);
+    let label = window.label();
+    if let Some(handoff) = handoff {
+        park_handoff(&label, handoff);
+    }
+    if let Err(err) = build_extra_window(app, window, connection, placement, true) {
+        take_handoff(&label);
+        return Err(err);
+    }
+    Ok(OpenedWorkspaceWindow { label, window_id })
+}
+
+/// Take the tabs the calling window was opened to hold (once). `None` for a
+/// window opened empty, or reopened at launch.
+#[tauri::command]
+pub fn take_workspace_window_handoff(window: tauri::WebviewWindow) -> Option<serde_json::Value> {
+    take_handoff(window.label())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedWorkspaceWindow {
+    pub label: String,
+    pub remote_connection_id: Option<i32>,
+    pub window_id: Option<u32>,
+}
+
+/// The workspace windows that exist — open, or remembered and still being
+/// reopened by this launch. A page drops the device-local records of extra
+/// windows that are not listed.
+#[tauri::command]
+pub fn list_workspace_windows(app: AppHandle) -> Vec<ListedWorkspaceWindow> {
+    let mut windows: Vec<WorkspaceWindow> = app
+        .try_state::<WorkspaceWindowSession>()
+        .map(|session| session.lock().snapshot())
+        .unwrap_or_default();
+    for label in app.webview_windows().keys() {
+        if let Some(window) = WorkspaceWindow::from_label(label) {
+            if !windows.contains(&window) {
+                windows.push(window);
+            }
+        }
+    }
+    windows
+        .into_iter()
+        .map(|window| ListedWorkspaceWindow {
+            label: window.label(),
+            remote_connection_id: window.connection_id(),
+            window_id: window.window_id(),
+        })
+        .collect()
+}
+
+/// Bring the workspace window `label` forward: the window that already shows
+/// a session someone opened elsewhere, or the one a tab was moved into.
+#[tauri::command]
+pub fn focus_workspace_window(app: AppHandle, label: String) -> Result<(), AppCommandError> {
+    if WorkspaceWindow::from_label(&label).is_none() {
+        return Err(AppCommandError::invalid_input(format!(
+            "{label} is not a workspace window"
+        )));
+    }
+    if app.get_webview_window(&label).is_none() {
+        return Err(AppCommandError::not_found(format!("{label} is not open")));
+    }
+    windows::show_and_focus_window(&app, &label);
+    Ok(())
+}
+
+/// What is under the cursor where a tab was released outside its window.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TabDropTarget {
+    /// A workspace window of the same server: it takes the tab. The point is
+    /// in its client coordinates, logical pixels; the page scales them by its
+    /// zoom with `scale_factor`.
+    #[serde(rename_all = "camelCase")]
+    Window {
+        label: String,
+        client_x: f64,
+        client_y: f64,
+        scale_factor: f64,
+    },
+    /// No window of ours: a new one opens here (logical screen coordinates).
+    #[serde(rename_all = "camelCase")]
+    Outside { screen_x: f64, screen_y: f64 },
+    /// A workspace window of another server, which cannot show the tab.
+    #[serde(rename_all = "camelCase")]
+    OtherServer { label: String },
+    /// Back over the window it came from.
+    #[serde(rename = "self")]
+    Source,
+}
+
+/// A rectangle in logical screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScreenRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl ScreenRect {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+/// A visible workspace window a dropped tab could land in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DropCandidate {
+    pub window: WorkspaceWindow,
+    /// The whole window, frame included.
+    pub frame: ScreenRect,
+    /// Where its page's (0, 0) is.
+    pub content_origin: (f64, f64),
+    pub scale_factor: f64,
+}
+
+/// Decide where a tab released at `cursor` goes. Windows overlap, and the
+/// topmost one under the cursor wins: ranked by focus (`focus_order`, least
+/// recent first, the remembered list's order), a window never focused last.
+pub(crate) fn pick_drop_target(
+    source: WorkspaceWindow,
+    cursor: (f64, f64),
+    candidates: &[DropCandidate],
+    focus_order: &[WorkspaceWindow],
+) -> TabDropTarget {
+    let rank = |window: WorkspaceWindow| {
+        focus_order
+            .iter()
+            .position(|w| *w == window)
+            .map_or(-1, |i| i as i64)
+    };
+    let hit = candidates
+        .iter()
+        .filter(|c| c.frame.contains(cursor.0, cursor.1))
+        .max_by_key(|c| rank(c.window));
+    let Some(hit) = hit else {
+        return TabDropTarget::Outside {
+            screen_x: cursor.0,
+            screen_y: cursor.1,
+        };
+    };
+    if hit.window == source {
+        return TabDropTarget::Source;
+    }
+    if hit.window.connection_id() != source.connection_id() {
+        return TabDropTarget::OtherServer {
+            label: hit.window.label(),
+        };
+    }
+    TabDropTarget::Window {
+        label: hit.window.label(),
+        client_x: cursor.0 - hit.content_origin.0,
+        client_y: cursor.1 - hit.content_origin.1,
+        scale_factor: hit.scale_factor,
+    }
+}
+
+/// Where a tab the calling window's strip let go of outside the window lands:
+/// read from the cursor as the drag ends.
+///
+/// Positions are compared in logical pixels. That is the space the platform
+/// reports both in on macOS before scaling them to physical pixels — the
+/// cursor by the primary display's scale factor, a window by its own — so
+/// each is scaled back by the factor it was scaled with.
+#[tauri::command]
+pub fn resolve_tab_drop(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<TabDropTarget, AppCommandError> {
+    let source = WorkspaceWindow::from_label(window.label()).ok_or_else(|| {
+        AppCommandError::invalid_input(format!("{} is not a workspace window", window.label()))
+    })?;
+    let cursor = app
+        .cursor_position()
+        .map_err(|e| AppCommandError::window("Failed to read the cursor", e.to_string()))?;
+    let primary_scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or(1.0);
+    let cursor = (cursor.x / primary_scale, cursor.y / primary_scale);
+    let candidates: Vec<DropCandidate> = app
+        .webview_windows()
+        .into_iter()
+        .filter_map(|(label, w)| {
+            let workspace = WorkspaceWindow::from_label(&label)?;
+            if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+                return None;
+            }
+            let scale = w.scale_factor().ok()?;
+            let outer = w.outer_position().ok()?;
+            let size = w.outer_size().ok()?;
+            let inner = w.inner_position().ok()?;
+            Some(DropCandidate {
+                window: workspace,
+                frame: ScreenRect {
+                    x: outer.x as f64 / scale,
+                    y: outer.y as f64 / scale,
+                    width: size.width as f64 / scale,
+                    height: size.height as f64 / scale,
+                },
+                content_origin: (inner.x as f64 / scale, inner.y as f64 / scale),
+                scale_factor: scale,
+            })
+        })
+        .collect();
+    let focus_order = app
+        .try_state::<WorkspaceWindowSession>()
+        .map(|session| session.lock().open.clone())
+        .unwrap_or_default();
+    Ok(pick_drop_target(source, cursor, &candidates, &focus_order))
+}
+
+/// Window › New Window (⇧⌘N): an empty extra window of the key window's
+/// server, or of the most recently used workspace's when the key window is no
+/// workspace (Settings, a commit window).
+pub(crate) fn open_new_window_from_menu(app: &AppHandle, key_label: Option<String>) {
+    let from_key = key_label.as_deref().and_then(WorkspaceWindow::from_label);
+    let source = from_key.or_else(|| {
+        app.try_state::<WorkspaceWindowSession>()
+            .and_then(|session| {
+                session
+                    .lock()
+                    .open
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|w| app.get_webview_window(&w.label()).is_some())
+            })
+    });
+    let source = source.unwrap_or(WorkspaceWindow::Local);
+    let source_window = app.get_webview_window(&source.label());
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let connection = match source.connection_id() {
+            None => None,
+            Some(id) => {
+                let Some(db) = app.try_state::<AppDatabase>() else {
+                    return;
+                };
+                match remote_workspace_connection_service::get(&db.conn, id).await {
+                    Ok(Some(connection)) => Some(connection),
+                    _ => return,
+                }
+            }
+        };
+        let placement = match &source_window {
+            Some(w) => {
+                let scale = w.scale_factor().unwrap_or(1.0);
+                placement_from(
+                    w.outer_position()
+                        .ok()
+                        .map(|p| (p.x as f64 / scale, p.y as f64 / scale)),
+                    w.inner_size()
+                        .ok()
+                        .map(|s| (s.width as f64 / scale, s.height as f64 / scale)),
+                    None,
+                )
+            }
+            None => ExtraPlacement::Remembered,
+        };
+        if let Err(err) = open_extra_window(&app, connection.as_ref(), None, placement) {
+            tracing::warn!("[workspace-windows] New Window failed: {}", err.message);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1059,6 +1647,7 @@ mod tests {
             RestorePlan {
                 show_local: true,
                 remotes: vec![],
+                extras: vec![],
                 front: LOCAL,
             }
         );
@@ -1072,6 +1661,7 @@ mod tests {
             RestorePlan {
                 show_local: true,
                 remotes: vec![1, 2],
+                extras: vec![],
                 front: remote(2),
             }
         );
@@ -1089,6 +1679,7 @@ mod tests {
             RestorePlan {
                 show_local: false,
                 remotes: vec![1, 2],
+                extras: vec![],
                 front: remote(2),
             }
         );
@@ -1107,6 +1698,7 @@ mod tests {
             RestorePlan {
                 show_local: true,
                 remotes: vec![],
+                extras: vec![],
                 front: LOCAL,
             }
         );
@@ -1120,6 +1712,7 @@ mod tests {
             RestorePlan {
                 show_local: true,
                 remotes: vec![1],
+                extras: vec![],
                 front: LOCAL,
             }
         );
@@ -1133,6 +1726,7 @@ mod tests {
             RestorePlan {
                 show_local: true,
                 remotes: vec![1],
+                extras: vec![],
                 front: remote(1),
             }
         );
@@ -1508,6 +2102,7 @@ mod tests {
         RestorePlan {
             show_local,
             remotes: remotes.to_vec(),
+            extras: vec![],
             front,
         }
     }
@@ -1586,5 +2181,289 @@ mod tests {
         ));
         assert!(!flags.contains(StateFlags::DECORATIONS));
         assert!(flags.contains(StateFlags::SIZE.union(StateFlags::POSITION)));
+    }
+
+    // --- extra windows ------------------------------------------------------
+
+    fn local_extra(window_id: u32) -> WorkspaceWindow {
+        WorkspaceWindow::LocalExtra { window_id }
+    }
+
+    fn remote_extra(connection_id: i32, window_id: u32) -> WorkspaceWindow {
+        WorkspaceWindow::RemoteExtra {
+            connection_id,
+            window_id,
+        }
+    }
+
+    #[test]
+    fn extra_windows_come_back_with_their_workspaces() {
+        let remembered = [LOCAL, local_extra(5), remote(1), remote_extra(1, 9)];
+        let plan = plan_restore(&remembered, |_| true, false, true);
+        assert_eq!(
+            plan,
+            RestorePlan {
+                show_local: true,
+                remotes: vec![1],
+                extras: vec![local_extra(5), remote_extra(1, 9)],
+                front: remote_extra(1, 9),
+            }
+        );
+    }
+
+    #[test]
+    fn a_deleted_connection_takes_its_extra_windows_with_it() {
+        let remembered = [remote(1), remote_extra(1, 9), remote_extra(2, 4)];
+        let plan = plan_restore(&remembered, |id| id == 2, false, true);
+        assert!(plan.remotes.is_empty());
+        assert_eq!(plan.extras, vec![remote_extra(2, 4)]);
+        assert_eq!(plan.front, remote_extra(2, 4));
+        assert!(!plan.show_local);
+    }
+
+    /// `main` closed to the tray at quit while an extra local window stayed
+    /// open: the extra window comes back, `main` stays hidden behind it.
+    #[test]
+    fn an_extra_window_alone_keeps_a_closed_main_hidden() {
+        let plan = plan_restore(&[local_extra(5)], |_| true, false, true);
+        assert_eq!(
+            plan,
+            RestorePlan {
+                show_local: false,
+                remotes: vec![],
+                extras: vec![local_extra(5)],
+                front: local_extra(5),
+            }
+        );
+        // Nothing could bring `main` back: it stays on screen.
+        assert!(plan_restore(&[local_extra(5)], |_| true, false, false).show_local);
+    }
+
+    #[test]
+    fn the_stored_list_keeps_extra_windows() {
+        let windows = [LOCAL, local_extra(5), remote(1), remote_extra(1, 9)];
+        let raw = encode_session(&windows).unwrap();
+        assert_eq!(decode_session(&raw), windows);
+        assert!(raw.contains(r#"{"kind":"local_extra","window_id":5}"#));
+    }
+
+    #[test]
+    fn closing_an_extra_window_drops_it_from_the_list() {
+        let mut state = SessionState::default();
+        state.mark_open(LOCAL);
+        assert_eq!(state.mark_open(local_extra(5)), Change::Membership);
+        assert_eq!(state.activation_target(|_| true), Some(local_extra(5)));
+        assert_eq!(state.mark_closed(local_extra(5)), Change::Membership);
+        assert_eq!(state.snapshot(), vec![LOCAL]);
+    }
+
+    #[tokio::test]
+    async fn extra_windows_of_a_saved_connection_are_reopened_with_it() {
+        let db = fresh_in_memory_db().await;
+        let box_ = remote_workspace_connection_service::create(
+            &db.conn,
+            "box",
+            "http://box.example:3080",
+            "t",
+            &[],
+        )
+        .await
+        .unwrap();
+        let session = WorkspaceWindowSession::new();
+        session.apply(|state| state.mark_open(remote(box_.id)));
+        session.apply(|state| state.mark_open(remote_extra(box_.id, 77)));
+        session.apply(|state| state.mark_open(local_extra(3)));
+        session.write_latest(&db.conn).await;
+
+        let restore = load_restore(&db.conn, false, true).await;
+        assert!(!restore.show_local());
+        assert_eq!(restore.plan.remotes, vec![box_.id]);
+        assert_eq!(
+            restore.plan.extras,
+            vec![remote_extra(box_.id, 77), local_extra(3)]
+        );
+        assert_eq!(restore.plan.front, local_extra(3));
+        assert_eq!(
+            restore
+                .extra_connections
+                .get(&box_.id)
+                .map(|c| c.name.as_str()),
+            Some("box")
+        );
+    }
+
+    #[test]
+    fn a_handoff_is_taken_once() {
+        park_handoff("workspace-123456", serde_json::json!({"transferId": "t"}));
+        assert_eq!(
+            take_handoff("workspace-123456"),
+            Some(serde_json::json!({"transferId": "t"}))
+        );
+        assert_eq!(take_handoff("workspace-123456"), None);
+        assert_eq!(take_handoff("workspace-654321"), None);
+    }
+
+    #[test]
+    fn a_window_id_is_never_zero_or_taken() {
+        // Every id below 2^31 is in use: what is drawn has to come above.
+        let taken = |id: u32| id < 0x8000_0000;
+        for _ in 0..64 {
+            let id = draw_window_id(taken);
+            assert_ne!(id, 0);
+            assert!(!taken(id));
+        }
+    }
+
+    #[test]
+    fn a_new_window_cascades_from_its_source_or_lands_at_the_drop() {
+        assert_eq!(
+            placement_from(Some((100.0, 80.0)), Some((1000.0, 700.0)), None),
+            ExtraPlacement::At {
+                x: 128.0,
+                y: 108.0,
+                width: 1000.0,
+                height: 700.0
+            }
+        );
+        assert_eq!(
+            placement_from(
+                Some((100.0, 80.0)),
+                Some((1000.0, 700.0)),
+                Some(ScreenPoint { x: 900.0, y: 500.0 })
+            ),
+            ExtraPlacement::At {
+                x: 900.0 - DROP_OFFSET.0,
+                y: 500.0 - DROP_OFFSET.1,
+                width: 1000.0,
+                height: 700.0
+            }
+        );
+        // Never off the top-left of the screen.
+        assert_eq!(
+            placement_from(None, None, Some(ScreenPoint { x: 10.0, y: 5.0 })),
+            ExtraPlacement::At {
+                x: 0.0,
+                y: 0.0,
+                width: WORKSPACE_WINDOW_SIZE.0,
+                height: WORKSPACE_WINDOW_SIZE.1
+            }
+        );
+        assert_eq!(placement_from(None, None, None), ExtraPlacement::Remembered);
+    }
+
+    fn candidate(window: WorkspaceWindow, x: f64, y: f64) -> DropCandidate {
+        DropCandidate {
+            window,
+            frame: ScreenRect {
+                x,
+                y,
+                width: 800.0,
+                height: 600.0,
+            },
+            content_origin: (x, y),
+            scale_factor: 2.0,
+        }
+    }
+
+    #[test]
+    fn a_tab_dropped_on_a_window_of_its_server_goes_there() {
+        let candidates = [
+            candidate(LOCAL, 0.0, 0.0),
+            candidate(local_extra(5), 1000.0, 0.0),
+        ];
+        assert_eq!(
+            pick_drop_target(LOCAL, (1100.0, 40.0), &candidates, &[local_extra(5), LOCAL]),
+            TabDropTarget::Window {
+                label: "workspace-5".to_string(),
+                client_x: 100.0,
+                client_y: 40.0,
+                scale_factor: 2.0,
+            }
+        );
+    }
+
+    #[test]
+    fn a_tab_dropped_on_nothing_of_ours_opens_a_window_there() {
+        let candidates = [candidate(LOCAL, 0.0, 0.0)];
+        assert_eq!(
+            pick_drop_target(LOCAL, (2000.0, 900.0), &candidates, &[LOCAL]),
+            TabDropTarget::Outside {
+                screen_x: 2000.0,
+                screen_y: 900.0
+            }
+        );
+    }
+
+    #[test]
+    fn overlapping_windows_go_to_the_one_focused_last() {
+        let candidates = [
+            candidate(local_extra(5), 0.0, 0.0),
+            candidate(local_extra(6), 100.0, 100.0),
+        ];
+        let order = [local_extra(6), local_extra(5), LOCAL];
+        let target = pick_drop_target(LOCAL, (300.0, 300.0), &candidates, &order);
+        assert!(
+            matches!(&target, TabDropTarget::Window { label, .. } if label == "workspace-5"),
+            "{target:?}"
+        );
+    }
+
+    #[test]
+    fn another_servers_window_or_the_source_itself_takes_nothing() {
+        let candidates = [
+            candidate(remote(1), 0.0, 0.0),
+            candidate(local_extra(5), 1000.0, 0.0),
+        ];
+        assert_eq!(
+            pick_drop_target(local_extra(5), (100.0, 100.0), &candidates, &[]),
+            TabDropTarget::OtherServer {
+                label: "remote-workspace-1".to_string()
+            }
+        );
+        assert_eq!(
+            pick_drop_target(local_extra(5), (1100.0, 100.0), &candidates, &[]),
+            TabDropTarget::Source
+        );
+        // A remote window's extra window is the same server.
+        let remote_candidates = [candidate(remote_extra(1, 2), 0.0, 0.0)];
+        assert!(matches!(
+            pick_drop_target(remote(1), (10.0, 10.0), &remote_candidates, &[]),
+            TabDropTarget::Window { .. }
+        ));
+    }
+
+    #[test]
+    fn a_drop_target_reads_as_the_page_expects() {
+        let json = serde_json::to_value(TabDropTarget::Window {
+            label: "workspace-5".to_string(),
+            client_x: 1.0,
+            client_y: 2.0,
+            scale_factor: 2.0,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "window", "label": "workspace-5",
+                "clientX": 1.0, "clientY": 2.0, "scaleFactor": 2.0})
+        );
+        assert_eq!(
+            serde_json::to_value(TabDropTarget::Source).unwrap(),
+            serde_json::json!({"kind": "self"})
+        );
+        assert_eq!(
+            serde_json::to_value(TabDropTarget::OtherServer {
+                label: "x".to_string()
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "otherServer", "label": "x"})
+        );
+        assert_eq!(
+            serde_json::to_value(TabDropTarget::Outside {
+                screen_x: 3.0,
+                screen_y: 4.0
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "outside", "screenX": 3.0, "screenY": 4.0})
+        );
     }
 }

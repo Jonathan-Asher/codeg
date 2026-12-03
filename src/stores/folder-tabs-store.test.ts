@@ -738,9 +738,9 @@ describe("Folder-tabs split layouts per folder", () => {
 
   /** A fresh start: both stores rebuilt from storage, the mode still off. */
   function restart() {
-    const blob = localStorage.getItem("workspace:tab-groups:v1")!
+    const blob = localStorage.getItem("workspace:tab-groups:v2:local")!
     resetFolderTabsStore()
-    localStorage.setItem("workspace:tab-groups:v1", blob)
+    localStorage.setItem("workspace:tab-groups:v2:local", blob)
     resetTabStore()
   }
 
@@ -863,7 +863,9 @@ describe("Folder-tabs split layouts per folder", () => {
     useTabStore.getState().splitTab(a2, "right", { move: true })
     const folderA = layout()
     useFolderTabsStore.getState().activateScope(2)
-    const blob = JSON.parse(localStorage.getItem("workspace:tab-groups:v1")!)
+    const blob = JSON.parse(
+      localStorage.getItem("workspace:tab-groups:v2:local")!
+    )
     expect(Object.keys(blob.views).sort()).toEqual(["scope:1", "scope:2"])
     // The top level stays the normal-mode layout, unsplit.
     expect(blob.layout.type).toBe("group")
@@ -886,7 +888,7 @@ describe("Folder-tabs split layouts per folder", () => {
   // comes back on, and the conversations the blob arranges arrive later.
   it("keeps a folder's split for conversations that load after the mode came on", async () => {
     localStorage.setItem(
-      "workspace:tab-groups:v1",
+      "workspace:tab-groups:v2:local",
       JSON.stringify({
         layout: {
           type: "split",

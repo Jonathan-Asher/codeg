@@ -22,6 +22,7 @@ import {
   setSessionLinkNotifier,
 } from "@/lib/session-link"
 import { isDesktop } from "@/lib/transport"
+import { WINDOW_ID_PARAM } from "@/lib/workspace-window"
 import type { AgentType } from "@/lib/types"
 
 /**
@@ -66,7 +67,14 @@ export function DeepLinkBootstrap() {
 
     const clearUrl = () => {
       try {
-        window.history.replaceState({}, "", "/workspace")
+        // An extra window keeps the parameter that names it: a reload must
+        // come back as the same window, with its own tabs.
+        const win = params.get(WINDOW_ID_PARAM)
+        window.history.replaceState(
+          {},
+          "",
+          win ? `/workspace?${WINDOW_ID_PARAM}=${win}` : "/workspace"
+        )
       } catch {
         /* ignore */
       }

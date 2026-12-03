@@ -25,6 +25,9 @@
 //! workspace did not see the key (a built-in browser page, an iframe) or for
 //! any other window.
 //!
+//! The Window menu opens a new window of the key window's workspace (⇧⌘N),
+//! with tabs of its own; macOS lists every window there by its title.
+//!
 //! The Window menu also opens the local workspace (`main`), which a launch
 //! that brings back only remote workspaces leaves hidden. The menu bar is
 //! there whatever the key window shows — a remote workspace whose server is
@@ -51,6 +54,9 @@ const CLOSE_WINDOW_ID: &str = "app-menu:close-window";
 /// The Window menu's "Open Local Workspace": `main`, unminimized, shown and
 /// focused, as the tray's "Show Workspace" does.
 const OPEN_LOCAL_WORKSPACE_ID: &str = "app-menu:open-local-workspace";
+/// The Window menu's "New Window" (⇧⌘N): another window of the key window's
+/// workspace, with tabs of its own.
+const NEW_WINDOW_ID: &str = "app-menu:new-window";
 
 /// Sent to a workspace window when ⌘W reached the menu while it was the key
 /// window. Mirrored by `CLOSE_SHORTCUT_EVENT` in `src/lib/menu-close-shortcut.ts`.
@@ -94,6 +100,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         "Open Local Workspace",
         true,
         None::<&str>,
+    )?;
+    let new_window = MenuItem::with_id(
+        app,
+        NEW_WINDOW_ID,
+        "New Window",
+        true,
+        Some("CmdOrCtrl+Shift+N"),
     )?;
     Menu::with_items(
         app,
@@ -140,6 +153,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 "Window",
                 true,
                 &[
+                    &new_window,
                     &open_local_workspace,
                     &PredefinedMenuItem::separator(app)?,
                     &PredefinedMenuItem::minimize(app, None)?,
@@ -159,6 +173,16 @@ pub fn handle_event(app: &AppHandle, id: &str) -> bool {
     match id {
         OPEN_LOCAL_WORKSPACE_ID => {
             crate::commands::workspace_windows::show_local_workspace_window(app)
+        }
+        NEW_WINDOW_ID => {
+            let key_label = key_window().and_then(|key| {
+                let key_ptr = Retained::as_ptr(&key) as *mut c_void;
+                app.webview_windows()
+                    .into_values()
+                    .find(|window| window.ns_window().is_ok_and(|ptr| ptr == key_ptr))
+                    .map(|window| window.label().to_string())
+            });
+            crate::commands::workspace_windows::open_new_window_from_menu(app, key_label);
         }
         CLOSE_ID => close_shortcut(app),
         CLOSE_WINDOW_ID => {
@@ -198,9 +222,10 @@ fn close_shortcut(app: &AppHandle) {
     }
 }
 
-/// `main`, and the `remote-workspace-*` windows that load the same workspace.
+/// `main`, the `remote-workspace-*` windows and the extra windows of either:
+/// the windows that load the workspace.
 fn is_workspace_window(label: &str) -> bool {
-    label == "main" || label.starts_with("remote-workspace-")
+    crate::commands::workspace_window_kind::WorkspaceWindow::from_label(label).is_some()
 }
 
 #[cfg(feature = "browser-child")]
@@ -221,6 +246,8 @@ mod tests {
     fn workspace_windows_are_main_and_remote_workspaces() {
         assert!(is_workspace_window("main"));
         assert!(is_workspace_window("remote-workspace-3"));
+        assert!(is_workspace_window("workspace-12"));
+        assert!(is_workspace_window("remote-workspace-3-12"));
         assert!(!is_workspace_window("settings"));
         assert!(!is_workspace_window("remote-settings-3"));
         assert!(!is_workspace_window("commit-1"));

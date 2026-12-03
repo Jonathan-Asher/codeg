@@ -3225,7 +3225,13 @@
       "dropJoinGroup": "Add to {name}",
       "dropLeaveGroup": "Remove from group",
       "groupsShownTitle": "Group by is now None",
-      "groupsShownDescription": "Your tab groups show while tabs aren't grouped by folder or status."
+      "groupsShownDescription": "Your tab groups show while tabs aren't grouped by folder or status.",
+      "moveTabToNewWindow": "Move Tab to New Window",
+      "moveSplitTabToNewWindow": "Move Split Tab to New Window",
+      "moveTabToWindow": "Move Tab to Window",
+      "moveSplitTabToWindow": "Move Split Tab to Window",
+      "moveTabFailed": "The tab could not be moved to the other window",
+      "moveTabOtherServer": "That window shows another server, so the tab stayed here"
     },
     "subagentTab": {
       "bar": "Sub-agent of <link>{parent}</link> · {type} · read-only",

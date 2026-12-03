@@ -308,7 +308,9 @@ describe("pins survive a restart", () => {
       { pin: true }
     )
     store().setTabAnchored(sub, true)
-    const blob = JSON.parse(localStorage.getItem("workspace:tab-groups:v1")!)
+    const blob = JSON.parse(
+      localStorage.getItem("workspace:tab-groups:v2:local")!
+    )
     expect(blob.drafts).toEqual([
       expect.objectContaining({ id: draft, anchored: true }),
     ])

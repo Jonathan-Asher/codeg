@@ -409,6 +409,20 @@ pub fn route_backend(route: &NotificationRoute) -> Option<i32> {
 /// window, where its tab key means nothing — only the conversation can travel.
 pub fn plan_click(route: &NotificationRoute, is_open: impl Fn(&str) -> bool) -> ClickPlan {
     let origin_backend = workspace_backend_of(&route.window);
+    // Raised by an extra window of a workspace that is still open: the session
+    // goes back to that window, where its tab is (and its tab key means
+    // something). Closed since, the workspace's primary window takes it.
+    let raised_by_extra =
+        crate::commands::workspace_window_kind::WorkspaceWindow::from_label(&route.window)
+            .is_some_and(|window| window.window_id().is_some());
+    if raised_by_extra && is_open(&route.window) {
+        let target = route.target.clone();
+        return ClickPlan {
+            label: route.window.clone(),
+            show: ShowWindow::Focus(route.window.clone()),
+            open: target.names_a_session().then_some(target),
+        };
+    }
     let backend = route_backend(route);
     let label = workspace_label_for(backend);
     let show = match backend {
@@ -417,7 +431,7 @@ pub fn plan_click(route: &NotificationRoute, is_open: impl Fn(&str) -> bool) -> 
         Some(id) => ShowWindow::Reopen(id),
     };
     let mut target = route.target.clone();
-    if origin_backend.is_none() {
+    if origin_backend.is_none() || raised_by_extra {
         target.context_key = None;
     }
     let open = target.names_a_session().then_some(target);
@@ -1307,6 +1321,8 @@ mod tests {
     fn a_windows_backend_comes_from_its_label_or_its_route() {
         assert_eq!(backend_of_window("main", None), None);
         assert_eq!(backend_of_window("remote-workspace-7", None), Some(7));
+        assert_eq!(backend_of_window("remote-workspace-7-12", None), Some(7));
+        assert_eq!(backend_of_window("workspace-12", None), None);
         let quick_ask =
             tauri::Url::parse("tauri://localhost/quick-ask?remoteConnectionId=4&remoteWindowId=x")
                 .unwrap();
@@ -1345,6 +1361,32 @@ mod tests {
                 open: Some(t),
             }
         );
+    }
+
+    #[test]
+    fn an_extra_windows_session_goes_back_to_that_window() {
+        let t = target(Some("conv-4-claude_code-17"), Some(17));
+        let plan = plan_click(
+            &route("remote-workspace-3-9", Some(3), t.clone()),
+            |label| label == "remote-workspace-3-9" || label == "remote-workspace-3",
+        );
+        assert_eq!(
+            plan,
+            ClickPlan {
+                label: "remote-workspace-3-9".to_string(),
+                show: ShowWindow::Focus("remote-workspace-3-9".to_string()),
+                open: Some(t.clone()),
+            }
+        );
+
+        // Closed since: the workspace's primary window takes the session; the
+        // tab key meant something only in the closed window.
+        let plan = plan_click(&route("workspace-9", None, t), |label| label == "main");
+        assert_eq!(plan.label, "main");
+        assert_eq!(plan.show, ShowWindow::Local);
+        let open = plan.open.expect("the conversation travels");
+        assert_eq!(open.context_key, None);
+        assert_eq!(open.conversation_id, Some(17));
     }
 
     #[test]

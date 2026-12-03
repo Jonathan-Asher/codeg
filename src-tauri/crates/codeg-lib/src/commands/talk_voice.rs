@@ -175,8 +175,7 @@ pub fn desktop_service(app: &AppHandle) -> Arc<TalkVoiceService> {
 
 /// The windows a conversation can be talked to from.
 fn is_workspace_window(label: &str) -> bool {
-    label == "main"
-        || label.starts_with(crate::commands::remote_workspace::REMOTE_WORKSPACE_LABEL_PREFIX)
+    crate::commands::workspace_window_kind::WorkspaceWindow::from_label(label).is_some()
 }
 
 /// The workspace window last focused: where the shortcut starts a Talk.

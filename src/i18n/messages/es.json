@@ -3225,7 +3225,13 @@
       "dropJoinGroup": "Añadir a {name}",
       "dropLeaveGroup": "Quitar del grupo",
       "groupsShownTitle": "Agrupar por: Ninguno",
-      "groupsShownDescription": "Tus grupos de pestañas se muestran cuando las pestañas no se agrupan por carpeta ni por estado."
+      "groupsShownDescription": "Tus grupos de pestañas se muestran cuando las pestañas no se agrupan por carpeta ni por estado.",
+      "moveTabToNewWindow": "Mover pestaña a una ventana nueva",
+      "moveSplitTabToNewWindow": "Mover pestaña dividida a una ventana nueva",
+      "moveTabToWindow": "Mover pestaña a la ventana",
+      "moveSplitTabToWindow": "Mover pestaña dividida a la ventana",
+      "moveTabFailed": "No se pudo mover la pestaña a la otra ventana",
+      "moveTabOtherServer": "Esa ventana muestra otro servidor, así que la pestaña se quedó aquí"
     },
     "subagentTab": {
       "bar": "Subagente de <link>{parent}</link> · {type} · solo lectura",

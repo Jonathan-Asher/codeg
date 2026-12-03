@@ -3225,7 +3225,13 @@
       "dropJoinGroup": "Zu {name} hinzufügen",
       "dropLeaveGroup": "Aus Gruppe entfernen",
       "groupsShownTitle": "Gruppieren nach: Keine",
-      "groupsShownDescription": "Deine Tab-Gruppen erscheinen, solange Tabs nicht nach Ordner oder Status gruppiert sind."
+      "groupsShownDescription": "Deine Tab-Gruppen erscheinen, solange Tabs nicht nach Ordner oder Status gruppiert sind.",
+      "moveTabToNewWindow": "Tab in neues Fenster verschieben",
+      "moveSplitTabToNewWindow": "Geteilten Tab in neues Fenster verschieben",
+      "moveTabToWindow": "Tab in Fenster verschieben",
+      "moveSplitTabToWindow": "Geteilten Tab in Fenster verschieben",
+      "moveTabFailed": "Der Tab konnte nicht in das andere Fenster verschoben werden",
+      "moveTabOtherServer": "Dieses Fenster zeigt einen anderen Server, der Tab bleibt hier"
     },
     "subagentTab": {
       "bar": "Sub-Agent von <link>{parent}</link> · {type} · schreibgeschützt",

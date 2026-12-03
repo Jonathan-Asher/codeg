@@ -84,7 +84,12 @@ import {
   useWorkspaceActions,
   useWorkspaceView,
 } from "@/contexts/workspace-context"
-import { RemoteConnectionGate } from "@/contexts/remote-connection-context"
+import {
+  RemoteConnectionGate,
+  useRemoteConnection,
+} from "@/contexts/remote-connection-context"
+import { workspaceWindowTitle } from "@/lib/workspace-window-title"
+import { WorkspaceWindowBridge } from "@/components/workspace/workspace-window-bridge"
 import {
   LocalAppUpdateProvider,
   UpdateProvider,
@@ -147,10 +152,18 @@ import { AppErrorBoundary } from "@/components/error-boundary/app-error-boundary
 
 function WorkspaceDocumentTitle() {
   const { activeFolder } = useActiveFolder()
+  const tabTitle = useTabStore(
+    (s) => s.tabs.find((tab) => tab.id === s.activeTabId)?.title ?? null
+  )
+  const serverName = useRemoteConnection()?.connection?.name ?? null
 
   useEffect(() => {
-    document.title = activeFolder ? `${activeFolder.name} - codeg` : "codeg"
-  }, [activeFolder])
+    document.title = workspaceWindowTitle({
+      tabTitle,
+      folderName: activeFolder?.name,
+      serverName,
+    })
+  }, [activeFolder, tabTitle, serverName])
 
   return null
 }
@@ -1631,6 +1644,7 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                         variant="silent"
                       >
                         <WorkspaceDocumentTitle />
+                        <WorkspaceWindowBridge />
                         <TabKeysSync />
                         <BrowserEventsBridge />
                         {/* Beside the events bridge and not inside it: that one
