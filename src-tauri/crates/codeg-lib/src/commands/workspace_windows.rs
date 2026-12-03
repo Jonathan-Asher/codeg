@@ -2305,7 +2305,8 @@ mod tests {
 
     #[test]
     fn a_window_id_is_never_zero_or_taken() {
-        let taken = |id: u32| id % 2 == 0;
+        // Every id below 2^31 is in use: what is drawn has to come above.
+        let taken = |id: u32| id < 0x8000_0000;
         for _ in 0..64 {
             let id = draw_window_id(taken);
             assert_ne!(id, 0);

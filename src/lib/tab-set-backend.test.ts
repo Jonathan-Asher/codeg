@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/lib/api", () => ({
   listOpenedTabs: vi.fn(async () => ({ version: 5, items: [] })),
-  saveOpenedTabs: vi.fn(async () => ({ accepted: false, version: 6, tabs: [] })),
+  saveOpenedTabs: vi.fn(async () => ({
+    accepted: false,
+    version: 6,
+    tabs: [],
+  })),
 }))
 
 import * as api from "@/lib/api"

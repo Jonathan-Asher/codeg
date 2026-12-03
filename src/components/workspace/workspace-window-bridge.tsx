@@ -119,7 +119,8 @@ export function dropTargetAt(point: DropPoint | null): {
     const slot = slotOf(entries[at].getAttribute("data-tab-id"))
     return slot >= 0 ? { index: slot, groupId } : { groupId }
   }
-  const lastId = entries[entries.length - 1]?.getAttribute("data-tab-id") ?? null
+  const lastId =
+    entries[entries.length - 1]?.getAttribute("data-tab-id") ?? null
   const last = slotOf(lastId)
   if (last < 0) return { groupId }
   // After the last entry, and after its second pane when it is a split tab.
@@ -170,16 +171,21 @@ export function WorkspaceWindowBridge() {
       }, PRESENCE_DEBOUNCE_MS)
     }
     const offTabs = useTabStore.subscribe((state, prev) => {
-      if (state.rawTabs !== prev.rawTabs) schedule()
+      if (
+        state.rawTabs !== prev.rawTabs ||
+        state.activeTabId !== prev.activeTabId
+      ) {
+        schedule()
+      }
     })
-    // The title follows the active tab (`WorkspaceDocumentTitle`).
+    // The title follows the active tab (`WorkspaceDocumentTitle`); watched
+    // on the head, which also sees a <title> element being created.
     const titleObserver =
       typeof MutationObserver !== "undefined"
         ? new MutationObserver(schedule)
         : null
-    const titleEl = document.querySelector("title")
-    if (titleObserver && titleEl) {
-      titleObserver.observe(titleEl, {
+    if (titleObserver && document.head) {
+      titleObserver.observe(document.head, {
         childList: true,
         characterData: true,
         subtree: true,

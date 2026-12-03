@@ -2505,6 +2505,10 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       get().openTab(folderId, conversationId, agentType, pin, title)
       return
     }
+    // Shown by another window: focused there, this tab left as it is.
+    if (crossWindowOpen?.({ folderId, conversationId, agentType }) === true) {
+      return
+    }
     useFolderTabsStore.getState().activateScope(folderScope(folderId))
     const state = get()
     const slot = state.rawTabs.findIndex((t) => t.id === target.id)
@@ -4650,6 +4654,14 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
     const active =
       ids[Math.max(0, Math.min(transfer.activeIndex, ids.length - 1))]
+    // While tabs follow the folder, the folder of the tab now in front is
+    // the one on screen.
+    const activeTab = rawTabs.find((t) => t.id === active)
+    if (activeTab) {
+      useFolderTabsStore
+        .getState()
+        .activateScope(folderScope(activeTab.folderId))
+    }
     noteTabRequested(active)
     set({ rawTabs, groupOf, activeTabId: active })
     recomputeTabs()

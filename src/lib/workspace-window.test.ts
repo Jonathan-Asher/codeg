@@ -109,9 +109,9 @@ describe("a workspace window's title", () => {
         serverName: "Box",
       })
     ).toBe("Fix login — app · Box")
-    expect(workspaceWindowTitle({ tabTitle: "Fix login", folderName: "app" })).toBe(
-      "Fix login — app"
-    )
+    expect(
+      workspaceWindowTitle({ tabTitle: "Fix login", folderName: "app" })
+    ).toBe("Fix login — app")
     expect(workspaceWindowTitle({ folderName: "app" })).toBe("app")
     expect(workspaceWindowTitle({ tabTitle: "  " })).toBe("codeg")
   })

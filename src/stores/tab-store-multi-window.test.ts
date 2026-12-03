@@ -157,7 +157,10 @@ describe("an extra window keeps its own tab set on this device", () => {
       windowTabsKey("local:w41"),
       JSON.stringify({
         version: 3,
-        items: [opened(5, { position: 0 }), opened(6, { position: 1, is_active: true })],
+        items: [
+          opened(5, { position: 0 }),
+          opened(6, { position: 1, is_active: true }),
+        ],
       })
     )
     await hydrate()
@@ -438,9 +441,7 @@ describe("per-window group records", () => {
     seed([conversationTab(8), conversationTab(9)], id(8))
     store().switchTab(id(9))
     await vi.waitFor(() =>
-      expect(localStorage.getItem(tabGroupsKey("local:w41"))).toContain(
-        id(9)
-      )
+      expect(localStorage.getItem(tabGroupsKey("local:w41"))).toContain(id(9))
     )
     expect(localStorage.getItem(tabGroupsKey("local"))).not.toContain(id(9))
   })
