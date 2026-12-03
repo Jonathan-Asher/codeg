@@ -4323,6 +4323,17 @@ impl ConnectionManager {
                 Self::broadcast_fork_rows(&emitter, &db_conn, conversation_id, sibling_id, mode)
                     .await;
 
+                // Codex lists every thread, a fork under its parent's first
+                // message: name both after their rows, and take a sibling
+                // codeg hides off Codex's list as well.
+                crate::acp::codex_threads::after_in_place_fork(
+                    &db_conn,
+                    conversation_id,
+                    sibling_id,
+                    mode == ForkMode::EditInPlace,
+                )
+                .await;
+
                 Ok(ForkResultInfo {
                     forked_session_id,
                     original_session_id,
@@ -5283,6 +5294,9 @@ impl ConnectionManager {
                     .await?;
             crate::commands::conversations::emit_conversation_upsert(&emitter, &db_conn, row.id)
                 .await;
+            // A Codex fork would otherwise be listed in Codex under its
+            // parent's first message.
+            crate::acp::codex_threads::name_thread_of(&db_conn, row.id).await;
             Ok::<_, AcpError>((forked_session_id, row))
         });
         let (forked_session_id, row) = match handle.await {
@@ -14909,6 +14923,63 @@ mod tests {
             2,
             "exactly two rows regardless of who won the race"
         );
+    }
+
+    /// What Codex is told after each kind of in-place fork of a Codex
+    /// conversation (`acp::codex_threads`): both threads named after the rows
+    /// the fork laid out, and the original archived when the edit hides it.
+    #[tokio::test]
+    async fn codex_threads_are_named_after_the_fork_layout() {
+        use crate::acp::codex_threads::{after_in_place_fork, tests::take_recorded, ThreadChange};
+        use crate::db::test_helpers;
+        for (mode, forked_title, original_title, archived) in [
+            (ForkMode::Branch, "[Fork] Topic", "Topic", false),
+            (ForkMode::Edit, "Topic", "Topic (before edit)", false),
+            (ForkMode::EditInPlace, "Topic", "Topic (before edit)", true),
+        ] {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let folder_id = test_helpers::seed_folder(&db, "/tmp/fork-codex-threads").await;
+            let pre = conversation_service::create(
+                &db.conn,
+                folder_id,
+                AgentType::Codex,
+                Some("Topic".into()),
+                None,
+            )
+            .await
+            .unwrap();
+            conversation_service::bind_external_id(&db.conn, pre.id, "thread-S1", &[])
+                .await
+                .unwrap();
+            let sibling_id = ConnectionManager::persist_fork_outcome(
+                &db.conn,
+                pre.id,
+                "thread-S2".into(),
+                "thread-S1".into(),
+                mode,
+            )
+            .await
+            .expect("the fork layout persists");
+            take_recorded();
+
+            after_in_place_fork(&db.conn, pre.id, sibling_id, mode == ForkMode::EditInPlace)
+                .await;
+
+            let mut expected = vec![
+                (
+                    "thread-S2".to_string(),
+                    ThreadChange::Name(forked_title.into()),
+                ),
+                (
+                    "thread-S1".to_string(),
+                    ThreadChange::Name(original_title.into()),
+                ),
+            ];
+            if archived {
+                expected.push(("thread-S1".to_string(), ThreadChange::Archive));
+            }
+            assert_eq!(take_recorded(), expected, "{mode:?}");
+        }
     }
 
     // ---------- fork_session in edit-in-place mode (`ForkMode::EditInPlace`) ----------

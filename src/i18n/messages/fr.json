@@ -4092,6 +4092,7 @@
           "sessionLoadResourceNotFound": "Échec du chargement de la session de {agent}. Rechargez pour réessayer ou démarrez une nouvelle conversation.",
           "sessionLoadUnavailable": "{agent} n'a pas pu restaurer cette session ; elle a peut-être pris fin ou l'agent s'est arrêté. Rechargez pour réessayer ou démarrez une nouvelle conversation.",
           "sessionLoadBusy": "Cette session est ouverte ailleurs. Si un autre client {agent} (l'application, la CLI ou une extension d'IDE) l'a ouverte, fermez-la là-bas ou quittez ce client, puis rechargez. Si vous venez de la bifurquer, rechargez dans une minute environ.",
+          "sessionLoadBusyCodex": "Cette session Codex est ouverte dans l'app ChatGPT (ou un autre client Codex). Fermez-la là-bas : codeg se connecte dès qu'elle est libre.",
           "sessionLoadProviderMismatch": "Cette conversation a été commencée avec un autre fournisseur de modèles que celui qu'utilise maintenant {agent}, et {agent} ne poursuit une conversation qu'avec son propre fournisseur. Revenez à ce fournisseur dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation. ({detail})",
           "sessionArchived": "La session précédente a été archivée côté {agent}. Exécutez {command} dans un terminal pour la restaurer et la recharger, ou démarrez une nouvelle conversation.",
           "turnFailedRefusal": "{agent} a refusé de poursuivre ce tour. Cela indique souvent une erreur de backend ou de passerelle. Vérifiez les journaux de l'agent.",
@@ -5137,6 +5138,12 @@
         "reconnectDisabledDuringTurn": "Disponible une fois le tour en cours terminé",
         "dismiss": "Ignorer",
         "applied": "Nouvelle configuration appliquée"
+      },
+      "sessionBusy": {
+        "codex": "Ouverte dans l'app ChatGPT (ou un autre client Codex) : fermez-la là-bas. codeg se connecte dès qu'elle est libre.",
+        "other": "Ouverte dans un autre client {agent} : fermez-la là-bas. codeg se connecte dès qu'elle est libre.",
+        "retryNow": "Réessayer maintenant",
+        "checking": "Vérification…"
       },
       "outsideWriter": {
         "waiting": "Cette session s’exécute dans un autre processus (pid {pid}, démarré {time}). codeg se connectera quand il aura terminé.",

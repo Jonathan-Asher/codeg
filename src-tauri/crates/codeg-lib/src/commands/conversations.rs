@@ -792,7 +792,7 @@ pub async fn scan_importable_sessions_core(
 ) -> Result<ScanResult, AppCommandError> {
     let progress_emitter = emitter.clone();
     let envs = agent_setting_service::load_agent_envs(conn).await;
-    let summaries = import_service::collect_local_summaries(
+    let mut summaries = import_service::collect_local_summaries(
         &envs,
         move |agent_type, done, total, session_count| {
             emit_event(
@@ -808,6 +808,7 @@ pub async fn scan_importable_sessions_core(
         },
     )
     .await;
+    import_service::add_archived_codex_sessions(conn, &envs, &mut summaries).await;
 
     scan_importable_sessions_from_summaries(
         conn,
@@ -1199,8 +1200,9 @@ pub async fn import_selected_sessions_core(
         .map_err(|_| AppCommandError::invalid_input("An import is already in progress"))?;
 
     let envs = agent_setting_service::load_agent_envs(conn).await;
-    let (summaries, listing_failures) =
+    let (mut summaries, listing_failures) =
         import_service::collect_local_summaries_reporting(&envs, |_, _, _, _| {}).await;
+    import_service::add_archived_codex_sessions(conn, &envs, &mut summaries).await;
     import_selected_with_listing_failures(
         conn,
         emitter,
@@ -3567,6 +3569,9 @@ pub async fn update_conversation_status(
     Ok(())
 }
 
+/// Rename a conversation (the user's own rename, from any client). A Codex
+/// conversation's thread takes the name too, so the Codex app lists it under
+/// the same name as codeg (`acp::codex_threads`).
 pub async fn update_conversation_title_core(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
@@ -3574,7 +3579,9 @@ pub async fn update_conversation_title_core(
 ) -> Result<(), AppCommandError> {
     conversation_service::update_title(conn, conversation_id, title)
         .await
-        .map_err(AppCommandError::from)
+        .map_err(AppCommandError::from)?;
+    crate::acp::codex_threads::name_thread_of(conn, conversation_id).await;
+    Ok(())
 }
 
 /// Re-read the persisted conversation title and best-effort sync it to any
@@ -3778,6 +3785,12 @@ pub async fn delete_conversation_with_cleanup_core(
     let folder_id = pre.as_ref().map(|c| c.folder_id);
     let parent_id = pre.as_ref().and_then(|c| c.parent_id);
     delete_conversation_core(conn, conversation_id).await?;
+    // A Codex conversation's thread goes off Codex's own lists (the Codex
+    // app's) the supported way: archived, so it can be restored from there or
+    // from codeg's import picker. Codex refuses while the thread is still
+    // open (the connection ended below lets go of it a minute later), so this
+    // is retried in the background.
+    crate::acp::codex_threads::archive_thread_of(conn, conversation_id).await;
     // Deleting is the explicit stop. Closing the conversation's tabs (the
     // cleanups below, and every client's own close) does not stop anything
     // that still has work in flight, so without this a background task or a
@@ -7691,6 +7704,56 @@ mod tests {
         assert!(
             saw_parent_upsert,
             "parent must re-broadcast an Upsert for child_count convergence"
+        );
+    }
+
+    /// A rename names a Codex conversation's thread, and a delete archives it
+    /// (`acp::codex_threads`), so the Codex app lists what codeg does. Other
+    /// agents' conversations ask Codex for nothing.
+    #[tokio::test]
+    async fn codex_threads_follow_a_rename_and_a_delete() {
+        use crate::acp::codex_threads::{tests::take_recorded, ThreadChange};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-codex-threads").await;
+        let codex = create_conversation_core(&db.conn, folder_id, AgentType::Codex, None)
+            .await
+            .expect("conversation");
+        conversation_service::bind_external_id(&db.conn, codex, "thread-1", &[])
+            .await
+            .expect("bind");
+        let claude = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+            .await
+            .expect("other conversation");
+        conversation_service::bind_external_id(&db.conn, claude, "session-1", &[])
+            .await
+            .expect("bind");
+        take_recorded();
+
+        update_conversation_title_core(&db.conn, codex, "Investments".into())
+            .await
+            .expect("rename");
+        update_conversation_title_core(&db.conn, claude, "Notes".into())
+            .await
+            .expect("rename");
+        assert_eq!(
+            take_recorded(),
+            vec![(
+                "thread-1".to_string(),
+                ThreadChange::Name("Investments".into())
+            )]
+        );
+
+        let (_broadcaster, emitter) = sync_test_emitter();
+        let manager = crate::acp::manager::ConnectionManager::new();
+        delete_conversation_with_cleanup_core(&emitter, &db.conn, &manager, codex)
+            .await
+            .expect("delete");
+        delete_conversation_with_cleanup_core(&emitter, &db.conn, &manager, claude)
+            .await
+            .expect("delete");
+        assert_eq!(
+            take_recorded(),
+            vec![("thread-1".to_string(), ThreadChange::Archive)]
         );
     }
 

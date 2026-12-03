@@ -5011,8 +5011,11 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // active profile (`:read-only`, …) still opens in `agent`.
             //
             // (zz) Inert or not adopted. #727 adds the standard
-            // `session/set_title`, which codeg does not send (a rename stays
-            // codeg's own); its `stopWaitingOnCancel` stops waiting on a
+            // `session/set_title`, which codeg did not send at the time (a
+            // rename stayed codeg's own; `acp::codex_threads` now sends it
+            // from a process of its own, so the Codex app lists a fork or a
+            // renamed conversation under codeg's title); its
+            // `stopWaitingOnCancel` stops waiting on a
             // cancelled permission request, whose card codeg already retires
             // on `$/cancel_request`. #740 predicts the next prompt with
             // `thread/sample` on the session's own thread (the session's model,

@@ -199,6 +199,10 @@ import {
   resumeWaitingForOutsideWriter,
 } from "@/stores/outside-writer-store"
 import {
+  clearSessionBusy,
+  reportSessionBusy,
+} from "@/stores/session-busy-store"
+import {
   formatPoolResumeTime,
   poolHoldFromError,
   type PoolHold,
@@ -7199,10 +7203,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               // the holder is another Kimi process on the same home (its CLI,
               // `kimi web`, another codeg), which lets go 3 s after it goes
               // idle; the same advice holds.
+              //
+              // For Codex the other client is nearly always the ChatGPT app
+              // (or the Codex app) with the thread open, so the message names
+              // it. The tab says the same in its own banner and tries again
+              // on its own (`useSessionBusyRetry`).
               case "session_busy":
-                return t("backendErrors.sessionLoadBusy", {
-                  agent: agentLabel,
-                })
+                return nc?.agentType === "codex"
+                  ? t("backendErrors.sessionLoadBusyCodex")
+                  : t("backendErrors.sessionLoadBusy", {
+                      agent: agentLabel,
+                    })
               // codex keeps a conversation on the model provider it started
               // with. codeg's own Codex settings move the provider between the
               // ChatGPT login and a custom endpoint, so this is what reopening
@@ -7225,6 +7236,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                 return e.message
             }
           })()
+          // Held by another client: the session is fine and frees itself
+          // once that client lets go, so the tab waits and retries instead of
+          // offering a new conversation. Any other failure ends that wait.
+          if (e.code === "session_busy") reportSessionBusy(e.session_id)
+          else clearSessionBusy(e.session_id)
           dispatch({
             type: "ACP_LOAD_ERROR",
             contextKey,

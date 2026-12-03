@@ -26,6 +26,7 @@ import {
   reportOutsideWriter,
   useOutsideWriterStore,
 } from "@/stores/outside-writer-store"
+import { clearSessionBusy, sessionBusyFor } from "@/stores/session-busy-store"
 import {
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
@@ -6441,6 +6442,94 @@ describe("session_load_failed archived-session recovery", () => {
     // No command either — the copy button must not appear offering a codex
     // incantation to a Claude session.
     expect(h.store!.getConnection(TAB)!.loadErrorCommand).toBeNull()
+  })
+})
+
+describe("session_load_failed for a session another client holds", () => {
+  async function connectOwner(agentType: string): Promise<AttachHandlers> {
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, agentType, "/tmp/x", "sess-1")
+    })
+    return latestAttachHandlers()
+  }
+
+  const SID = "01a1e9af-ed9f-7781-bb9b-2806bf739c68"
+
+  afterEach(() => {
+    clearSessionBusy(SID)
+  })
+
+  it("names the ChatGPT app for Codex and starts the tab's wait", async () => {
+    const handlers = await connectOwner("codex")
+
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_load_failed",
+      session_id: SID,
+      message:
+        "Invalid request: This Codex session is in use by another Codex client",
+      code: "session_busy",
+    })
+
+    expect(h.store!.getConnection(TAB)!.loadError).toBe(
+      "backendErrors.sessionLoadBusyCodex"
+    )
+    expect(sessionBusyFor(SID)?.attempts).toBe(1)
+
+    // Refused again on the next quiet try: the wait goes on, spaced further.
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "session_load_failed",
+      session_id: SID,
+      message:
+        "Invalid request: This Codex session is in use by another Codex client",
+      code: "session_busy",
+    })
+    expect(sessionBusyFor(SID)?.attempts).toBe(2)
+  })
+
+  it("keeps the generic wording for another agent's lock", async () => {
+    const handlers = await connectOwner("kimi_code")
+
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_load_failed",
+      session_id: SID,
+      message: "This session is in use by another Kimi Code process.",
+      code: "session_busy",
+    })
+
+    expect(h.store!.getConnection(TAB)!.loadError).toBe(
+      "backendErrors.sessionLoadBusy"
+    )
+    expect(sessionBusyFor(SID)).toBeDefined()
+  })
+
+  it("ends the wait when the session fails for another reason", async () => {
+    const handlers = await connectOwner("codex")
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_load_failed",
+      session_id: SID,
+      message: "busy",
+      code: "session_busy",
+    })
+    expect(sessionBusyFor(SID)).toBeDefined()
+
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "session_load_failed",
+      session_id: SID,
+      message: "gone",
+      code: "resource_not_found",
+    })
+    expect(sessionBusyFor(SID)).toBeUndefined()
   })
 })
 
