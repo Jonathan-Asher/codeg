@@ -1,0 +1,772 @@
+"use client"
+
+import { useEffect, useRef, useState, type RefObject } from "react"
+import type { PointerEvent as ReactPointerEvent } from "react"
+import { flushSync } from "react-dom"
+import {
+  planRunDrag,
+  planTabDrag,
+  slotShifts,
+  type RunDragPlan,
+  type SlotBox,
+  type StripDragRules,
+  type StripSlot,
+  type TabDragPlan,
+} from "@/lib/tab-strip-drag"
+import {
+  isOutsideWindow,
+  tabTearOffHandler,
+  type TabTearOffRequest,
+} from "@/lib/tab-tear-off"
+import { tabDropBadge, type TabDropBadgeContent } from "./tab-drop-badge"
+
+/**
+ * Dragging on the conversation tab strip: a tab, or a group's chip with the
+ * group's tabs.
+ *
+ * Built for smoothness in WebKit: the pointer only records where it is, and
+ * one animation frame at a time moves the lifted slots and the neighbours
+ * making room, by transforms written straight to their elements. Nothing is
+ * measured during the drag (every slot's box is read once, when it starts),
+ * no state is written and nothing re-renders until the drop, which is one
+ * store write; the slots then glide from where they were to where the new
+ * order puts them (FLIP).
+ *
+ * Where a drop lands is the planner's (`lib/tab-strip-drag`); what it means is
+ * the strip's (`onDrop`). Outside the strip the drag is the strip's
+ * `external` targets (another split group's strip, a view to split); outside
+ * the WINDOW it is the tear-off handler's (`lib/tab-tear-off`), when one is
+ * registered.
+ */
+
+export type StripLift =
+  | { kind: "tab" }
+  | { kind: "run"; runKind: "manual" | "auto"; count: number }
+
+export interface StripDragModel {
+  slots: readonly StripSlot[]
+  rules: StripDragRules
+  /** What a press on slot `index` lifts; null: it doesn't drag. */
+  liftAt: (index: number) => StripLift | null
+}
+
+export type StripDrop =
+  | { kind: "tab"; slot: StripSlot; rest: StripSlot[]; plan: TabDragPlan }
+  | {
+      kind: "run"
+      slot: StripSlot
+      runKind: "manual" | "auto"
+      count: number
+      rest: StripSlot[]
+      plan: RunDragPlan
+    }
+
+/** Something outside the strip a lifted tab can be dropped on. */
+export interface StripExternalTargets<T> {
+  /** What is under the pointer, or null. Called once a frame while the
+   *  pointer is off the strip (inside the window). */
+  resolve: (slot: StripSlot, clientX: number, clientY: number) => T | null
+  /** Every frame off the strip, with what `resolve` found. */
+  move: (
+    slot: StripSlot,
+    clientX: number,
+    clientY: number,
+    target: T | null
+  ) => void
+  drop: (slot: StripSlot, clientX: number, clientY: number, target: T) => void
+  /** The drag ended (dropped anywhere, or cancelled). */
+  end: () => void
+}
+
+export interface StripDragOptions<T> {
+  stripRef: RefObject<HTMLDivElement | null>
+  /** Read when a drag starts: the strip as rendered. */
+  getModel: () => StripDragModel
+  isCoarsePointer: boolean
+  /** A drop that changes something; it must write the store at once (it runs
+   *  inside `flushSync`, so the slots can glide to their new places). */
+  onDrop: (drop: StripDrop) => void
+  /** A press on a slot that doesn't drag was pulled sideways (once per
+   *  press): say why. */
+  onBlockedPress?: (slot: StripSlot) => void
+  /** What the drop would do, for the badge beside the lifted tab. */
+  describe?: (drop: StripDrop) => TabDropBadgeContent | null
+  external?: StripExternalTargets<T>
+  /** What a drop outside the window would hand the tear-off handler. */
+  tearOffRequest?: (
+    drop: Pick<StripDrop, "kind" | "slot"> & { count: number },
+    point: {
+      clientX: number
+      clientY: number
+      screenX: number
+      screenY: number
+    }
+  ) => TabTearOffRequest | null
+}
+
+/** A mouse press must travel this far before it lifts anything. */
+const MOUSE_SLOP_PX = 4
+/** A press on a tab that doesn't drag must travel this far sideways before
+ *  the strip says why. */
+const BLOCKED_SLOP_PX = 12
+/** A touch lifts after a still press this long… */
+const LONG_PRESS_MS = 400
+/** …moving less than this meanwhile (more is a scroll). */
+const TOUCH_SLOP_PX = 10
+/** Further than this above or below the strip, the tab is off it. */
+const OFF_STRIP_PX = 28
+/** How far past where it may go a lifted slot still follows the pointer. */
+const EDGE_GIVE_PX = 16
+/** Near the strip's ends a drag scrolls it, up to this fast (px a frame). */
+const AUTOSCROLL_EDGE_PX = 36
+const AUTOSCROLL_MAX_PX = 18
+const SHIFT_TRANSITION = "transform 160ms cubic-bezier(0.2, 0, 0, 1)"
+const SETTLE_TRANSITION = "transform 180ms cubic-bezier(0.2, 0, 0, 1)"
+const SETTLE_MS = 200
+
+interface Press {
+  pointerId: number
+  pointerType: string
+  slotKey: string
+  startX: number
+  startY: number
+  x: number
+  y: number
+  screenX: number
+  screenY: number
+  longPress: ReturnType<typeof setTimeout> | null
+  touchGuard: (() => void) | null
+  drag: Drag | null
+}
+
+interface Drag {
+  model: StripDragModel
+  from: number
+  count: number
+  lift: StripLift
+  els: HTMLElement[]
+  boxes: SlotBox[]
+  liftedLeft: number
+  liftedWidth: number
+  stripLeft: number
+  stripTop: number
+  stripBottom: number
+  /** Where the strip's visible row ends (its pinned buttons start). */
+  visibleRight: number
+  startContentX: number
+  shifts: number[]
+  translate: number
+  offStrip: boolean
+  outside: boolean
+  tearOff: boolean
+  external: unknown | null
+  lastDrop: StripDrop | null
+  blocked: boolean
+  raf: number | null
+}
+
+function isEditable(target: EventTarget | null): boolean {
+  const el = target as Element | null
+  return !!el?.closest?.(
+    "input, textarea, select, [contenteditable=''], [contenteditable='true'], [data-no-strip-drag]"
+  )
+}
+
+function preventSelect(event: Event) {
+  event.preventDefault()
+}
+
+/** Swallow the click a drag's release would otherwise make on the strip (a
+ *  touch's synthetic one included): it comes in the same task as the
+ *  release, so the next one off the strip, or later, is left alone. */
+function suppressNextClick(strip: HTMLElement | null) {
+  const swallow = (event: MouseEvent) => {
+    window.removeEventListener("click", swallow, true)
+    if (!strip || !(event.target instanceof Node)) return
+    if (!strip.contains(event.target)) return
+    event.stopPropagation()
+    event.preventDefault()
+  }
+  window.addEventListener("click", swallow, true)
+  window.setTimeout(() => window.removeEventListener("click", swallow, true), 0)
+}
+
+/**
+ * One strip's drag, outside React: a press, then (past the slop, or after a
+ * long touch) a drag, driven by window listeners while it lasts.
+ */
+class StripDragController<T> {
+  private press: Press | null = null
+  private settleTimer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(private readonly optionsRef: RefObject<StripDragOptions<T>>) {}
+
+  private get opts(): StripDragOptions<T> {
+    return this.optionsRef.current
+  }
+
+  // ── Frame ────────────────────────────────────────────────────────────────
+  private plan(drag: Drag, left: number): StripDrop {
+    const { slots, rules } = drag.model
+    const slot = slots[drag.from]
+    const rest = [
+      ...slots.slice(0, drag.from),
+      ...slots.slice(drag.from + drag.count),
+    ]
+    if (drag.lift.kind === "tab") {
+      return {
+        kind: "tab",
+        slot,
+        rest,
+        plan: planTabDrag(slots, drag.boxes, drag.from, left, rules),
+      }
+    }
+    return {
+      kind: "run",
+      slot,
+      runKind: drag.lift.runKind,
+      count: drag.count,
+      rest,
+      plan: planRunDrag(
+        slots,
+        drag.boxes,
+        drag.from,
+        drag.count,
+        left,
+        drag.lift.runKind,
+        rules.free
+      ),
+    }
+  }
+
+  private frame = () => {
+    const press = this.press
+    const drag = press?.drag
+    const strip = this.opts.stripRef.current
+    if (!press || !drag || !strip) return
+    drag.raf = null
+    const opts = this.opts
+    const { x, y } = press
+    const outside = isOutsideWindow(x, y)
+    const offStrip =
+      outside ||
+      y < drag.stripTop - OFF_STRIP_PX ||
+      y > drag.stripBottom + OFF_STRIP_PX
+
+    // Near an end of a strip that scrolls, scroll it.
+    let scroll = strip.scrollLeft
+    let scrolling = false
+    if (!offStrip && strip.scrollWidth > strip.clientWidth + 1) {
+      const lo = drag.stripLeft + AUTOSCROLL_EDGE_PX
+      const hi = drag.visibleRight - AUTOSCROLL_EDGE_PX
+      const v =
+        x < lo
+          ? -Math.min(AUTOSCROLL_MAX_PX, (lo - x) / 2 + 2)
+          : x > hi
+            ? Math.min(AUTOSCROLL_MAX_PX, (x - hi) / 2 + 2)
+            : 0
+      if (v !== 0) {
+        strip.scrollLeft = scroll + v
+        scrolling = strip.scrollLeft !== scroll
+        scroll = strip.scrollLeft
+      }
+    }
+
+    const contentX = x - drag.stripLeft + scroll
+    const wanted = drag.liftedLeft + (contentX - drag.startContentX)
+    const n = drag.boxes.length
+    const stripStart = drag.boxes[0]?.left ?? 0
+    const stripEnd =
+      n > 0 ? drag.boxes[n - 1].left + drag.boxes[n - 1].width : stripStart
+    let drop: StripDrop | null = null
+    let shownLeft: number
+    if (offStrip) {
+      shownLeft = Math.min(
+        Math.max(wanted, stripStart),
+        stripEnd - drag.liftedWidth
+      )
+    } else {
+      drop = this.plan(drag, wanted)
+      shownLeft = Math.min(
+        Math.max(wanted, drop.plan.minLeft - EDGE_GIVE_PX),
+        drop.plan.maxLeft + EDGE_GIVE_PX
+      )
+    }
+    drag.lastDrop = drop
+    drag.offStrip = offStrip
+
+    // The lifted slots follow the pointer.
+    const translate = Math.round((shownLeft - drag.liftedLeft) * 2) / 2
+    if (translate !== drag.translate) {
+      drag.translate = translate
+      for (let i = drag.from; i < drag.from + drag.count; i++) {
+        drag.els[i].style.transform = `translate3d(${translate}px, 0, 0)`
+      }
+    }
+    // The rest make room where it would land.
+    const shifts =
+      drop && drop.plan.changed
+        ? slotShifts(
+            n,
+            drag.from,
+            drag.count,
+            drop.kind === "tab" ? drop.plan.target.gap : drop.plan.gap,
+            drag.liftedWidth
+          )
+        : null
+    for (let i = 0; i < n; i++) {
+      if (i >= drag.from && i < drag.from + drag.count) continue
+      const shift = shifts ? shifts[i] : 0
+      if (shift === drag.shifts[i]) continue
+      drag.shifts[i] = shift
+      drag.els[i].style.transform =
+        shift === 0 ? "" : `translate3d(${shift}px, 0, 0)`
+    }
+    const blocked = drop?.kind === "tab" && drop.plan.blocked
+    if (blocked !== drag.blocked) {
+      drag.blocked = blocked
+      const el = drag.els[drag.from]
+      if (blocked) el.setAttribute("data-drag-blocked", "true")
+      else el.removeAttribute("data-drag-blocked")
+    }
+    const liftedOpacity = offStrip ? "0.55" : ""
+    for (let i = drag.from; i < drag.from + drag.count; i++) {
+      if (drag.els[i].style.opacity !== liftedOpacity) {
+        drag.els[i].style.opacity = liftedOpacity
+      }
+    }
+
+    // What the drop would do, beside the lifted tab.
+    const badge =
+      drop && drop.plan.changed && opts.describe ? opts.describe(drop) : null
+    tabDropBadge.set(badge)
+    if (badge) {
+      tabDropBadge.move(
+        drag.stripLeft - scroll + shownLeft + 6,
+        drag.stripBottom + 4
+      )
+    }
+
+    // Off the strip: other targets, or out of the window.
+    const slot = drag.model.slots[drag.from]
+    const external = opts.external
+    if (offStrip && !outside && drag.lift.kind === "tab" && external) {
+      const target = external.resolve(slot, x, y)
+      drag.external = target
+      external.move(slot, x, y, target)
+    } else if (drag.external != null || (offStrip && external)) {
+      drag.external = null
+      external?.move(slot, x, y, null)
+    }
+    const handler = tabTearOffHandler()
+    const request =
+      outside && handler && opts.tearOffRequest
+        ? opts.tearOffRequest(
+            {
+              kind: drag.lift.kind === "tab" ? "tab" : "run",
+              slot,
+              count: drag.count,
+            },
+            {
+              clientX: x,
+              clientY: y,
+              screenX: press.screenX,
+              screenY: press.screenY,
+            }
+          )
+        : null
+    const tearOff =
+      request != null && handler != null && (handler.accepts?.(request) ?? true)
+    if (tearOff && request) handler!.move?.(request)
+    else if (drag.tearOff) handler?.cancel?.()
+    drag.tearOff = tearOff
+    drag.outside = outside
+
+    if (scrolling) drag.raf = requestAnimationFrame(this.frame)
+  }
+
+  private schedule() {
+    const drag = this.press?.drag
+    if (!drag || drag.raf != null) return
+    drag.raf = requestAnimationFrame(this.frame)
+  }
+
+  // ── End ──────────────────────────────────────────────────────────────────
+  private clearInline(els: Iterable<HTMLElement>) {
+    for (const el of els) {
+      el.style.transition = ""
+      el.style.zIndex = ""
+      el.style.willChange = ""
+      el.style.opacity = ""
+      el.removeAttribute("data-strip-lifted")
+      el.removeAttribute("data-drag-blocked")
+    }
+  }
+
+  private settleLater(els: HTMLElement[]) {
+    if (this.settleTimer) clearTimeout(this.settleTimer)
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null
+      this.clearInline(els)
+    }, SETTLE_MS)
+  }
+
+  /** Everything back to where it rests. */
+  private putBack(drag: Drag) {
+    for (const el of drag.els) {
+      el.style.transition = SETTLE_TRANSITION
+      el.style.transform = ""
+      el.style.opacity = ""
+    }
+    this.settleLater(drag.els)
+  }
+
+  /** Commit, then let every slot glide from where it is shown to where the
+   *  new order puts it. */
+  private commitWithGlide(drag: Drag, commit: () => void) {
+    const strip = this.opts.stripRef.current
+    if (!strip) {
+      commit()
+      return
+    }
+    const before = new Map<string, number>()
+    for (const el of strip.querySelectorAll<HTMLElement>("[data-strip-slot]")) {
+      before.set(el.dataset.stripSlot ?? "", el.getBoundingClientRect().left)
+    }
+    flushSync(commit)
+    const els = Array.from(
+      strip.querySelectorAll<HTMLElement>("[data-strip-slot]")
+    )
+    for (const el of els) {
+      el.style.transition = "none"
+      el.style.transform = ""
+      el.style.opacity = ""
+    }
+    const moved: HTMLElement[] = []
+    for (const el of els) {
+      const was = before.get(el.dataset.stripSlot ?? "")
+      if (was == null) continue
+      const dx = was - el.getBoundingClientRect().left
+      if (Math.abs(dx) < 0.5) continue
+      el.style.transform = `translate3d(${dx}px, 0, 0)`
+      moved.push(el)
+    }
+    if (moved.length > 0) {
+      // Start the glide from the inverted spot.
+      void strip.offsetWidth
+      for (const el of moved) {
+        el.style.transition = SETTLE_TRANSITION
+        el.style.transform = ""
+      }
+    }
+    this.settleLater([...new Set([...drag.els, ...els])])
+  }
+
+  private finish(commit: boolean) {
+    const press = this.press
+    if (!press) return
+    const drag = press.drag
+    if (drag) {
+      // The release's own position counts, whatever frame is pending.
+      if (drag.raf != null) cancelAnimationFrame(drag.raf)
+      drag.raf = null
+      if (commit) this.frame()
+      if (drag.raf != null) cancelAnimationFrame(drag.raf)
+      drag.raf = null
+    }
+    this.press = null
+    this.detach()
+    if (press.longPress) clearTimeout(press.longPress)
+    press.touchGuard?.()
+    if (!drag) return
+    const opts = this.opts
+    const strip = opts.stripRef.current
+    tabDropBadge.set(null)
+    document.removeEventListener("selectstart", preventSelect, true)
+    if (strip) {
+      strip.removeAttribute("data-strip-dragging")
+      try {
+        if (strip.hasPointerCapture?.(press.pointerId)) {
+          strip.releasePointerCapture(press.pointerId)
+        }
+      } catch {
+        /* already released */
+      }
+    }
+    suppressNextClick(strip)
+    const slot = drag.model.slots[drag.from]
+    const handler = tabTearOffHandler()
+    if (commit && drag.tearOff && handler && opts.tearOffRequest) {
+      // Out of the window: the tear-off handler's (see `lib/tab-tear-off`).
+      const request = opts.tearOffRequest(
+        {
+          kind: drag.lift.kind === "tab" ? "tab" : "run",
+          slot,
+          count: drag.count,
+        },
+        {
+          clientX: press.x,
+          clientY: press.y,
+          screenX: press.screenX,
+          screenY: press.screenY,
+        }
+      )
+      this.putBack(drag)
+      opts.external?.end()
+      if (request) handler.drop(request)
+      return
+    }
+    if (drag.tearOff) handler?.cancel?.()
+    if (commit && drag.external != null && opts.external) {
+      const target = drag.external as T
+      this.putBack(drag)
+      opts.external.drop(slot, press.x, press.y, target)
+      opts.external.end()
+      return
+    }
+    opts.external?.end()
+    const drop = commit && !drag.offStrip ? drag.lastDrop : null
+    if (drop && drop.plan.changed) {
+      this.commitWithGlide(drag, () => opts.onDrop(drop))
+      return
+    }
+    this.putBack(drag)
+  }
+
+  // ── Start ────────────────────────────────────────────────────────────────
+  private start(): boolean {
+    const press = this.press
+    const opts = this.opts
+    const strip = opts.stripRef.current
+    if (!press || !strip) return false
+    const model = opts.getModel()
+    const from = model.slots.findIndex((slot) => slot.key === press.slotKey)
+    const lift = from >= 0 ? model.liftAt(from) : null
+    if (!lift) return false
+    const count = lift.kind === "run" ? lift.count : 1
+    const byKey = new Map<string, HTMLElement>()
+    for (const el of strip.querySelectorAll<HTMLElement>("[data-strip-slot]")) {
+      byKey.set(el.dataset.stripSlot ?? "", el)
+    }
+    const els: HTMLElement[] = []
+    for (const slot of model.slots) {
+      const el = byKey.get(slot.key)
+      if (!el) return false
+      els.push(el)
+    }
+    // Every box, once: nothing is measured again until the drop.
+    const stripRect = strip.getBoundingClientRect()
+    const scroll = strip.scrollLeft
+    const boxes = els.map((el) => {
+      const r = el.getBoundingClientRect()
+      return { left: r.left - stripRect.left + scroll, width: r.width }
+    })
+    const tail = strip.querySelector<HTMLElement>("[data-strip-tail]")
+    const visibleRight = tail
+      ? Math.min(tail.getBoundingClientRect().left, stripRect.right)
+      : stripRect.right
+    let liftedWidth = 0
+    for (let i = from; i < from + count; i++) liftedWidth += boxes[i].width
+    if (this.settleTimer) {
+      clearTimeout(this.settleTimer)
+      this.settleTimer = null
+    }
+    els.forEach((el, i) => {
+      const lifted = i >= from && i < from + count
+      el.style.transform = ""
+      el.style.opacity = ""
+      if (lifted) {
+        el.style.transition = "none"
+        el.style.zIndex = "40"
+        el.style.willChange = "transform"
+        el.setAttribute("data-strip-lifted", "")
+      } else {
+        el.style.transition = SHIFT_TRANSITION
+        el.style.zIndex = ""
+      }
+    })
+    press.drag = {
+      model,
+      from,
+      count,
+      lift,
+      els,
+      boxes,
+      liftedLeft: boxes[from].left,
+      liftedWidth,
+      stripLeft: stripRect.left,
+      stripTop: stripRect.top,
+      stripBottom: stripRect.bottom,
+      visibleRight,
+      startContentX: press.startX - stripRect.left + scroll,
+      shifts: new Array<number>(els.length).fill(0),
+      translate: 0,
+      offStrip: false,
+      outside: false,
+      tearOff: false,
+      external: null,
+      lastDrop: null,
+      blocked: false,
+      raf: null,
+    }
+    strip.setAttribute("data-strip-dragging", "")
+    try {
+      strip.setPointerCapture?.(press.pointerId)
+    } catch {
+      /* the pointer is gone */
+    }
+    document.addEventListener("selectstart", preventSelect, true)
+    window.getSelection?.()?.removeAllRanges()
+    this.schedule()
+    return true
+  }
+
+  // ── Pointer ──────────────────────────────────────────────────────────────
+  private onPointerMove = (event: PointerEvent) => {
+    const press = this.press
+    if (!press || event.pointerId !== press.pointerId) return
+    press.x = event.clientX
+    press.y = event.clientY
+    press.screenX = event.screenX
+    press.screenY = event.screenY
+    if (press.drag) {
+      this.schedule()
+      return
+    }
+    const dx = event.clientX - press.startX
+    const dy = event.clientY - press.startY
+    if (press.pointerType !== "mouse") {
+      // Moving before the long press is up: a scroll, not a drag.
+      if (Math.hypot(dx, dy) > TOUCH_SLOP_PX) this.finish(false)
+      return
+    }
+    if (Math.hypot(dx, dy) < MOUSE_SLOP_PX) return
+    if (this.start()) return
+    // It doesn't drag: once pulled far enough sideways, say why.
+    if (Math.abs(dx) >= BLOCKED_SLOP_PX) {
+      const opts = this.opts
+      const slot = opts.getModel().slots.find((s) => s.key === press.slotKey)
+      this.finish(false)
+      if (slot) opts.onBlockedPress?.(slot)
+    }
+  }
+
+  private onPointerUp = (event: PointerEvent) => {
+    const press = this.press
+    if (!press || event.pointerId !== press.pointerId) return
+    press.x = event.clientX
+    press.y = event.clientY
+    this.finish(true)
+  }
+
+  private onPointerCancel = (event: PointerEvent) => {
+    const press = this.press
+    if (!press || event.pointerId !== press.pointerId) return
+    this.finish(false)
+  }
+
+  private onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !this.press?.drag) return
+    event.preventDefault()
+    event.stopPropagation()
+    this.finish(false)
+  }
+
+  private attach() {
+    window.addEventListener("pointermove", this.onPointerMove, true)
+    window.addEventListener("pointerup", this.onPointerUp, true)
+    window.addEventListener("pointercancel", this.onPointerCancel, true)
+    window.addEventListener("keydown", this.onKeyDown, true)
+  }
+
+  private detach() {
+    window.removeEventListener("pointermove", this.onPointerMove, true)
+    window.removeEventListener("pointerup", this.onPointerUp, true)
+    window.removeEventListener("pointercancel", this.onPointerCancel, true)
+    window.removeEventListener("keydown", this.onKeyDown, true)
+  }
+
+  /** A touch held still: keep the page from scrolling while it waits and
+   *  while it drags (the pointer would be cancelled by a scroll). */
+  private guardTouch(press: Press): () => void {
+    const onTouchMove = (event: TouchEvent) => {
+      if (this.press !== press) return
+      if (!press.drag) {
+        const touch = event.touches[0]
+        if (
+          touch &&
+          Math.hypot(
+            touch.clientX - press.startX,
+            touch.clientY - press.startY
+          ) > TOUCH_SLOP_PX
+        ) {
+          return
+        }
+      }
+      if (event.cancelable) event.preventDefault()
+    }
+    window.addEventListener("touchmove", onTouchMove, {
+      capture: true,
+      passive: false,
+    })
+    return () => window.removeEventListener("touchmove", onTouchMove, true)
+  }
+
+  onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0 || this.press) return
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+      return
+    }
+    if (isEditable(event.target)) return
+    const strip = this.opts.stripRef.current
+    const slotEl = (event.target as Element | null)?.closest?.(
+      "[data-strip-slot]"
+    )
+    if (!strip || !slotEl || !strip.contains(slotEl)) return
+    const slotKey = slotEl.getAttribute("data-strip-slot")
+    if (!slotKey) return
+    const touch = !!event.pointerType && event.pointerType !== "mouse"
+    if (touch && !this.opts.isCoarsePointer) return
+    const press: Press = {
+      pointerId: event.pointerId,
+      pointerType: event.pointerType || "mouse",
+      slotKey,
+      startX: event.clientX,
+      startY: event.clientY,
+      x: event.clientX,
+      y: event.clientY,
+      screenX: event.screenX,
+      screenY: event.screenY,
+      longPress: null,
+      touchGuard: null,
+      drag: null,
+    }
+    this.press = press
+    this.attach()
+    if (touch) {
+      press.touchGuard = this.guardTouch(press)
+      press.longPress = setTimeout(() => {
+        press.longPress = null
+        if (this.press !== press) return
+        if (!this.start()) this.finish(false)
+      }, LONG_PRESS_MS)
+    }
+  }
+
+  /** The strip went away mid-drag: let go of everything. */
+  dispose() {
+    if (this.press) this.finish(false)
+    if (this.settleTimer) clearTimeout(this.settleTimer)
+    this.settleTimer = null
+  }
+}
+
+export function useStripDrag<T>(options: StripDragOptions<T>) {
+  const optionsRef = useRef(options)
+  useEffect(() => {
+    optionsRef.current = options
+  })
+  const [controller] = useState(() => new StripDragController<T>(optionsRef))
+  useEffect(() => () => controller.dispose(), [controller])
+  return { onPointerDown: controller.onPointerDown }
+}

@@ -1896,6 +1896,27 @@
   }
 }
 
+/* A tab group's chip (tabs/tab-group-label `ManualGroupChip`), and the color
+   dots naming groups in menus: filled with the group's color (the same tint
+   vars as `folder-title-tint`), its name in white on the light tone and in
+   near-black on the dark one. */
+.manual-group-chip {
+  background-color: var(--folder-title-light);
+  color: #fff;
+}
+
+.dark .manual-group-chip {
+  background-color: var(--folder-title-dark);
+  color: oklch(0.2 0 0);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .manual-group-chip {
+    background-color: var(--folder-title-dark);
+    color: oklch(0.2 0 0);
+  }
+}
+
 /* The forge workbench's "a request is out" sweep (see `PendingBar`). Its own
    keyframes rather than an animation utility: the travel is expressed in the
    SWEEP's width, not the track's, so it has to run from fully off one edge
@@ -3819,13 +3840,25 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   opacity: 0;
 }
 
-/* A grouped strip holds a dragged tab inside its own group (TabItem's lane
-   clamp). While the pointer pulls past the group's edge, the whole document
-   shows "no drop here" — it has to beat every element's own cursor, the
-   tab's grab cursor included. */
-html.tab-drag-blocked,
-html.tab-drag-blocked * {
+/* A drag on the conversation tab strip (tabs/use-strip-drag): the grabbing
+   hand over the whole strip, "no drop here" while a tab is pushed past where
+   it may go (its own group, on a grouped or sorted strip). Both have to beat
+   every element's own cursor. Set on the strip, not the document, so starting
+   a drag restyles the strip alone. */
+[data-strip-dragging],
+[data-strip-dragging] * {
+  cursor: grabbing !important;
+}
+[data-strip-dragging] [data-drag-blocked="true"],
+[data-strip-dragging] [data-drag-blocked="true"] * {
   cursor: not-allowed !important;
+}
+/* The lifted tab (or a group's chip with its tabs) on the strip's own
+   background, above its neighbours, so it reads as picked up. */
+[data-strip-lifted] {
+  background-color: var(--muted);
+  border-radius: 0.5rem 0.5rem 0 0;
+  box-shadow: 0 1px 6px rgb(0 0 0 / 0.16);
 }
 
 /* Under a workspace background image, lift the inter-tab separators (and the

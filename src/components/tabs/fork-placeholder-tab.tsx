@@ -11,22 +11,28 @@ import { useTranslations } from "next-intl"
  * drag, no menu, and it never takes focus.
  */
 export function ForkPlaceholderTab({
+  slotKey,
   adjacentActive,
 }: {
+  /** Its slot on the strip (`data-strip-slot`): it makes room for a dragged
+   *  tab like any other. */
+  slotKey?: string
   /** As `TabItem`'s: a neighbour of the active tab insets its baseline. */
   adjacentActive?: "before" | "after"
 }) {
   const t = useTranslations("Folder.tabs")
   return (
     <div
+      data-strip-slot={slotKey}
       data-fork-placeholder
       data-adjacent-active={adjacentActive}
-      className="browser-tab-item min-w-28 shrink grow-0 basis-48"
+      className="browser-tab-item relative min-w-28 shrink grow-0 basis-48"
     >
       <span aria-hidden className="browser-tab-seat" />
       <div
         role="tab"
         aria-selected={false}
+        tabIndex={-1}
         aria-disabled
         aria-busy
         title={t("forking")}

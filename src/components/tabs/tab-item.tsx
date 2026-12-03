@@ -1,15 +1,6 @@
 "use client"
 
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  type CSSProperties,
-} from "react"
-import { Reorder, useMotionValue } from "motion/react"
-import type { PanInfo } from "motion/react"
+import { memo, useCallback, useMemo, type CSSProperties } from "react"
 import { BotIcon, Columns2, Pin, Rows2, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
@@ -23,10 +14,6 @@ import {
   useKnownConversationSummary,
 } from "@/components/conversations/session-dialog-host"
 import { useSessionActionHandlers } from "@/hooks/use-session-action-handlers"
-import {
-  acquireDragSelectionGuard,
-  releaseDragSelectionGuard,
-} from "@/lib/drag-selection-guard"
 import type { ConversationStatus } from "@/lib/types"
 import {
   ConversationStatusDot,
@@ -49,10 +36,13 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
-import { useLongPressDrag } from "@/hooks/use-long-press-drag"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
 import type { SplitDirection } from "@/lib/tab-group-layout"
 import type { SplitTabOrientation } from "@/lib/split-tabs"
+import {
+  manualGroupTintVars,
+  type ManualGroupColor,
+} from "@/lib/manual-tab-groups"
 
 /** A group this tab could move to (every group EXCEPT the tab's own), labeled
  *  by its traversal-order number and its selected tab's title. */
@@ -62,8 +52,28 @@ export interface TabMoveTarget {
   title: string | null
 }
 
+/** One of the user's tab groups on the strip, as the tab menu lists it. */
+export interface TabGroupOption {
+  id: string
+  name: string
+  color: ManualGroupColor
+}
+
+/** The tab menu's tab-group items, shared by every tab of a strip: stable
+ *  while the strip's groups don't change (this component is memoized). */
+export interface TabGroupMenu {
+  /** The groups on this strip, in strip order. */
+  groups: readonly TabGroupOption[]
+  onNewGroup: (tabId: string) => void
+  onAddToGroup: (tabId: string, groupId: string) => void
+  onRemoveFromGroup: (tabId: string) => void
+}
+
 interface TabItemProps {
   tab: TabItemData
+  /** Its slot on the strip (`data-strip-slot`): what the strip's drag finds
+   *  it by. */
+  slotKey: string
   isActive: boolean
   isTileMode: boolean
   /** Browser-style shrink: fill/shrink to share the row width instead of a
@@ -87,19 +97,6 @@ interface TabItemProps {
    *  affordances are hidden — the group-management items stay. */
   canMoveToGroup: boolean
   moveTargets: TabMoveTarget[]
-  /** Cross-group drag (split-group strips only): pointer tracking during the
-   *  drag and the drop commit. Undefined = single-group strip, no cross-group
-   *  semantics. */
-  onTabDrag?: (
-    tab: TabItemData,
-    event: MouseEvent | TouchEvent | PointerEvent,
-    info: PanInfo
-  ) => void
-  onTabDragEnd?: (
-    tab: TabItemData,
-    event: MouseEvent | TouchEvent | PointerEvent,
-    info: PanInfo
-  ) => void
   onSwitch: (tabId: string) => void
   onClose: (tabId: string) => void
   onCloseOthers: (tabId: string) => void
@@ -124,30 +121,29 @@ interface TabItemProps {
   onUnsplit: () => void
   onUnsplitAll: () => void
   isCoarsePointer: boolean
-  isTouchSorting: boolean
-  onTouchSortingStart: (tabId: string) => void
-  onTouchSortingEnd: () => void
   /** False while the strip is sorted by status or name: that order is
    *  derived, so a drag would have nothing coherent to write back (a drag on a
    *  recent-activity strip holds the tab instead, see `TabSortHold`). Defaults
-   *  to true. */
+   *  to true. The drag itself is the strip's (`use-strip-drag`). */
   reorderable?: boolean
   /** Appended to the tooltip while `reorderable` is false, saying why. */
   dragDisabledHint?: string
   /** The group (run key) this tab is shown in while the strip is grouped. */
   runKey?: string
-  /** While grouped: the range the tab may be dragged within, in px relative to
-   *  its resting spot — its own group's span. A drag past either end is held
-   *  there and flagged as a no-drop (a tab can't change group by dragging).
-   *  Null / undefined = no limit. Must be referentially stable. */
-  dragLane?: (tabId: string) => { min: number; max: number } | null
-  /** Its group is being dragged by the group label: fade it, so it reads as
-   *  the thing moving. */
-  dimmed?: boolean
   /** Tint vars (`folderTitleTintVars`) for the thin group-color stripe along
    *  the tab's top edge, shown while grouped / sorted. Must be referentially
    *  stable per group — this component is memoized. */
   accentStyle?: CSSProperties
+  /** `group`: the stripe of one of the user's tab groups, edge to edge, so
+   *  the group's tabs read as one band in its color. */
+  accentVariant?: "run" | "group"
+  /** The tab the keyboard enters the strip on (roving tab index): the tab
+   *  in front. */
+  focusable?: boolean
+  /** The user's tab group it is in. */
+  manualGroupId?: string
+  /** The tab-group items of its menu; omitted, the menu has none. */
+  groupMenu?: TabGroupMenu
   /** Brings the conversation workspace back over a workbench route, for the
    *  session menu's "New Conversation". Must be stable. */
   onOpenConversations?: () => void
@@ -166,10 +162,6 @@ interface TabItemProps {
   onToggleSplitTabOrientation?: (tabId: string) => void
 }
 
-/** How far past its group's edge a drag must push before it reads as a
- *  no-drop, so brushing the edge doesn't flicker. */
-const LANE_BLOCK_SLOP_PX = 8
-
 export const TabItem = memo(function TabItem({
   tab,
   isActive,
@@ -182,8 +174,6 @@ export const TabItem = memo(function TabItem({
   canSplitMove,
   canMoveToGroup,
   moveTargets,
-  onTabDrag,
-  onTabDragEnd,
   onSwitch,
   onClose,
   onCloseOthers,
@@ -201,15 +191,15 @@ export const TabItem = memo(function TabItem({
   onUnsplit,
   onUnsplitAll,
   isCoarsePointer,
-  isTouchSorting,
-  onTouchSortingStart,
-  onTouchSortingEnd,
   reorderable = true,
   dragDisabledHint,
   runKey,
-  dragLane,
-  dimmed = false,
   accentStyle,
+  accentVariant = "run",
+  focusable = false,
+  manualGroupId,
+  groupMenu,
+  slotKey,
   onOpenConversations,
   splitPartner,
   splitOrientation = "row",
@@ -221,7 +211,6 @@ export const TabItem = memo(function TabItem({
 }: TabItemProps) {
   const t = useTranslations("Folder.tabs")
   const tSidebar = useTranslations("Folder.sidebar")
-  const itemRef = useRef<HTMLDivElement>(null)
   // A primitive per tab, so a change to any other conversation's row does not
   // re-render this tab.
   const conversationId = tab.conversationId
@@ -249,118 +238,6 @@ export const TabItem = memo(function TabItem({
     !reorderable && dragDisabledHint
       ? `${baseTooltip}\n${dragDisabledHint}`
       : baseTooltip
-
-  const clearResidualStyles = useCallback(() => {
-    const el = itemRef.current
-    if (!el) return
-    el.style.transform = ""
-    el.style.zIndex = ""
-    el.style.position = ""
-    el.style.userSelect = ""
-  }, [])
-
-  const handleLongPressStart = useCallback(
-    () => onTouchSortingStart(tab.id),
-    [onTouchSortingStart, tab.id]
-  )
-
-  const { dragControls, gestureHandlers } = useLongPressDrag({
-    enabled: isCoarsePointer && reorderable,
-    onStart: handleLongPressStart,
-    onEnd: onTouchSortingEnd,
-    onDragSettle: clearResidualStyles,
-  })
-  // gestureHandlers carries its own onDragStart/onDragEnd (long-press cleanup +
-  // post-drag click suppression). Everything below must COMPOSE with them, not
-  // clobber them via spread order.
-  const {
-    onDragStart: longPressDragStart,
-    onDragEnd: longPressDragEnd,
-    ...restGestureHandlers
-  } = gestureHandlers
-
-  // Every tab drag suppresses text selection document-wide — within-group
-  // sorting included, and on the unsplit strip too. Released on drag end and on
-  // unmount, so a tab closed (or reparented) mid-drag can't strand the guard.
-  const guardHeldRef = useRef(false)
-  const acquireGuard = useCallback(() => {
-    if (guardHeldRef.current) return
-    guardHeldRef.current = true
-    acquireDragSelectionGuard()
-  }, [])
-  const releaseGuard = useCallback(() => {
-    if (!guardHeldRef.current) return
-    guardHeldRef.current = false
-    releaseDragSelectionGuard()
-  }, [])
-  useEffect(() => releaseGuard, [releaseGuard])
-
-  // ── Group lane ───────────────────────────────────────────────────────────
-  // While grouped, a tab only moves among its own group. Every write to the
-  // drag offset (the gesture itself, the re-anchoring after a neighbour swap,
-  // the snap back) passes through this clamp, so the tab stops at its group's
-  // edge and the reorder list never sees it reach another group. Pushing past
-  // the edge marks the tab and the cursor as a no-drop.
-  const x = useMotionValue(0)
-  const dragLaneRef = useRef(dragLane)
-  useEffect(() => {
-    dragLaneRef.current = dragLane
-  }, [dragLane])
-  const blockedRef = useRef(false)
-  const setBlocked = useCallback((blocked: boolean) => {
-    if (blockedRef.current === blocked) return
-    blockedRef.current = blocked
-    const el = itemRef.current
-    if (blocked) el?.setAttribute("data-drag-blocked", "true")
-    else el?.removeAttribute("data-drag-blocked")
-    document.documentElement.classList.toggle("tab-drag-blocked", blocked)
-  }, [])
-  const tabId = tab.id
-  useEffect(() => {
-    x.attach(
-      (value, set) => {
-        const lane = dragLaneRef.current?.(tabId)
-        if (!lane) {
-          set(value)
-          return
-        }
-        const clamped = Math.min(lane.max, Math.max(lane.min, value))
-        setBlocked(Math.abs(value - clamped) > LANE_BLOCK_SLOP_PX)
-        set(clamped)
-      },
-      () => {}
-    )
-    return () => {
-      x.attach(
-        (value, set) => set(value),
-        () => {}
-      )
-      setBlocked(false)
-    }
-  }, [x, tabId, setBlocked])
-  const motionStyle = useMemo(() => ({ x }), [x])
-
-  const handleDragStart = useCallback(() => {
-    acquireGuard()
-    longPressDragStart()
-  }, [acquireGuard, longPressDragStart])
-
-  const handleDragMove = useCallback(
-    (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-      onTabDrag?.(tab, event, info)
-    },
-    [onTabDrag, tab]
-  )
-
-  const handleDragEnd = useCallback(
-    (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-      releaseGuard()
-      setBlocked(false)
-      longPressDragEnd()
-      onTabDragEnd?.(tab, event, info)
-    },
-    [releaseGuard, setBlocked, longPressDragEnd, onTabDragEnd, tab]
-  )
 
   const handleClick = useCallback(() => {
     onSwitch(tab.id)
@@ -426,31 +303,34 @@ export const TabItem = memo(function TabItem({
       ? splitPartner.conversationId
       : conversationId
 
-  const whileDrag = useMemo(() => ({ scale: 1.03 }), [])
+  // The tab-group items of the menu.
+  const handleNewGroup = useCallback(
+    () => groupMenu?.onNewGroup(tab.id),
+    [groupMenu, tab.id]
+  )
+  const handleRemoveFromGroup = useCallback(
+    () => groupMenu?.onRemoveFromGroup(tab.id),
+    [groupMenu, tab.id]
+  )
+  const joinableGroups = useMemo(
+    () =>
+      (groupMenu?.groups ?? []).filter((group) => group.id !== manualGroupId),
+    [groupMenu, manualGroupId]
+  )
 
   return (
-    <Reorder.Item
-      ref={itemRef}
-      as="div"
-      value={tab}
-      style={motionStyle}
+    <div
+      data-strip-slot={slotKey}
       data-tab-id={tab.id}
       data-tab-run={runKey}
-      drag={reorderable ? "x" : false}
-      dragControls={dragControls}
-      dragListener={!isCoarsePointer && reorderable}
-      whileDrag={whileDrag}
-      {...restGestureHandlers}
-      onDragStart={handleDragStart}
-      onDrag={onTabDrag ? handleDragMove : undefined}
-      onDragEnd={handleDragEnd}
-      onLayoutAnimationComplete={clearResidualStyles}
+      data-manual-group={manualGroupId}
       data-tab-item
       data-active={embedded && isActive ? "true" : undefined}
       data-adjacent-active={embedded ? adjacentActive : undefined}
       data-anchored={anchored ? "true" : undefined}
       data-split-tab={splitPartner ? splitPartner.id : undefined}
       className={cn(
+        "relative",
         reorderable && "cursor-grab active:cursor-grabbing",
         // Embedded (browser-style): every tab is EQUAL width (`basis-48` = 12rem,
         // `grow-0` so they don't stretch to fill), so a long title and a short one
@@ -478,14 +358,10 @@ export const TabItem = memo(function TabItem({
               ? "browser-tab-item min-w-40 grow-0 shrink basis-72 data-[active=true]:z-10"
               : "browser-tab-item min-w-28 grow-0 shrink basis-48 data-[active=true]:z-10"
           : "rounded-full shrink-0",
-        !isCoarsePointer &&
-          (embedded
-            ? "active:z-50"
-            : "active:opacity-90 active:shadow-md active:z-50"),
-        isTouchSorting && "z-50 opacity-90 shadow-md ring-1 ring-primary/25",
-        // Pushed against its group's edge: a tab can't change group.
-        "data-[drag-blocked=true]:opacity-60 data-[drag-blocked=true]:ring-1 data-[drag-blocked=true]:ring-destructive/60",
-        dimmed && "opacity-40"
+        !isCoarsePointer && !embedded && "active:opacity-90 active:shadow-md",
+        // Pushed against the edge of where it may go (its group, under a
+        // sort or automatic grouping).
+        "data-[drag-blocked=true]:opacity-60 data-[drag-blocked=true]:ring-1 data-[drag-blocked=true]:ring-destructive/60"
       )}
     >
       {/* Reverse (concave) bottom corners — the browser-tab seat (globals.css).
@@ -493,16 +369,19 @@ export const TabItem = memo(function TabItem({
           embedded tab; CSS reveals it when the tab is active or hovered. */}
       {embedded && <span aria-hidden className="browser-tab-seat" />}
       <ContextMenu>
-        <ContextMenuTrigger asChild disabled={isTouchSorting}>
+        <ContextMenuTrigger asChild>
           <div
             role="tab"
             aria-selected={isActive}
+            // Roving tab index: the strip is one stop for Tab, the arrow keys
+            // move along it (see the strip's key handling).
+            tabIndex={focusable ? 0 : -1}
             onClick={handleClick}
             onDoubleClick={handleDoubleClick}
             onMouseDown={(event) => handleMiddleClickClose(event, handleClose)}
             className={cn(
               "group/tab relative flex items-center h-full gap-1.5 text-xs",
-              "cursor-pointer select-none transition-colors",
+              "cursor-pointer select-none transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
               embedded
                 ? [
                     // Browser-style tab: seats against the shaded strip with a
@@ -541,11 +420,17 @@ export const TabItem = memo(function TabItem({
             {accentStyle && (
               // Group color along the top edge (folder or status band), like a
               // browser's tab-group underline. `folder-title-tint` resolves the
-              // light/dark tone in CSS; `bg-current` paints it.
+              // light/dark tone in CSS; `bg-current` paints it. A tab group's
+              // runs edge to edge, so its tabs read as one band.
               <span
                 aria-hidden
-                data-tab-accent
-                className="folder-title-tint pointer-events-none absolute inset-x-2 top-0 h-0.5 rounded-b-full bg-current"
+                data-tab-accent={accentVariant}
+                className={cn(
+                  "folder-title-tint pointer-events-none absolute top-0 bg-current",
+                  accentVariant === "group"
+                    ? "inset-x-0 h-[3px]"
+                    : "inset-x-2 h-0.5 rounded-b-full"
+                )}
                 style={accentStyle}
               />
             )}
@@ -644,6 +529,9 @@ export const TabItem = memo(function TabItem({
             ) : (
               <button
                 type="button"
+                // Not a stop of its own for Tab: the strip is one (see the
+                // tab's roving tab index); the menu and ⌘W close by keyboard.
+                tabIndex={-1}
                 className={cn(
                   "rounded-md hover:bg-foreground/10",
                   // Embedded: an absolute overlay pinned to the right edge, so it
@@ -693,7 +581,53 @@ export const TabItem = memo(function TabItem({
               {t("switchToManualOrder")}
             </ContextMenuItem>
           )}
-          {(onSetAnchored || onSwitchToManualOrder) && <ContextMenuSeparator />}
+          {/* The user's tab groups, as in a browser: a new group, one of the
+              strip's groups, or out of its own. */}
+          {groupMenu && (
+            <>
+              <ContextMenuItem data-tab-new-group onSelect={handleNewGroup}>
+                {t("addToNewGroup")}
+              </ContextMenuItem>
+              {joinableGroups.length > 0 && (
+                <ContextMenuSub>
+                  <ContextMenuSubTrigger data-tab-add-to-group>
+                    {t("addToGroup")}
+                  </ContextMenuSubTrigger>
+                  <ContextMenuSubContent>
+                    {joinableGroups.map((group) => (
+                      <ContextMenuItem
+                        key={group.id}
+                        data-tab-group-option={group.id}
+                        onSelect={() =>
+                          groupMenu.onAddToGroup(tab.id, group.id)
+                        }
+                      >
+                        <span
+                          aria-hidden
+                          className="manual-group-chip size-2.5 shrink-0 rounded-full"
+                          style={manualGroupTintVars(group.color)}
+                        />
+                        <span className="max-w-48 truncate">
+                          {group.name || t("unnamedGroup")}
+                        </span>
+                      </ContextMenuItem>
+                    ))}
+                  </ContextMenuSubContent>
+                </ContextMenuSub>
+              )}
+              {manualGroupId != null && (
+                <ContextMenuItem
+                  data-tab-remove-from-group
+                  onSelect={handleRemoveFromGroup}
+                >
+                  {t("removeFromGroup")}
+                </ContextMenuItem>
+              )}
+            </>
+          )}
+          {(onSetAnchored || onSwitchToManualOrder || groupMenu) && (
+            <ContextMenuSeparator />
+          )}
           <ContextMenuItem onSelect={handleClose}>{t("close")}</ContextMenuItem>
           <ContextMenuItem onSelect={handleCloseOthers}>
             {t("closeOthers")}
@@ -822,7 +756,7 @@ export const TabItem = memo(function TabItem({
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
-    </Reorder.Item>
+    </div>
   )
 })
 
