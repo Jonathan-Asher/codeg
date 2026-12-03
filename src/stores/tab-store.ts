@@ -4130,7 +4130,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
     if (saveTimer) clearTimeout(saveTimer)
     const expectedVersion = version
-    saveTimer = setTimeout(() => {
+    const save = () => {
       saveTimer = null
       saveTabSet(items, expectedVersion, TAB_ORIGIN)
         .then((res) => {
@@ -4166,7 +4166,15 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         .catch(() => {
           // Ignore save errors; the reconnect refetch reconciles.
         })
-    }, 500)
+    }
+    // An extra window's set is written on this device, at once: nothing to
+    // batch for a server, and a window closed (or an app quit) right after a
+    // change still keeps it.
+    if (isServerSyncedTabSet()) {
+      saveTimer = setTimeout(save, 500)
+    } else {
+      save()
+    }
   },
 
   clearSaveTimer: () => {
