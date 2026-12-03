@@ -25,6 +25,7 @@ import type { ConnectionAttachInfo } from "@/hooks/use-connection-status"
 import { useModelLabels } from "@/hooks/use-model-labels"
 import {
   resolveSessionModel,
+  storedSelectorModel,
   withLiveSummaryFields,
 } from "./active-session-details"
 import { AgentIcon } from "@/components/agent-icon"
@@ -106,6 +107,7 @@ export function SessionIdentityChips({
   agentType,
   status,
   model,
+  selectorModels,
 }: {
   agentType: AgentType
   /** Omit to drop the status chip. */
@@ -113,9 +115,12 @@ export function SessionIdentityChips({
   /** Omit (or pass empty) to drop the model chip. The RAW id as recorded — the
    *  chip renders whatever the agent calls it when that is known. */
   model?: string | null
+  /** The session's own model-selector values (live, then stored), which name
+   *  the provider of a Pi model the transcript recorded bare. */
+  selectorModels?: readonly (string | null | undefined)[]
 }) {
   const tStatus = useTranslations("Folder.statusLabels")
-  const modelLabel = useModelLabels(agentType)
+  const modelLabel = useModelLabels(agentType, selectorModels)
   const displayModel = modelLabel(model)
   return (
     <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs text-muted-foreground">
@@ -405,13 +410,20 @@ function externalIdHead(value: string): string {
 export function SessionDetailsCard({
   summary,
   model,
+  liveModel = null,
 }: {
   summary: DbConversationSummary
   model: string | null
+  /** What the tab's live connection has selected, if it holds one: with the
+   *  stored selector state, it names the provider of a Pi model. */
+  liveModel?: string | null
 }) {
   const t = useTranslations("Folder.sessionDetails")
   const tStatus = useTranslations("Folder.statusLabels")
-  const modelLabel = useModelLabels(summary.agent_type)
+  const modelLabel = useModelLabels(summary.agent_type, [
+    liveModel,
+    storedSelectorModel(summary),
+  ])
   const displayModel = modelLabel(model ?? summary.model ?? null)
   const title = formatConversationTitle(summary.title) || t("untitled")
   const knownStatus = isKnownStatus(summary.status) ? summary.status : null
@@ -624,7 +636,9 @@ export function SessionDetailsContent({
   // Every source above yields the id the transcript recorded. Some agents name
   // their models with an account-internal key, so show what the agent's own
   // picker calls it (unknown ids fall through unchanged).
-  const modelLabel = useModelLabels(summary.agent_type)
+  const modelLabel = useModelLabels(summary.agent_type, [
+    storedSelectorModel(summary),
+  ])
   const displayModel = modelLabel(rawModel)
 
   const dateFormatter = useMemo(

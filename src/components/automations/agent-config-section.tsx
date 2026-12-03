@@ -189,6 +189,7 @@ export function AgentConfigSection({
       modes: modes ? vocabulary.modes(modes.available_modes) : [],
       currentModeId: modes ? (modeId ?? modes.current_mode_id) : null,
       modeTitle: t("mode"),
+      agentType,
     })
     return (
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">

@@ -2597,6 +2597,7 @@ export function MessageInput({
         modes: showModeSelector ? availableModes : [],
         currentModeId: showModeSelector ? effectiveModeId : null,
         modeTitle: t("modeLabel"),
+        agentType,
       }),
     [
       availableConfigOptions,
@@ -2604,6 +2605,7 @@ export function MessageInput({
       availableModes,
       effectiveModeId,
       t,
+      agentType,
     ]
   )
   const handleSessionSettingChange = useCallback(

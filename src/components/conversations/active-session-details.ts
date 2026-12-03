@@ -4,6 +4,7 @@ import type {
   SessionStats,
 } from "@/lib/types"
 import type { ConversationRuntimeSession } from "@/contexts/conversation-runtime-context"
+import { MODEL_CONFIG_OPTION_ID } from "@/lib/model-config-groups"
 
 /** The slice of an open tab needed to locate its active runtime session. */
 export interface ActiveSessionTabRef {
@@ -32,6 +33,21 @@ export type RuntimeSessionForDetails = Pick<
   ConversationRuntimeSession,
   "detail" | "sessionStats" | "localTurns"
 >
+
+/**
+ * The model the conversation's stored selector state holds (the value its
+ * model selector was last on, kept per conversation by the backend), or
+ * `null`. For Pi it is the full `provider/model-id`, which tells the provider
+ * of the bare id its transcript records — see `resolveProviderModelValue`.
+ */
+export function storedSelectorModel(
+  summary: Pick<DbConversationSummary, "selector_state"> | null | undefined
+): string | null {
+  return (
+    summary?.selector_state?.configValues?.[MODEL_CONFIG_OPTION_ID]?.trim() ||
+    null
+  )
+}
 
 /** The "model" Claude Code stamps on the replies it writes itself (a local
  *  command such as `/model`, an API error notice): no model wrote those. */

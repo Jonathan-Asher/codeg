@@ -148,6 +148,17 @@ export function SessionSettingsPicker({
                   >
                     {setting.summary}
                   </span>
+                  {/* The provider serving the model (Pi): kept whole while
+                      the model's name gives way, since it is what tells the
+                      same model under two providers apart. */}
+                  {setting.kind !== "switch" && setting.provider ? (
+                    <span
+                      data-slot="settings-summary-provider"
+                      className="shrink-0 ps-1 opacity-70"
+                    >
+                      · {setting.provider}
+                    </span>
+                  ) : null}
                 </Fragment>
               ))}
             </span>

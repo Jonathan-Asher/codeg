@@ -4,7 +4,17 @@ import {
   modelListGroups,
   type ModelOptionGroup,
 } from "@/lib/model-config-groups"
-import type { SessionConfigOptionInfo, SessionModeInfo } from "@/lib/types"
+import {
+  agentShowsModelProvider,
+  formatProviderModel,
+  providerModelName,
+  withProviderLabels,
+} from "@/lib/model-provider"
+import type {
+  AgentType,
+  SessionConfigOptionInfo,
+  SessionModeInfo,
+} from "@/lib/types"
 
 // The composer's agent settings — the session's config options, or the legacy
 // mode list for an agent that publishes no config options — normalized into the
@@ -46,8 +56,13 @@ export interface SessionChoiceSetting extends SessionSettingBase {
   isModel: boolean
   currentValue: string
   /** The current value's display name — prefix-stripped when the model list
-   *  is grouped by provider — or the raw value when it names no option. */
+   *  is grouped by provider — or the raw value when it names no option. For
+   *  an agent that names providers it ends with the provider ("GLM 5.3 ·
+   *  Mistral"); `summary` then holds the model alone and `provider` the rest. */
   currentLabel: string
+  /** The provider serving the current model, for an agent that runs one model
+   *  through several (Pi): the chip shows it beside the model. */
+  provider?: string | null
   currentDescription: string | null
   /** Always at least one group; a flat list is one headerless group. */
   groups: ModelOptionGroup[]
@@ -117,7 +132,8 @@ function rankOf(
 }
 
 function configOptionSetting(
-  option: SessionConfigOptionInfo
+  option: SessionConfigOptionInfo,
+  agentType: AgentType | null
 ): SessionSetting | null {
   const base = {
     key: `config:${option.id}`,
@@ -149,15 +165,25 @@ function configOptionSetting(
     }
   }
   const currentValue = option.kind.current_value
+  const isModel = option.id === MODEL_CONFIG_OPTION_ID
+  // Pi serves one model through several providers: its headers name them and
+  // the chip says which one the session is on.
+  const namesProvider = isModel && agentShowsModelProvider(agentType)
   // Derived `provider/` groups for the model, else the agent's own groups, else
   // one flat group — the rendered names are what every surface shows.
-  const groups = modelListGroups(option)
+  const listed = modelListGroups(option)
+  const groups = namesProvider ? withProviderLabels(listed) : listed
   const current = groups
     .flatMap((group) => group.options)
     .find((item) => item.value === currentValue)
-  const currentLabel = current?.name ?? currentValue
+  const withProvider = namesProvider
+    ? providerModelName(currentValue, current?.name)
+    : null
+  const modelLabel = withProvider?.model ?? current?.name ?? currentValue
+  const currentLabel = withProvider
+    ? formatProviderModel(withProvider)
+    : modelLabel
   const optionCount = option.kind.options.length
-  const isModel = option.id === MODEL_CONFIG_OPTION_ID
   const isList = isModel || optionCount > SESSION_SETTING_SEGMENTED_MAX
   return {
     ...base,
@@ -165,13 +191,14 @@ function configOptionSetting(
     isModel,
     currentValue,
     currentLabel,
+    provider: withProvider?.provider ?? null,
     currentDescription: current?.description ?? null,
     groups,
     recommendedValue: option.recommended_value ?? null,
     searchable: isList && optionCount > SESSION_SETTING_SEARCH_THRESHOLD,
     summary:
       isModelConfigOption(option) || !isDefaultValue(currentValue)
-        ? currentLabel
+        ? modelLabel
         : null,
   }
 }
@@ -214,6 +241,9 @@ export interface BuildSessionSettingsInput {
   currentModeId: string | null
   /** Localized title for the legacy mode setting. */
   modeTitle: string
+  /** The agent the settings belong to. Pi's model setting names the provider
+   *  (see `agentShowsModelProvider`). */
+  agentType?: AgentType | null
 }
 
 export function buildSessionSettings({
@@ -221,10 +251,11 @@ export function buildSessionSettings({
   modes,
   currentModeId,
   modeTitle,
+  agentType = null,
 }: BuildSessionSettingsInput): SessionSetting[] {
   const ranked: { setting: SessionSetting; rank: number; index: number }[] = []
   configOptions.forEach((option, index) => {
-    const setting = configOptionSetting(option)
+    const setting = configOptionSetting(option, agentType)
     if (setting) ranked.push({ setting, rank: rankOf(setting, option), index })
   })
   if (modes.length > 0 && currentModeId) {

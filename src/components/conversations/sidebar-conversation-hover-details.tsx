@@ -17,6 +17,7 @@ import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store
 import {
   pickModelFromTurns,
   resolveSessionModel,
+  storedSelectorModel,
 } from "./active-session-details"
 
 interface SidebarConversationHoverDetailsProps {
@@ -148,6 +149,7 @@ export function SidebarConversationHoverDetails({
         <SessionIdentityChips
           agentType={conversation.agent_type}
           model={model}
+          selectorModels={[liveModel, storedSelectorModel(conversation)]}
         />
         {/* Every tag, wrapping: the row itself shows at most two. */}
         {tags.length > 0 && (

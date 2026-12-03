@@ -118,6 +118,7 @@ function ContinuationSelectors({
       modes: showMode && modes ? vocabulary.modes(modes.available_modes) : [],
       currentModeId,
       modeTitle: tInput("modeLabel"),
+      agentType,
     })
   }, [template, saved, newSessionValues, picks, vocabulary, tInput, agentType])
 

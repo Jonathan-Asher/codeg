@@ -127,7 +127,11 @@ export function SessionDetailsTab() {
             {/* The cards are as far apart as they are from the panel's
                 sides. */}
             <div className="min-w-0 space-y-3 p-3 text-sm">
-              <SessionDetailsCard summary={summary} model={model} />
+              <SessionDetailsCard
+                summary={summary}
+                model={model}
+                liveModel={liveModel}
+              />
               {/* What the session is doing right now, from this client's own
                   connection to it, then the switches that act on it: alert
                   when it sits idle, continue once the usage limit resets. */}

@@ -214,22 +214,26 @@ export function modelListGroups(
   return [{ key: "__all__", name: null, options: kind.options }]
 }
 
-// Filter a group list by a search query, matching each option's display name OR
-// its value id (case-insensitive substring). Groups left with no matching option
-// are dropped. An empty/whitespace query returns the groups unchanged.
+// Filter a group list by a search query (case-insensitive). Every word of the
+// query must appear in the option's display name, its value id or its group's
+// header, so "glm baseten" finds BaseTen's GLM rows once the provider prefix
+// was stripped from their names. Any option the whole query matches as one
+// substring still matches. Groups left with no matching option are dropped. An
+// empty/whitespace query returns the groups unchanged.
 export function filterModelGroups(
   groups: ModelOptionGroup[],
   query: string
 ): ModelOptionGroup[] {
-  const q = query.trim().toLowerCase()
-  if (!q) return groups
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return groups
   const result: ModelOptionGroup[] = []
   for (const group of groups) {
-    const options = group.options.filter(
-      (opt) =>
-        opt.name.toLowerCase().includes(q) ||
-        opt.value.toLowerCase().includes(q)
-    )
+    const header = group.name?.toLowerCase() ?? ""
+    const options = group.options.filter((opt) => {
+      // Newline-joined so no word can match across two fields.
+      const text = `${opt.name.toLowerCase()}\n${opt.value.toLowerCase()}\n${header}`
+      return words.every((word) => text.includes(word))
+    })
     if (options.length > 0) result.push({ ...group, options })
   }
   return result
