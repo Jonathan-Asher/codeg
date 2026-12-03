@@ -415,15 +415,13 @@ pub fn plan_click(route: &NotificationRoute, is_open: impl Fn(&str) -> bool) -> 
     let raised_by_extra =
         crate::commands::workspace_window_kind::WorkspaceWindow::from_label(&route.window)
             .is_some_and(|window| window.window_id().is_some());
-    if raised_by_extra {
-        if is_open(&route.window) {
-            let target = route.target.clone();
-            return ClickPlan {
-                label: route.window.clone(),
-                show: ShowWindow::Focus(route.window.clone()),
-                open: target.names_a_session().then_some(target),
-            };
-        }
+    if raised_by_extra && is_open(&route.window) {
+        let target = route.target.clone();
+        return ClickPlan {
+            label: route.window.clone(),
+            show: ShowWindow::Focus(route.window.clone()),
+            open: target.names_a_session().then_some(target),
+        };
     }
     let backend = route_backend(route);
     let label = workspace_label_for(backend);
