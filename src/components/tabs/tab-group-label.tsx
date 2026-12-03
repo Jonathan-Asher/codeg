@@ -88,7 +88,7 @@ export const TabGroupLabel = memo(function TabGroupLabel({
       // like they do; `relative` anchors the inset-baseline pseudo-element
       // used next to the active tab.
       className={cn(
-        "relative flex h-full shrink-0 items-center pl-1.5 pr-1 pb-1.5 ws-strip-line",
+        "relative flex h-full shrink-0 items-center pl-1.5 pr-1 pb-1.5 select-none ws-strip-line",
         movable && "cursor-grab active:cursor-grabbing"
       )}
     >
@@ -194,7 +194,7 @@ export const ManualGroupChip = memo(function ManualGroupChip({
       data-tab-group-label={runKey}
       data-manual-group-chip={groupId}
       data-adjacent-active={adjacentActive}
-      className="relative flex h-full shrink-0 cursor-grab items-center pr-1 pl-1.5 pb-1.5 ws-strip-line active:cursor-grabbing"
+      className="relative flex h-full shrink-0 cursor-grab items-center pr-1 pl-1.5 pb-1.5 select-none ws-strip-line active:cursor-grabbing"
     >
       {editing ? (
         <GroupNameInput
