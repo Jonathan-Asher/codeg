@@ -132,6 +132,12 @@ import {
 } from "@/stores/outside-writer-store"
 import { OutsideWriterBanner } from "@/components/chat/outside-writer-banner"
 import { useOutsideWriterWait } from "@/hooks/use-outside-writer-wait"
+import {
+  clearSessionBusy,
+  useSessionBusyStore,
+} from "@/stores/session-busy-store"
+import { SessionBusyBanner } from "@/components/chat/session-busy-banner"
+import { useSessionBusyRetry } from "@/hooks/use-session-busy-retry"
 import { PiProjectTrustBanner } from "@/components/chat/pi-project-trust-banner"
 import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
 import { FeedbackDialog } from "@/components/chat/feedback-dialog"
@@ -887,6 +893,12 @@ const ConversationTabView = memo(function ConversationTabView({
     outsideWriterSessionId ? s.bySession[outsideWriterSessionId] : undefined
   )
   const outsideWriterHeld = outsideWriter != null
+  // Another client holds the session open (Codex's ChatGPT app, say: see
+  // `stores/session-busy-store`). Nothing is wrong with it, so the tab says
+  // who has it and tries again on its own below, never opening a new one.
+  const sessionBusy = useSessionBusyStore((s) =>
+    hasPersistedConversation && externalId ? s.bySession[externalId] : undefined
+  )
   // Draft composer text is keyed PER TAB while unbound: each split group has its
   // own draft, and a single shared key made them overwrite each other. The key
   // survives restarts with the tab id (persisted in the group blob).
@@ -1068,6 +1080,24 @@ const ConversationTabView = memo(function ConversationTabView({
       clearOutsideWriter(outsideWriterSessionId)
     }
   }, [connectionUp, outsideWriterHeld, outsideWriterSessionId])
+  // Held by another client until a connection of codeg's runs the session.
+  const sessionBusyShown = sessionBusy != null && !connectionUp
+  useEffect(() => {
+    if (connectionUp && sessionBusy != null) clearSessionBusy(externalId)
+  }, [connectionUp, sessionBusy, externalId])
+  // Try again the way Reload does: clear the refusal so the tab's auto-connect
+  // opens the session (resume, then load — never a new session), and re-read
+  // the transcript, which the other client may have added to. Quiet: the
+  // banner and the transcript stay on screen throughout.
+  const retryBusySession = useCallback(() => {
+    if (acpLoadError) acpActions.clearAcpLoadError(tabId)
+    void refetchDetail(effectiveConversationId, { quiet: true })
+  }, [acpActions, acpLoadError, effectiveConversationId, refetchDetail, tabId])
+  useSessionBusyRetry({
+    enabled: isActive && sessionBusyShown && Boolean(acpLoadError),
+    attempts: sessionBusy?.attempts ?? 1,
+    onRetry: retryBusySession,
+  })
   // The transcript the other process writes, re-read as it grows.
   const refreshOutsideTranscript = useCallback(() => {
     void refetchDetail(effectiveConversationId, { quiet: true })
@@ -1274,6 +1304,7 @@ const ConversationTabView = memo(function ConversationTabView({
       !unsentHeadRetries ||
       connIsForOtherAgent ||
       outsideWriterHeld ||
+      sessionBusyShown ||
       // A session whose history is gone takes no message: one left in its
       // outbox from before must not keep reconnecting it.
       historyUnavailable != null
@@ -1305,6 +1336,7 @@ const ConversationTabView = memo(function ConversationTabView({
     connIsForOtherAgent,
     unsentHeadRetries,
     outsideWriterHeld,
+    sessionBusyShown,
     historyUnavailable,
     autoReconnectTick,
   ])
@@ -3563,6 +3595,20 @@ const ConversationTabView = memo(function ConversationTabView({
       />
     ) : null
 
+  // Another client holds the session open: who, that closing it there frees
+  // it, and that codeg connects on its own (see `stores/session-busy-store`).
+  // In place of the load-failure banner, whose Reload / New conversation it
+  // makes moot.
+  const sessionBusyBanner =
+    hasPersistedConversation && sessionBusyShown ? (
+      <SessionBusyBanner
+        agentType={selectedAgent}
+        agentLabel={getAgentLabel(selectedAgent)}
+        connecting={connStatus === "connecting"}
+        onRetryNow={retryBusySession}
+      />
+    ) : null
+
   // Another process runs the session: which one, that codeg connects once it
   // finishes, and Connect anyway / Stop waiting (see `lib/outside-writer`).
   const outsideWriterBanner =
@@ -4235,7 +4281,10 @@ const ConversationTabView = memo(function ConversationTabView({
       attachmentTabId={tabId}
       draftStorageKey={draftStorageKey}
       hideInput={
-        isWelcomeMode || Boolean(acpLoadError) || historyUnavailable != null
+        isWelcomeMode ||
+        Boolean(acpLoadError) ||
+        sessionBusyShown ||
+        historyUnavailable != null
       }
       injectContent={composerInject}
       onInjectConsumed={handleComposerInjectConsumed}
@@ -4251,7 +4300,8 @@ const ConversationTabView = memo(function ConversationTabView({
         // says what can be done instead.
         historyUnavailable != null
           ? null
-          : (acpLoadErrorBanner ??
+          : (sessionBusyBanner ??
+            acpLoadErrorBanner ??
             outsideWriterBanner ??
             limitPausedBanner ??
             interruptedBanner ??

@@ -44,7 +44,7 @@ const messageListViewSource = readFileSync(
 describe("ConversationDetailPanel new conversation layout", () => {
   it("keeps the new-conversation input in the welcome panel with the original scroll layout", () => {
     expect(source).toMatch(
-      /hideInput=\{\s*isWelcomeMode \|\| Boolean\(acpLoadError\) \|\| historyUnavailable != null\s*\}/
+      /hideInput=\{\s*isWelcomeMode \|\|\s+Boolean\(acpLoadError\) \|\|\s+sessionBusyShown \|\|\s+historyUnavailable != null\s*\}/
     )
 
     const welcomeBranchStart = source.indexOf("{isWelcomeMode ? (")
@@ -776,16 +776,17 @@ describe("ConversationDetailPanel session-load failure surface", () => {
   it("docks the load error at the composer with the recovery actions", () => {
     // The composer input stays hidden (a send can't reach the dead session)…
     expect(source).toMatch(
-      /hideInput=\{\s*isWelcomeMode \|\| Boolean\(acpLoadError\) \|\| historyUnavailable != null\s*\}/
+      /hideInput=\{\s*isWelcomeMode \|\|\s+Boolean\(acpLoadError\) \|\|\s+sessionBusyShown \|\|\s+historyUnavailable != null\s*\}/
     )
     // …and the banner takes its place, explaining why and offering recovery.
     // It outranks the outside-writer, usage-limit, interrupted-turn and
     // empty-turn banners, which share the slot: a session that can't be loaded
     // can't be continued (or retried) either. Next comes the wait for another
     // process that runs the session: nothing else can act on it before codeg
-    // has connected.
+    // has connected. Ahead of all of them, the wait for another client that
+    // holds the session open, which stands in for the load error it explains.
     expect(source).toMatch(
-      /acpLoadErrorBanner \?\?\s+outsideWriterBanner \?\?\s+limitPausedBanner \?\?\s+interruptedBanner \?\?\s+emptyTurnBanner/
+      /sessionBusyBanner \?\?\s+acpLoadErrorBanner \?\?\s+outsideWriterBanner \?\?\s+limitPausedBanner \?\?\s+interruptedBanner \?\?\s+emptyTurnBanner/
     )
     const bannerStart = source.indexOf("const acpLoadErrorBanner")
     expect(bannerStart).toBeGreaterThan(-1)
@@ -991,6 +992,40 @@ describe("ConversationDetailPanel actions before the session is ready", () => {
     )
     expect(conversationShellSource).toContain(
       "continueBeforeReady={continueBeforeReady}"
+    )
+  })
+})
+
+// Another client holds the session open (`stores/session-busy-store`: Codex's
+// ChatGPT app, say). The tab says so, keeps the composer away, and tries again
+// the way Reload does — never by opening a new session in its place.
+describe("ConversationDetailPanel while another client holds the session", () => {
+  it("retries quietly through the ordinary reopen", () => {
+    expect(source).toContain(
+      "enabled: isActive && sessionBusyShown && Boolean(acpLoadError)"
+    )
+    const retryStart = source.indexOf("const retryBusySession = useCallback(")
+    expect(retryStart).toBeGreaterThan(-1)
+    const retry = source.slice(retryStart, source.indexOf("}, [", retryStart))
+    expect(retry).toContain("acpActions.clearAcpLoadError(tabId)")
+    expect(retry).toContain("{ quiet: true }")
+    expect(retry).not.toMatch(/connect\(|openNewConversationTab|newSession/)
+    // The unsent-message retry leaves it to that.
+    expect(source).toMatch(/outsideWriterHeld \|\|\s+sessionBusyShown \|\|/)
+  })
+
+  it("shows its own notice instead of the load error's recovery actions", () => {
+    const bannerStart = source.indexOf("const sessionBusyBanner")
+    expect(bannerStart).toBeGreaterThan(-1)
+    const banner = source.slice(
+      bannerStart,
+      source.indexOf("const outsideWriterBanner", bannerStart)
+    )
+    expect(banner).toContain("<SessionBusyBanner")
+    expect(banner).toContain("onRetryNow={retryBusySession}")
+    expect(banner).not.toContain("handleOpenNewSession")
+    expect(source).toContain(
+      "if (connectionUp && sessionBusy != null) clearSessionBusy(externalId)"
     )
   })
 })
