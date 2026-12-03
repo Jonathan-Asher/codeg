@@ -82,7 +82,7 @@ function transfer(over: Partial<TabTransfer> = {}): TabTransfer {
         isAnchored: false,
       },
     ],
-    split: null,
+    splits: [],
     activeIndex: 0,
     ...over,
   }

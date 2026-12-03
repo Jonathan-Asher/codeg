@@ -102,7 +102,7 @@ function transfer(over: Partial<TabTransfer> = {}): TabTransfer {
         isAnchored: false,
       },
     ],
-    split: null,
+    splits: [],
     activeIndex: 0,
     ...over,
   }
@@ -282,7 +282,7 @@ describe("a window opened to hold moved tabs", () => {
               isAnchored: false,
             },
           ],
-          split: { ratio: 0.3, orientation: "column" },
+          splits: [{ first: 0, second: 1, ratio: 0.3, orientation: "column" }],
           activeIndex: 1,
         })
       )
@@ -306,14 +306,49 @@ describe("moving tabs between windows", () => {
     })
     const single = store().exportTabTransfer(id(1))
     expect(single?.tabs.map((t) => t.conversationId)).toEqual([1])
-    expect(single?.split).toBeNull()
+    expect(single?.splits).toEqual([])
     expect(single?.serverKey).toBe("local")
     expect(single?.source).toBe("web-self")
 
     const pair = store().exportTabTransfer(id(3))
     expect(pair?.tabs.map((t) => t.conversationId)).toEqual([2, 3])
-    expect(pair?.split).toEqual({ ratio: 0.4, orientation: "row" })
+    expect(pair?.splits).toEqual([
+      { first: 0, second: 1, ratio: 0.4, orientation: "row" },
+    ])
     expect(pair?.activeIndex).toBe(0)
+  })
+
+  it("exports several strip entries at once, in strip order, splits kept", () => {
+    seed([
+      conversationTab(1),
+      conversationTab(2),
+      conversationTab(3),
+      conversationTab(4),
+    ])
+    useTabStore.setState({
+      splitTabs: {
+        [id(2)]: { partner: id(3), ratio: 0.6, orientation: "column" },
+      },
+    })
+    const group = store().exportTabsTransfer([id(3), id(1)])
+    expect(group?.tabs.map((t) => t.conversationId)).toEqual([1, 2, 3])
+    expect(group?.splits).toEqual([
+      { first: 1, second: 2, ratio: 0.6, orientation: "column" },
+    ])
+    // One draft among them and nothing moves.
+    seed([
+      conversationTab(1),
+      {
+        id: "new-1",
+        kind: "conversation",
+        folderId: 1,
+        conversationId: null,
+        agentType: "claude_code",
+        title: "New",
+        isPinned: true,
+      },
+    ])
+    expect(store().exportTabsTransfer([id(1), "new-1"])).toBeNull()
   })
 
   it("does not export drafts or sub-agent tabs", () => {
@@ -375,7 +410,7 @@ describe("moving tabs between windows", () => {
             isAnchored: false,
           },
         ],
-        split: { ratio: 0.7, orientation: "row" },
+        splits: [{ first: 0, second: 1, ratio: 0.7, orientation: "row" }],
       })
     )
     expect(ids()).toEqual([id(1), id(7), id(8)])

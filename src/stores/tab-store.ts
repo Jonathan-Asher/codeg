@@ -531,6 +531,9 @@ export interface TabStoreState {
    *  ready to hand to another window — or null when it cannot move: drafts,
    *  chat drafts and sub-agent tabs keep live per-window state. */
   exportTabTransfer: (tabId: string) => TabTransfer | null
+  /** `exportTabTransfer` for several strip entries at once (a tab group's
+   *  chip dragged out): null when any of them cannot move. */
+  exportTabsTransfer: (tabIds: readonly string[]) => TabTransfer | null
   /** Take tabs handed over by another window: a session already open here is
    *  focused, not duplicated; the rest land at `index` (a rawTabs slot; after
    *  the active tab when omitted) in `groupId` (the focused group when
@@ -1533,18 +1536,18 @@ function seedFromHandoff(handoff: TabTransfer) {
       is_anchored: moved.isAnchored,
     }))
   )
-  if (handoff.split && handoff.tabs.length === 2) {
-    const [first, second] = handoff.tabs.map(transferTabId)
-    if (first !== second) {
-      pendingStoredSplitTabs = {
-        [first]: {
-          partner: second,
-          ratio: clampSplitTabRatio(handoff.split.ratio),
-          orientation: handoff.split.orientation,
-        },
-      }
+  const splits: Record<string, SplitTabs[string]> = {}
+  for (const split of handoff.splits) {
+    const first = transferTabId(handoff.tabs[split.first])
+    const second = transferTabId(handoff.tabs[split.second])
+    if (first === second) continue
+    splits[first] = {
+      partner: second,
+      ratio: clampSplitTabRatio(split.ratio),
+      orientation: split.orientation,
     }
   }
+  if (Object.keys(splits).length > 0) pendingStoredSplitTabs = splits
 }
 
 /** Once a handed-over window has its tabs: the tab that was in front in the
@@ -4563,17 +4566,42 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
   },
 
-  exportTabTransfer: (tabId) => {
+  exportTabTransfer: (tabId) => get().exportTabsTransfer([tabId]),
+
+  exportTabsTransfer: (tabIds) => {
     const st = get()
-    const host = splitTabHostOf(st.splitTabs, tabId) ?? tabId
-    const pair = st.splitTabs[host]
-    const ids = pair ? [host, pair.partner] : [tabId]
-    const tabs: TabItemInternal[] = []
-    for (const id of ids) {
-      const tab = st.rawTabs.find((t) => t.id === id)
-      if (!tab || tab.conversationId == null || isSubagentTab(tab)) return null
-      tabs.push(tab)
+    // Every strip entry asked for, each with both panes when it is a split
+    // tab, in strip order.
+    const wanted = new Set<string>()
+    for (const tabId of tabIds) {
+      const host = splitTabHostOf(st.splitTabs, tabId) ?? tabId
+      wanted.add(host)
+      const pair = st.splitTabs[host]
+      if (pair) wanted.add(pair.partner)
     }
+    if (wanted.size === 0) return null
+    const tabs = st.rawTabs.filter((tab) => wanted.has(tab.id))
+    if (
+      tabs.length !== wanted.size ||
+      tabs.some((tab) => tab.conversationId == null || isSubagentTab(tab))
+    ) {
+      return null
+    }
+    const ids = tabs.map((tab) => tab.id)
+    const splits = ids.flatMap((id, first) => {
+      const pair = st.splitTabs[id]
+      const second = pair ? ids.indexOf(pair.partner) : -1
+      return pair && second >= 0
+        ? [
+            {
+              first,
+              second,
+              ratio: pair.ratio,
+              orientation: pair.orientation,
+            },
+          ]
+        : []
+    })
     const focused = st.activeTabId != null ? ids.indexOf(st.activeTabId) : -1
     return {
       transferId: newTransferId(),
@@ -4588,7 +4616,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         isPinned: true,
         isAnchored: tab.isAnchored === true,
       })),
-      split: pair ? { ratio: pair.ratio, orientation: pair.orientation } : null,
+      splits,
       activeIndex: focused >= 0 ? focused : 0,
     }
   },
@@ -4665,24 +4693,28 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     noteTabRequested(active)
     set({ rawTabs, groupOf, activeTabId: active })
     recomputeTabs()
-    if (transfer.split && ids.length === 2 && ids[0] !== ids[1]) {
-      if (pairSplitPanes(ids[0], ids[1])) {
-        const pair = get().splitTabs[ids[0]]
-        if (pair) {
-          set({
-            splitTabs: {
-              ...get().splitTabs,
-              [ids[0]]: {
-                ...pair,
-                ratio: clampSplitTabRatio(transfer.split.ratio),
-                orientation: transfer.split.orientation,
-              },
+    let paired = false
+    for (const split of transfer.splits) {
+      const first = ids[split.first]
+      const second = ids[split.second]
+      if (first == null || second == null || first === second) continue
+      if (!pairSplitPanes(first, second)) continue
+      paired = true
+      const pair = get().splitTabs[first]
+      if (pair) {
+        set({
+          splitTabs: {
+            ...get().splitTabs,
+            [first]: {
+              ...pair,
+              ratio: clampSplitTabRatio(split.ratio),
+              orientation: split.orientation,
             },
-          })
-        }
-        focusTab(active)
+          },
+        })
       }
     }
+    if (paired) focusTab(active)
     runtime.activateConversationPane()
     return added > 0 || ids.length > 0
   },

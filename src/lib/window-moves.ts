@@ -70,9 +70,13 @@ function untrack(transferId: string): PendingMove | null {
   return entry
 }
 
-/** Whether the tab (or its split tab) can move to another window. */
+/** Whether the tabs (with their split partners) can move to another window. */
+export function canMoveTabsToWindow(tabIds: readonly string[]): boolean {
+  return useTabStore.getState().exportTabsTransfer(tabIds) != null
+}
+
 export function canMoveTabToWindow(tabId: string): boolean {
-  return useTabStore.getState().exportTabTransfer(tabId) != null
+  return canMoveTabsToWindow([tabId])
 }
 
 /**
@@ -146,7 +150,15 @@ export function moveTabToNewWindow(
   tabId: string,
   at?: { x: number; y: number } | null
 ): boolean {
-  const transfer = useTabStore.getState().exportTabTransfer(tabId)
+  return moveTabsToNewWindow([tabId], at)
+}
+
+/** `moveTabToNewWindow` for several strip entries (a tab group dragged out). */
+export function moveTabsToNewWindow(
+  tabIds: readonly string[],
+  at?: { x: number; y: number } | null
+): boolean {
+  const transfer = useTabStore.getState().exportTabsTransfer(tabIds)
   if (!transfer) return false
   if (!isDesktop()) {
     // Synchronously, inside the click: an `open` after an await is a popup.
@@ -189,7 +201,16 @@ export function moveTabToWindow(
   target: string,
   dropPoint?: DropPoint | null
 ): boolean {
-  const transfer = useTabStore.getState().exportTabTransfer(tabId)
+  return moveTabsToWindow([tabId], target, dropPoint)
+}
+
+/** `moveTabToWindow` for several strip entries. */
+export function moveTabsToWindow(
+  tabIds: readonly string[],
+  target: string,
+  dropPoint?: DropPoint | null
+): boolean {
+  const transfer = useTabStore.getState().exportTabsTransfer(tabIds)
   if (!transfer) return false
   track(transfer)
   void postWindowMessage({

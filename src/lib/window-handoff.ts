@@ -29,6 +29,16 @@ export interface TransferTab {
   isAnchored: boolean
 }
 
+/** A split tab among the moved tabs. */
+export interface TransferSplit {
+  /** Index of its first pane in `TabTransfer.tabs`. */
+  first: number
+  /** Index of its second pane. */
+  second: number
+  ratio: number
+  orientation: SplitTabOrientation
+}
+
 export interface TabTransfer {
   transferId: string
   /** The sending window's bus key (`windowBusKey`). */
@@ -38,8 +48,8 @@ export interface TabTransfer {
   serverKey: string
   /** In strip order. A split tab moves as its two panes, first pane first. */
   tabs: TransferTab[]
-  /** Set when `tabs` is one split tab. */
-  split: { ratio: number; orientation: SplitTabOrientation } | null
+  /** The split tabs among `tabs`, by index: both panes always move. */
+  splits: TransferSplit[]
   /** The tab to show once they are in (an index into `tabs`). */
   activeIndex: number
 }
@@ -67,7 +77,16 @@ export function isTabTransfer(value: unknown): value is TabTransfer {
         typeof tab.conversationId === "number" &&
         typeof tab.agentType === "string"
     ) &&
-    typeof t.activeIndex === "number"
+    typeof t.activeIndex === "number" &&
+    Array.isArray(t.splits) &&
+    t.splits.every(
+      (split) =>
+        typeof split?.first === "number" &&
+        typeof split.second === "number" &&
+        split.first !== split.second &&
+        t.tabs![split.first] != null &&
+        t.tabs![split.second] != null
+    )
   )
 }
 

@@ -16,9 +16,9 @@
 import { toast } from "sonner"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import {
-  canMoveTabToWindow,
-  moveTabToNewWindow,
-  moveTabToWindow,
+  canMoveTabsToWindow,
+  moveTabsToNewWindow,
+  moveTabsToWindow,
 } from "@/lib/window-moves"
 
 /** What `resolve_tab_drop` reports: mirror of the Rust `TabDropTarget`. */
@@ -69,7 +69,23 @@ export function onTabDraggedOutOfWindow(
   y: number
 ): boolean {
   if (!isDesktop() || !isOutsideViewport(x, y)) return false
-  if (!canMoveTabToWindow(tabId)) return true
+  dropTabsOutsideWindow([tabId])
+  return true
+}
+
+/** Whether these tabs may be dragged out (a tear-off handler's `accepts`):
+ *  desktop only, and sessions only. */
+export function canDragTabsOut(tabIds: readonly string[]): boolean {
+  return isDesktop() && canMoveTabsToWindow(tabIds)
+}
+
+/**
+ * Tabs released outside the window (a strip entry, or a tab group's tabs):
+ * the window under the cursor takes them, or a new one opens there. A
+ * tear-off handler's `drop` (see the strip's drag) calls this.
+ */
+export function dropTabsOutsideWindow(tabIds: readonly string[]): void {
+  if (!isDesktop() || !canMoveTabsToWindow(tabIds)) return
   void (async () => {
     let target: TabDropTarget
     try {
@@ -80,14 +96,17 @@ export function onTabDraggedOutOfWindow(
     }
     switch (target.kind) {
       case "window":
-        moveTabToWindow(tabId, target.label, {
+        moveTabsToWindow(tabIds, target.label, {
           x: target.clientX,
           y: target.clientY,
           scale: target.scaleFactor,
         })
         return
       case "outside":
-        moveTabToNewWindow(tabId, { x: target.screenX, y: target.screenY })
+        moveTabsToNewWindow(tabIds, {
+          x: target.screenX,
+          y: target.screenY,
+        })
         return
       case "otherServer":
         toast(otherServerMessage)
@@ -96,5 +115,4 @@ export function onTabDraggedOutOfWindow(
         return
     }
   })()
-  return true
 }
