@@ -43,6 +43,12 @@ export const LEGACY_TAB_GROUPS_MIGRATED_AT_KEY =
 /** Split tabs: `{prefix}:{serverKey}` for a primary window (the key it always
  *  had), `{prefix}:{scope}` for an extra one. */
 export const SPLIT_TABS_KEY_PREFIX = "workspace:split-tabs:v1"
+/** The user's own tab groups (`manual-tab-groups`), per window, like the
+ *  split tabs: a primary window's scope is its server key, so it keeps the
+ *  record it had when groups were stored per server
+ *  (`{prefix}:local`, `{prefix}:remote-{id}`); an extra window adds its
+ *  window (`{prefix}:{serverKey}:w{n}`) and starts with no groups. */
+export const MANUAL_GROUPS_KEY_PREFIX = "workspace:manual-tab-groups:v1"
 
 /** How long after the first migration other primary windows may still read
  *  the legacy record: long enough for every window a launch reopens, short
@@ -59,6 +65,10 @@ export function tabGroupsKey(scope: string = currentScope()): string {
 
 export function splitTabsKey(scope: string = currentScope()): string {
   return `${SPLIT_TABS_KEY_PREFIX}:${scope}`
+}
+
+export function manualGroupsKey(scope: string = currentScope()): string {
+  return `${MANUAL_GROUPS_KEY_PREFIX}:${scope}`
 }
 
 /** True when this window's tab set is the server's (synced across clients). */
@@ -168,7 +178,12 @@ export async function saveTabSet(
 
 /** Every device-local record of the extra window `scope`. */
 export function windowRecordKeys(scope: string): string[] {
-  return [windowTabsKey(scope), tabGroupsKey(scope), splitTabsKey(scope)]
+  return [
+    windowTabsKey(scope),
+    tabGroupsKey(scope),
+    splitTabsKey(scope),
+    manualGroupsKey(scope),
+  ]
 }
 
 /** Drop the records of a closed extra window. A primary scope is never
@@ -193,6 +208,7 @@ export function storedExtraScopes(serverKey?: string): string[] {
     WINDOW_TABS_KEY_PREFIX,
     TAB_GROUPS_KEY_PREFIX,
     SPLIT_TABS_KEY_PREFIX,
+    MANUAL_GROUPS_KEY_PREFIX,
   ]
   try {
     for (let i = 0; i < localStorage.length; i++) {

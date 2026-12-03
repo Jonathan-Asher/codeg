@@ -15,6 +15,7 @@ import {
   draftIdsInStoredRecords,
   isServerSyncedTabSet,
   loadTabSet,
+  manualGroupsKey,
   readTabGroupsRecord,
   saveTabSet,
   writeTabGroupsRecord,
@@ -28,7 +29,6 @@ import {
 } from "@/lib/window-handoff"
 import { windowBusKey } from "@/lib/window-bus"
 import { currentServerKey } from "@/lib/workspace-window"
-import { getActiveRemoteConnectionId } from "@/lib/transport"
 import { resolveDefaultAgent } from "@/lib/resolve-default-agent"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -697,19 +697,11 @@ export interface TabStoreState {
 /** Legacy pre-groups tile flag — read once as the first group's default. */
 const TILE_MODE_STORAGE_KEY = "workspace:tile-mode"
 // Device-local split-group state (layout tree, assignments, selection, tile
-// flags, drafts), keyed by canonical tab ids, and the split tabs: one record
-// per WINDOW (`tabGroupsKey` / `currentSplitTabsKey` in `tab-set-backend.ts`).
-// Windows of different servers share this origin's storage and hold different
-// tabs, and so do two windows of the same server.
-
-/** Device-local user tab groups (`manualGroups`), one record per server, for
- *  the same reason as the split tabs. */
-const MANUAL_GROUPS_STORAGE_KEY_PREFIX = "workspace:manual-tab-groups:v1"
-
-export function manualGroupsStorageKey(): string {
-  const remoteId = getActiveRemoteConnectionId()
-  return `${MANUAL_GROUPS_STORAGE_KEY_PREFIX}:${remoteId != null ? `remote-${remoteId}` : "local"}`
-}
+// flags, drafts), keyed by canonical tab ids, the split tabs and the user's
+// tab groups: one record per WINDOW (`tabGroupsKey` / `currentSplitTabsKey` /
+// `manualGroupsKey` in `tab-set-backend.ts`). Windows of different servers
+// share this origin's storage and hold different tabs, and so do two windows
+// of the same server.
 
 /** Per-window/session identity stamped on every tab save and echoed back on
  *  `tabs://changed`, so this client ignores its own broadcast (echo
@@ -1522,11 +1514,11 @@ function persistSplitTabsState(st: TabStoreState) {
   }
 }
 
-/** The user tab groups stored for this server, or none. */
+/** The user tab groups stored for this window, or none. */
 function readStoredManualGroups(): ManualTabGroups {
   if (typeof window === "undefined") return NO_MANUAL_GROUPS
   try {
-    const raw = localStorage.getItem(manualGroupsStorageKey())
+    const raw = localStorage.getItem(manualGroupsKey())
     lastManualGroupsBlob = raw
     return raw ? readPersistedManualGroups(JSON.parse(raw)) : NO_MANUAL_GROUPS
   } catch {
@@ -1548,9 +1540,9 @@ function persistManualGroupsState(st: TabStoreState) {
   lastManualGroupsBlob = blob
   try {
     if (record.groups.length === 0) {
-      localStorage.removeItem(manualGroupsStorageKey())
+      localStorage.removeItem(manualGroupsKey())
     } else {
-      localStorage.setItem(manualGroupsStorageKey(), blob)
+      localStorage.setItem(manualGroupsKey(), blob)
     }
   } catch {
     /* ignore */
@@ -4329,8 +4321,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
   hydrate: () => {
     let cancelled = false
-    // Read here rather than with the group blob at store creation: the key is
-    // per server, and only now is the window's server known.
+    // Read here rather than with the group blob at store creation: the keys
+    // are per window, and only now is the window's server known.
     pendingStoredSplitTabs = readStoredSplitTabs()
     pendingStoredManualGroups = readStoredManualGroups()
     // The tab each group showed when this device last closed: read back from

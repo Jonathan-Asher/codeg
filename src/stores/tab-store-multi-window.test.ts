@@ -9,6 +9,9 @@ import { __resetWorkspaceWindowForTests } from "@/lib/workspace-window"
 import {
   LEGACY_TAB_GROUPS_KEY,
   LEGACY_TAB_GROUPS_MIGRATED_AT_KEY,
+  forgetWindowRecords,
+  manualGroupsKey,
+  pruneClosedWindowRecords,
   tabGroupsKey,
   windowTabsKey,
 } from "@/lib/tab-set-backend"
@@ -85,6 +88,19 @@ function opened(conversationId: number, over: Partial<OpenedTab> = {}) {
     is_pinned: true,
     ...over,
   } as OpenedTab
+}
+
+/** The user's tab groups as names → member tab ids, for comparing. */
+function manualGroupsByName(): Record<string, string[]> {
+  const { manualGroups } = store()
+  const out: Record<string, string[]> = {}
+  for (const group of Object.values(manualGroups.groups)) {
+    out[group.name] = Object.entries(manualGroups.members)
+      .filter(([, g]) => g === group.id)
+      .map(([tabId]) => tabId)
+      .sort()
+  }
+  return out
 }
 
 function transfer(over: Partial<TabTransfer> = {}): TabTransfer {
@@ -479,6 +495,62 @@ describe("per-window group records", () => {
       expect(localStorage.getItem(tabGroupsKey("local:w41"))).toContain(id(9))
     )
     expect(localStorage.getItem(tabGroupsKey("local"))).not.toContain(id(9))
+  })
+
+  it("keeps each window's tab groups apart; the primary keeps its old record", async () => {
+    // The primary window's record is the one groups were stored in per
+    // server: it reads it as it is.
+    localStorage.setItem(
+      manualGroupsKey("local"),
+      JSON.stringify({
+        v: 1,
+        groups: [
+          {
+            id: "tg-old",
+            name: "Old",
+            color: "red",
+            collapsed: false,
+            tabs: [id(3)],
+          },
+        ],
+      })
+    )
+    vi.mocked(api.listOpenedTabs).mockResolvedValue({
+      version: 1,
+      items: [opened(3, { is_active: true }), opened(4, { position: 1 })],
+    })
+    await hydrate()
+    expect(manualGroupsByName()).toEqual({ Old: [id(3)] })
+
+    // An extra window starts with none, and its groups are its own.
+    asWindow(41)
+    localStorage.setItem(
+      windowTabsKey("local:w41"),
+      JSON.stringify({ version: 1, items: [opened(3), opened(4)] })
+    )
+    await hydrate()
+    expect(store().manualGroups.groups).toEqual({})
+    store().createManualTabGroup(id(4), { name: "Extra" })
+    await vi.waitFor(() =>
+      expect(localStorage.getItem(manualGroupsKey("local:w41"))).toContain(
+        "Extra"
+      )
+    )
+    const primary = localStorage.getItem(manualGroupsKey("local"))
+    expect(primary).toContain("Old")
+    expect(primary).not.toContain("Extra")
+
+    // Closing the extra window drops its groups with its other records.
+    forgetWindowRecords("local:w41")
+    expect(localStorage.getItem(manualGroupsKey("local:w41"))).toBeNull()
+    expect(localStorage.getItem(manualGroupsKey("local"))).toBe(primary)
+
+    // And a record of a window that no longer exists is pruned.
+    localStorage.setItem(manualGroupsKey("local:w55"), "{}")
+    asWindow(null)
+    pruneClosedWindowRecords([])
+    expect(localStorage.getItem(manualGroupsKey("local:w55"))).toBeNull()
+    expect(localStorage.getItem(manualGroupsKey("local"))).toBe(primary)
   })
 
   it("a primary window starts from the old shared record once", async () => {
