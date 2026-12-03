@@ -1,7 +1,6 @@
 import { act, render } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ReactNode } from "react"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
@@ -16,32 +15,6 @@ const h = vi.hoisted(() => ({
   groupSelection: { "g-main": "conv-1" } as Record<string, string>,
 }))
 
-vi.mock("motion/react", () => {
-  const MOTION_ONLY = new Set([
-    "as",
-    "values",
-    "onReorder",
-    "axis",
-    "drag",
-    "dragControls",
-    "dragListener",
-    "whileDrag",
-    "value",
-  ])
-  const passthrough = ({
-    children,
-    ...rest
-  }: Record<string, unknown> & { children?: ReactNode }) => (
-    <div
-      {...Object.fromEntries(
-        Object.entries(rest).filter(([key]) => !MOTION_ONLY.has(key))
-      )}
-    >
-      {children}
-    </div>
-  )
-  return { Reorder: { Group: passthrough, Item: passthrough } }
-})
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceView: () => ({
     mode: "fusion",
@@ -72,7 +45,7 @@ vi.mock("@/stores/tab-store", () => ({
   useVisibleConversationTabs: () => h.tabs,
   useVisibleConversationLayout: () => ({ type: "group", id: "g-main" }),
   useTabStore: <T,>(selector: (s: Record<string, unknown>) => T) =>
-    selector({ childSummaries: new Map() }),
+    selector({ childSummaries: new Map(), manualGroups: { groups: {}, members: {} } }),
 }))
 vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({
@@ -104,6 +77,7 @@ vi.mock("@/contexts/tab-context", () => ({
       tabDrag: null,
       tabs: h.tabs,
       splitTabs: {},
+      manualGroups: { groups: {}, members: {} },
     }),
 }))
 vi.mock("./tab-item", () => ({

@@ -1,58 +1,14 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ReactNode, Ref } from "react"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TabItemInternal } from "@/stores/tab-store"
 import type { FolderDetail } from "@/lib/types"
 
-// The strip's reorder list is motion's; a plain element records the strip's
-// reorder handler so a reorder can be fed in directly, as motion would.
 const h = vi.hoisted(() => ({
-  onReorder: null as ((next: unknown[]) => void) | null,
   openConversations: vi.fn(),
 }))
-
-vi.mock("motion/react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("motion/react")>()
-  const { useEffect } = await import("react")
-  const KEEP = (key: string) =>
-    key === "className" ||
-    key === "role" ||
-    key === "title" ||
-    key === "onClick" ||
-    key === "onPointerDownCapture" ||
-    key.startsWith("data-") ||
-    key.startsWith("aria-")
-  const plain = (record: boolean) => {
-    function PlainReorder({
-      children,
-      ref,
-      ...rest
-    }: Record<string, unknown> & {
-      children?: ReactNode
-      ref?: Ref<HTMLDivElement>
-    }) {
-      const onReorder = rest.onReorder as (next: unknown[]) => void
-      useEffect(() => {
-        if (record) h.onReorder = onReorder
-      })
-      return (
-        <div
-          ref={ref}
-          {...Object.fromEntries(
-            Object.entries(rest).filter(([key]) => KEEP(key))
-          )}
-        >
-          {children}
-        </div>
-      )
-    }
-    return PlainReorder
-  }
-  return { ...actual, Reorder: { Group: plain(true), Item: plain(false) } }
-})
 
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceView: () => ({
@@ -78,6 +34,7 @@ import {
 } from "@/stores/conversation-attention-store"
 import { useQuickSwitchMode } from "@/lib/quick-switch-mode"
 import { SearchDialogProvider } from "@/contexts/search-dialog-context"
+import { dragSlotTo } from "./strip-drag-test-utils"
 
 function tab(conversationId: number, title: string): TabItemInternal {
   return {
@@ -217,15 +174,13 @@ describe("a split tab on the strip", () => {
   })
 
   it("drags as one: the second pane is written back right after the first", () => {
-    const reorderTabs = vi.fn()
-    useTabStore.setState({ reorderTabs })
-    renderBar()
-    const { tabs } = useTabStore.getState()
-    act(() => h.onReorder!([tabs[2], tabs[0]]))
-    expect(reorderTabs).toHaveBeenCalledTimes(1)
-    expect(
-      (reorderTabs.mock.calls[0][0] as { id: string }[]).map((t) => t.id)
-    ).toEqual(["t3", "t1", "t2"])
+    const { container } = renderBar()
+    dragSlotTo(container, "tab:t3", "tab:t1")
+    expect(useTabStore.getState().rawTabs.map((t) => t.id)).toEqual([
+      "t3",
+      "t1",
+      "t2",
+    ])
   })
 
   it("closes both panes from its close button", () => {

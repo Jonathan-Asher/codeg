@@ -10,66 +10,15 @@ import {
   it,
   vi,
 } from "vitest"
-import type { ReactNode, Ref } from "react"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TabItemInternal } from "@/stores/tab-store"
 import type { FolderDetail } from "@/lib/types"
 
-// The strip's reorder list is motion's; what it does with a drag is not under
-// test here. The list is replaced by a plain element that records the strip's
-// own reorder handler, so a reorder can be fed in directly, as motion would.
 const h = vi.hoisted(() => ({
-  onReorder: null as ((next: unknown[]) => void) | null,
   openConversations: vi.fn(),
   toast: vi.fn(),
 }))
-
-vi.mock("motion/react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("motion/react")>()
-  const { useEffect } = await import("react")
-  const KEEP = (key: string) =>
-    key === "className" ||
-    key === "role" ||
-    key === "title" ||
-    key === "onClick" ||
-    key === "onPointerDownCapture" ||
-    key === "onPointerMove" ||
-    key === "onPointerUp" ||
-    key.startsWith("data-") ||
-    key.startsWith("aria-")
-  const plain = (record: boolean) => {
-    function PlainReorder({
-      children,
-      ref,
-      ...rest
-    }: Record<string, unknown> & {
-      children?: ReactNode
-      ref?: Ref<HTMLDivElement>
-    }) {
-      const onReorder = rest.onReorder as (next: unknown[]) => void
-      useEffect(() => {
-        if (record) h.onReorder = onReorder
-      })
-      return (
-        <div
-          ref={ref}
-          {...Object.fromEntries(
-            Object.entries(rest).filter(([key]) => KEEP(key))
-          )}
-        >
-          {children}
-        </div>
-      )
-    }
-    return PlainReorder
-  }
-  return {
-    ...actual,
-    Reorder: { Group: plain(true), Item: plain(false) },
-  }
-})
-
 vi.mock("sonner", () => ({
   toast: Object.assign(h.toast, { error: vi.fn(), dismiss: vi.fn() }),
 }))
@@ -91,6 +40,7 @@ import { TabBar } from "./tab-bar"
 import { useTabStore } from "@/stores/tab-store"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabArrangeStore } from "@/stores/tab-arrangement-store"
+import { dragSlotBy, dragSlotTo } from "./strip-drag-test-utils"
 
 function tab(
   id: string,
@@ -131,15 +81,22 @@ const TABS = [
   tab("a3", 1, "alpha"),
 ]
 
-const reorderTabs = vi.fn()
-
-function seed(
-  tabs: TabItemInternal[],
-  activeTabId = tabs[0]?.id ?? null,
-  actions: Partial<ReturnType<typeof useTabStore.getState>> = { reorderTabs }
-) {
-  useTabStore.setState({ rawTabs: tabs, tabs, activeTabId, ...actions })
+function seed(tabs: TabItemInternal[], activeTabId = tabs[0]?.id ?? null) {
+  useTabStore.setState({
+    rawTabs: tabs,
+    tabs,
+    activeTabId,
+    manualGroups: { groups: {}, members: {} },
+  })
 }
+
+/** The manual order, as the store holds it, and who is pinned. */
+const manualOrder = () => useTabStore.getState().rawTabs.map((t) => t.id)
+const pinned = () =>
+  useTabStore
+    .getState()
+    .rawTabs.filter((t) => t.isAnchored === true)
+    .map((t) => t.id)
 
 function setView(
   over: Partial<ReturnType<typeof useTabArrangeStore.getState>> = {}
@@ -172,18 +129,10 @@ const strip = (container: HTMLElement) =>
   )
 const item = (container: HTMLElement, id: string) =>
   container.querySelector(`[data-tab-id="${id}"]`)!
-const ids = (list: unknown) => (list as { id: string }[]).map((t) => t.id)
-const byId = (...wanted: string[]) =>
-  wanted.map((id) => useTabStore.getState().tabs.find((t) => t.id === id)!)
-const press = (container: HTMLElement, id: string) =>
-  fireEvent.pointerDown(item(container, id))
-const realReorderTabs = useTabStore.getState().reorderTabs
 
 beforeEach(() => {
   window.localStorage.clear()
-  reorderTabs.mockReset()
   h.toast.mockReset()
-  h.onReorder = null
   useAppWorkspaceStore.setState({
     allFolders: [folder(1, "alpha-repo"), folder(2, "beta-repo")],
     folders: [folder(1, "alpha-repo"), folder(2, "beta-repo")],
@@ -240,47 +189,78 @@ describe("dragging with pinned tabs", () => {
     setView({ groupBy: "folder", sort: "name" })
     const { container } = renderBar()
     // Shown: pb1 pa2 | a3 a1 | b2 — pa2 dragged in front of pb1.
-    press(container, "pa2")
-    act(() => h.onReorder!(byId("pa2", "pb1", "a3", "a1", "b2")))
-    expect(ids(reorderTabs.mock.calls[0][0])).toEqual([
-      "a1",
-      "pa2",
-      "pb1",
+    dragSlotTo(container, "tab:pa2", "tab:pb1")
+    expect(manualOrder()).toEqual(["a1", "pa2", "pb1", "b2", "a3"])
+    expect(pinned()).toEqual(["pa2", "pb1"])
+  })
+
+  it("pins a tab dropped among the pinned tabs, where it was dropped", () => {
+    const { container } = renderBar()
+    // Shown: pb1 pa2 a1 b2 a3 — a1 dropped between pb1 and pa2.
+    dragSlotTo(container, "tab:a1", "tab:pa2")
+    expect(pinned()).toEqual(["pb1", "a1", "pa2"])
+    expect(strip(container)).toEqual(["pb1", "a1", "pa2", "b2", "a3"])
+    expect(item(container, "a1")).toHaveAttribute("data-anchored", "true")
+  })
+
+  it("pins a tab dropped on the pinned run's edge, and not one left just past it", () => {
+    const { container } = renderBar()
+    // a1 rests right after the pinned run: picked up and put back, nothing
+    // changes (nor a nudge left); pulled a quarter of a pinned tab's width
+    // into the run, it is pinned last.
+    dragSlotBy(container, "tab:a1", 10)
+    dragSlotBy(container, "tab:a1", -8)
+    expect(pinned()).toEqual(["pb1", "pa2"])
+    dragSlotBy(container, "tab:a1", -22)
+    expect(pinned()).toEqual(["pb1", "pa2", "a1"])
+    expect(strip(container)).toEqual(["pb1", "pa2", "a1", "b2", "a3"])
+  })
+
+  it("unpins a pinned tab dropped among the rest, where it was dropped", () => {
+    const { container } = renderBar()
+    // pb1 dropped between b2 and a3.
+    dragSlotTo(container, "tab:pb1", "tab:a3")
+    expect(pinned()).toEqual(["pa2"])
+    expect(strip(container)).toEqual(["pa2", "a1", "b2", "pb1", "a3"])
+    expect(item(container, "pb1")).not.toHaveAttribute("data-anchored")
+  })
+
+  it("pins and unpins by dropping while grouped or sorted too", () => {
+    setView({ groupBy: "folder" })
+    const { container } = renderBar()
+    // Shown: pb1 pa2 | a1 a3 | b2. b2 dropped first among the pinned.
+    dragSlotTo(container, "tab:b2", "tab:pb1")
+    expect(pinned()).toEqual(["b2", "pb1", "pa2"])
+    expect(strip(container)).toEqual(["b2", "pb1", "pa2", "[folder-1]", "a1", "a3"])
+    // Sorted by name, pa2 dropped among the rest: unpinned, and the view
+    // puts it in its folder's group, by name.
+    act(() => setView({ groupBy: "folder", sort: "name" }))
+    dragSlotTo(container, "tab:pa2", "tab:a1")
+    expect(pinned()).toEqual(["b2", "pb1"])
+    expect(strip(container)).toEqual([
       "b2",
+      "pb1",
+      "[folder-1]",
       "a3",
+      "pa2",
+      "a1",
     ])
   })
 
-  it("turns down a reorder that would take a tab across the pinned edge", () => {
-    const { container } = renderBar()
-    // Shown: pb1 pa2 a1 b2 a3 — a1 dragged in front of pa2.
-    press(container, "a1")
-    act(() => h.onReorder!(byId("pb1", "a1", "pa2", "b2", "a3")))
-    press(container, "pa2")
-    act(() => h.onReorder!(byId("pb1", "a1", "pa2", "b2", "a3")))
-    expect(reorderTabs).not.toHaveBeenCalled()
-  })
-
-  it("writes an ungrouped drag among the rest back among the rest only", () => {
+  it("writes an ungrouped drag as the order shown", () => {
     const { container } = renderBar()
     // Shown: pb1 pa2 a1 b2 a3 — a3 dragged in front of a1.
-    press(container, "a3")
-    act(() => h.onReorder!(byId("pb1", "pa2", "a3", "a1", "b2")))
-    expect(ids(reorderTabs.mock.calls[0][0])).toEqual([
-      "a3",
-      "a1",
-      "pb1",
-      "b2",
-      "pa2",
-    ])
+    dragSlotTo(container, "tab:a3", "tab:a1")
+    expect(manualOrder()).toEqual(["pb1", "pa2", "a3", "a1", "b2"])
+    expect(pinned()).toEqual(["pb1", "pa2"])
   })
 
-  it("still ignores an unpinned tab's reorder under a sort", () => {
+  it("still doesn't lift an unpinned tab under a sort", () => {
     setView({ sort: "name" })
     const { container } = renderBar()
-    press(container, "a1")
-    act(() => h.onReorder!(byId("pb1", "pa2", "a1", "a3", "b2")))
-    expect(reorderTabs).not.toHaveBeenCalled()
+    dragSlotTo(container, "tab:a1", "tab:pb1")
+    expect(manualOrder()).toEqual(["a1", "pb1", "b2", "pa2", "a3"])
+    expect(pinned()).toEqual(["pb1", "pa2"])
   })
 })
 
@@ -290,7 +270,7 @@ describe("the tab menu", () => {
   }
 
   it("pins and unpins", () => {
-    seed(TABS, "a1", { reorderTabs: realReorderTabs })
+    seed(TABS, "a1")
     const { container } = renderBar()
     menuOf(container, "b2")
     fireEvent.click(screen.getByText("Pin tab"))
@@ -304,7 +284,7 @@ describe("the tab menu", () => {
   })
 
   it("closes to the right in shown order, sparing pinned tabs", () => {
-    seed(TABS, "a3", { reorderTabs: realReorderTabs })
+    seed(TABS, "a3")
     setView({ groupBy: "folder" })
     const { container } = renderBar()
     // Shown: pb1 pa2 | a1 a3 | b2
@@ -342,7 +322,7 @@ describe("a sorted strip", () => {
   })
 
   it("offers to switch to manual order, keeping what is shown", () => {
-    seed(TABS, "a1", { reorderTabs: realReorderTabs })
+    seed(TABS, "a1")
     setView({ sort: "name" })
     const { container } = renderBar()
     const shown = strip(container)

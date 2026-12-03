@@ -6,7 +6,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react"
-import { Reorder } from "motion/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -88,8 +87,9 @@ function StoreTab({ id }: { id: string }) {
   const tab = useTabStore((s) => s.tabs.find((t) => t.id === id))
   if (!tab) return <span data-testid="tab-gone" />
   return (
-    <Reorder.Group axis="x" values={[tab.id]} onReorder={noop} as="div">
+    <div role="tablist">
       <TabItem
+        slotKey={`tab:${tab.id}`}
         tab={tab}
         isActive
         isTileMode={false}
@@ -112,11 +112,8 @@ function StoreTab({ id }: { id: string }) {
         onUnsplit={noop}
         onUnsplitAll={noop}
         isCoarsePointer={false}
-        isTouchSorting={false}
-        onTouchSortingStart={noop}
-        onTouchSortingEnd={noop}
       />
-    </Reorder.Group>
+    </div>
   )
 }
 

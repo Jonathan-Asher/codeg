@@ -1,62 +1,14 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ReactNode, Ref } from "react"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TabItemInternal } from "@/stores/tab-store"
 import type { FolderDetail } from "@/lib/types"
 
-// The strip's reorder list is motion's; what it does with a drag is not under
-// test here. The list is replaced by a plain element that records the strip's
-// own reorder handler, so a reorder can be fed in directly, as motion would.
 const h = vi.hoisted(() => ({
-  onReorder: null as ((next: unknown[]) => void) | null,
   openConversations: vi.fn(),
 }))
-
-vi.mock("motion/react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("motion/react")>()
-  const { useEffect } = await import("react")
-  const KEEP = (key: string) =>
-    key === "className" ||
-    key === "role" ||
-    key === "title" ||
-    key === "onClick" ||
-    key === "onPointerDownCapture" ||
-    key.startsWith("data-") ||
-    key.startsWith("aria-")
-  const plain = (record: boolean) => {
-    function PlainReorder({
-      children,
-      ref,
-      ...rest
-    }: Record<string, unknown> & {
-      children?: ReactNode
-      ref?: Ref<HTMLDivElement>
-    }) {
-      const onReorder = rest.onReorder as (next: unknown[]) => void
-      useEffect(() => {
-        if (record) h.onReorder = onReorder
-      })
-      return (
-        <div
-          ref={ref}
-          {...Object.fromEntries(
-            Object.entries(rest).filter(([key]) => KEEP(key))
-          )}
-        >
-          {children}
-        </div>
-      )
-    }
-    return PlainReorder
-  }
-  return {
-    ...actual,
-    Reorder: { Group: plain(true), Item: plain(false) },
-  }
-})
 
 // The strip reads the workspace view for its maximize control, which is not
 // under test here: a plain unsplit conversation layout, not maximized.
@@ -86,6 +38,7 @@ import {
   resetForkPlaceholderStore,
   useForkPlaceholderStore,
 } from "@/stores/fork-placeholder-store"
+import { dragSlotBy, dragSlotTo } from "./strip-drag-test-utils"
 
 function tab(
   id: string,
@@ -116,18 +69,17 @@ function folder(id: number, name: string): FolderDetail {
   } as unknown as FolderDetail
 }
 
-const reorderTabs = vi.fn()
-const reorderGroupTabs = vi.fn()
-
 function seed(tabs: TabItemInternal[], activeTabId = tabs[0]?.id ?? null) {
   useTabStore.setState({
     rawTabs: tabs,
     tabs,
     activeTabId,
-    reorderTabs,
-    reorderGroupTabs,
+    manualGroups: { groups: {}, members: {} },
   })
 }
+
+/** The manual order, as the store holds it. */
+const manualOrder = () => useTabStore.getState().rawTabs.map((tab) => tab.id)
 
 function setView(
   over: Partial<ReturnType<typeof useTabArrangeStore.getState>> = {}
@@ -170,9 +122,6 @@ const TABS = [
 
 beforeEach(() => {
   window.localStorage.clear()
-  reorderTabs.mockReset()
-  reorderGroupTabs.mockReset()
-  h.onReorder = null
   useAppWorkspaceStore.setState({
     allFolders: [
       folder(1, "alpha-repo"),
@@ -279,53 +228,41 @@ describe("TabBar grouped strip", () => {
 })
 
 describe("TabBar reorder write-back", () => {
-  const ids = (list: unknown) =>
-    (list as { id: string }[]).map((item) => item.id)
-  const byId = (...wanted: string[]) =>
-    wanted.map((id) => TABS.find((t) => t.id === id)!)
-  function press(container: HTMLElement, tabId: string) {
-    fireEvent.pointerDown(container.querySelector(`[data-tab-id="${tabId}"]`)!)
-  }
-
-  it("passes an ungrouped manual reorder straight through", () => {
+  it("writes an ungrouped manual drag straight to the manual order", () => {
     const { container } = renderBar()
-    press(container, "b2")
-    act(() => h.onReorder!(byId("b2", "a1", "b1", "a2", "c1")))
-    expect(ids(reorderTabs.mock.calls[0][0])).toEqual([
-      "b2",
-      "a1",
-      "b1",
-      "a2",
-      "c1",
-    ])
+    dragSlotTo(container, "tab:b2", "tab:a1")
+    expect(manualOrder()).toEqual(["b2", "a1", "b1", "a2", "c1"])
+    expect(shownIds(container)).toEqual(["b2", "a1", "b1", "a2", "c1"])
   })
 
   it("writes a drag inside a group back among its group-mates only", () => {
     setView({ groupBy: "folder" })
     const { container } = renderBar()
     // Shown: a1 a2 | b1 b2 | c1 — a2 dragged in front of a1.
-    press(container, "a2")
-    act(() => h.onReorder!(byId("a2", "a1", "b1", "b2", "c1")))
-    const written = ids(reorderTabs.mock.calls[0][0])
+    dragSlotTo(container, "tab:a2", "tab:a1")
+    const written = manualOrder()
     expect(written).toEqual(["a2", "a1", "b1", "c1", "b2"])
     // Other groups keep their relative order.
     expect(written.filter((id) => id.startsWith("b"))).toEqual(["b1", "b2"])
   })
 
-  it("turns down a reorder that would move a tab into another group", () => {
+  it("keeps a tab in its own group: pulled into another, it stops at its edge", () => {
     setView({ groupBy: "folder" })
     const { container } = renderBar()
-    press(container, "a2")
-    act(() => h.onReorder!(byId("a1", "b1", "a2", "b2", "c1")))
-    expect(reorderTabs).not.toHaveBeenCalled()
+    // a2 (last of folder 1) pulled in among folder 2's tabs.
+    dragSlotTo(container, "tab:a2", "tab:b2")
+    expect(manualOrder()).toEqual(["a1", "b1", "a2", "c1", "b2"])
+    expect(shownIds(container)).toEqual(["a1", "a2", "b1", "b2", "c1"])
   })
 
-  it("ignores reorders under a non-manual sort", () => {
+  it("doesn't lift a tab under a non-manual sort", () => {
     setView({ sort: "name" })
     const { container } = renderBar()
-    press(container, "a1")
-    act(() => h.onReorder!(byId("b1", "a1", "a2", "c1", "b2")))
-    expect(reorderTabs).not.toHaveBeenCalled()
+    dragSlotBy(container, "tab:a1", 250)
+    expect(manualOrder()).toEqual(["a1", "b1", "a2", "c1", "b2"])
+    expect(
+      container.querySelector("[data-strip-lifted], [data-strip-dragging]")
+    ).toBeNull()
   })
 
   it("drags inside status bands under status grouping", () => {
@@ -337,10 +274,19 @@ describe("TabBar reorder write-back", () => {
     setView({ groupBy: "status", sort: "status" })
     const { container } = renderBar()
     expect(shownIds(container)).toEqual(["a1", "a2", "b1"])
-    press(container, "a2")
-    const [a1, b1, a2] = useTabStore.getState().tabs
-    act(() => h.onReorder!([a2, a1, b1]))
-    expect(ids(reorderTabs.mock.calls[0][0])).toEqual(["a2", "a1", "b1"])
+    dragSlotTo(container, "tab:a2", "tab:a1")
+    expect(manualOrder()).toEqual(["a2", "a1", "b1"])
+  })
+
+  it("moves a whole folder group by its label", () => {
+    setView({ groupBy: "folder" })
+    const { container } = renderBar()
+    // folder-3's label (chip 40 + one tab 100) dragged to the front.
+    dragSlotBy(container, "run:folder-3", -(2 * 40 + 4 * 100))
+    expect(labelKeys(container)).toEqual(["folder-3", "folder-1", "folder-2"])
+    expect(useTabArrangeStore.getState().groupOrder.folder).toEqual([3, 1, 2])
+    // The manual order is the tabs' own: untouched.
+    expect(manualOrder()).toEqual(["a1", "b1", "a2", "c1", "b2"])
   })
 })
 
@@ -396,8 +342,6 @@ describe("TabBar recent-activity drag", () => {
   const BASE = Date.parse("2026-11-01T10:00:00Z")
   // Activity: c1 newest, then b2, b1, a2, a1 (oldest).
   const AT: Record<string, number> = { a1: 1, a2: 2, b1: 3, b2: 4, c1: 5 }
-  const byId = (...wanted: string[]) =>
-    wanted.map((id) => TABS.find((t) => t.id === id)!)
   function conversations(at: Record<string, number>) {
     return TABS.map((t) => ({
       id: t.conversationId!,
@@ -418,9 +362,6 @@ describe("TabBar recent-activity drag", () => {
     })) as unknown as ReturnType<
       typeof useAppWorkspaceStore.getState
     >["conversations"]
-  }
-  function press(container: HTMLElement, tabId: string) {
-    fireEvent.pointerDown(container.querySelector(`[data-tab-id="${tabId}"]`)!)
   }
   const storedHolds = () =>
     JSON.parse(window.localStorage.getItem(SORT_HOLDS_KEY) ?? "{}") as Record<
@@ -451,18 +392,16 @@ describe("TabBar recent-activity drag", () => {
   it("holds a dropped tab where it was dropped, without touching the manual order", () => {
     const { container } = renderBar()
     expect(shownIds(container)).toEqual(["c1", "b2", "b1", "a2", "a1"])
-    press(container, "a1")
-    act(() => h.onReorder!(byId("a1", "c1", "b2", "b1", "a2")))
+    dragSlotTo(container, "tab:a1", "tab:c1")
     expect(shownIds(container)).toEqual(["a1", "c1", "b2", "b1", "a2"])
-    expect(reorderTabs).not.toHaveBeenCalled()
+    expect(manualOrder()).toEqual(["a1", "b1", "a2", "c1", "b2"])
     // Kept with the other tab view prefs, so a restart keeps the order.
     expect(Object.keys(storedHolds())).toEqual(["a1"])
   })
 
   it("keeps it there while other tabs sort by activity around it", () => {
     const { container } = renderBar()
-    press(container, "a1")
-    act(() => h.onReorder!(byId("c1", "b2", "a1", "b1", "a2")))
+    dragSlotTo(container, "tab:a1", "tab:b1")
     expect(shownIds(container)).toEqual(["c1", "b2", "a1", "b1", "a2"])
     // b1 gets new activity: to the front, past the held a1.
     act(() =>
@@ -475,8 +414,7 @@ describe("TabBar recent-activity drag", () => {
 
   it("lets go once the held tab's session has new activity", () => {
     const { container } = renderBar()
-    press(container, "c1")
-    act(() => h.onReorder!(byId("b2", "b1", "a2", "c1", "a1")))
+    dragSlotTo(container, "tab:c1", "tab:a1")
     expect(shownIds(container)).toEqual(["b2", "b1", "a2", "c1", "a1"])
     act(() =>
       useAppWorkspaceStore.setState({
@@ -488,23 +426,25 @@ describe("TabBar recent-activity drag", () => {
     expect(storedHolds()).toEqual({})
   })
 
-  it("holds a drag inside a folder group, and turns down one into another group", () => {
+  it("holds a drag inside a folder group, and keeps a tab out of another group", () => {
     setView({ groupBy: "folder", sort: "recent", sortHolds: {} })
     const { container } = renderBar()
     // Folder 1: a2, a1 · folder 2: b2, b1 · folder 3: c1.
     expect(shownIds(container)).toEqual(["a2", "a1", "b2", "b1", "c1"])
-    press(container, "a1")
-    act(() => h.onReorder!(byId("a1", "a2", "b2", "b1", "c1")))
+    dragSlotTo(container, "tab:a1", "tab:a2")
     expect(shownIds(container)).toEqual(["a1", "a2", "b2", "b1", "c1"])
-    press(container, "b1")
-    act(() => h.onReorder!(byId("a1", "b1", "a2", "b2", "c1")))
-    expect(Object.keys(useTabArrangeStore.getState().sortHolds)).toEqual(["a1"])
+    // b1 pulled into folder 1: it stops at its own group's edge.
+    dragSlotTo(container, "tab:b1", "tab:a2")
+    expect(shownIds(container)).toEqual(["a1", "a2", "b1", "b2", "c1"])
+    expect(labelKeys(container)).toEqual(["folder-1", "folder-2", "folder-3"])
+    expect(Object.keys(useTabArrangeStore.getState().sortHolds).sort()).toEqual(
+      ["a1", "b1"]
+    )
   })
 
   it("forgets the holds when the sort changes", () => {
     const { container } = renderBar()
-    press(container, "a1")
-    act(() => h.onReorder!(byId("a1", "c1", "b2", "b1", "a2")))
+    dragSlotTo(container, "tab:a1", "tab:c1")
     act(() => useTabArrangeStore.getState().setSort("name"))
     expect(useTabArrangeStore.getState().sortHolds).toEqual({})
   })

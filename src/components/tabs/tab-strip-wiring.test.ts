@@ -42,22 +42,32 @@ describe("tab strip draft gating", () => {
   })
 })
 
-describe("tab drag selection guard wiring", () => {
-  it("suppresses text selection for EVERY tab drag, composed with the long-press handlers", () => {
-    // Held on drag start / released on drag end + unmount, so within-group
-    // sorting and the unsplit strip are covered too (the ghost only exists for
-    // cross-group drags).
-    expect(tabItem).toContain("acquireDragSelectionGuard")
-    expect(tabItem).toContain("releaseDragSelectionGuard")
-    expect(tabItem).toContain("useEffect(() => releaseGuard, [releaseGuard])")
-    // The long-press hook ships its own onDragStart/onDragEnd (coarse-pointer
-    // cleanup + post-drag click suppression); ours must call through, never
-    // replace them via spread order.
-    expect(tabItem).toContain("onDragStart: longPressDragStart")
-    expect(tabItem).toContain("onDragEnd: longPressDragEnd")
-    expect(tabItem).toMatch(
-      /handleDragStart[\s\S]{0,160}longPressDragStart\(\)/
+describe("tab drag wiring", () => {
+  const stripDrag = readFileSync(
+    resolve(process.cwd(), "src/components/tabs/use-strip-drag.ts"),
+    "utf8"
+  )
+
+  it("keeps text from being selected during EVERY strip drag, without restyling the page", () => {
+    // Held from the drag's start to its end (and on unmount), whatever is
+    // lifted: a selectstart guard, not a class on <body> (a style flip on the
+    // whole document re-lays it out in WebKit).
+    expect(stripDrag).toContain(
+      'document.addEventListener("selectstart", preventSelect, true)'
     )
-    expect(tabItem).toMatch(/handleDragEnd[\s\S]{0,200}longPressDragEnd\(\)/)
+    expect(stripDrag).toContain(
+      'document.removeEventListener("selectstart", preventSelect, true)'
+    )
+    expect(stripDrag).toContain("dispose()")
+    expect(tabItem).not.toContain("acquireDragSelectionGuard")
+  })
+
+  it("moves things on screen only in animation frames, by transform", () => {
+    expect(stripDrag).toContain("requestAnimationFrame(this.frame)")
+    expect(stripDrag).toMatch(/style\.transform = `translate3d\(/)
+    // The tab itself takes no part in the drag: no motion element, no
+    // per-tab drag state to re-render.
+    expect(tabItem).not.toContain("motion/react")
+    expect(tabBar).not.toContain("motion/react")
   })
 })

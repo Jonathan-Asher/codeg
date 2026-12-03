@@ -5,7 +5,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react"
-import { Reorder } from "motion/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -48,8 +47,9 @@ const noop = () => {}
 function renderTab(tab: TabItemData) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <Reorder.Group axis="x" values={[tab.id]} onReorder={noop} as="div">
+      <div role="tablist">
         <TabItem
+          slotKey={`tab:${tab.id}`}
           tab={tab}
           isActive={false}
           isTileMode={false}
@@ -71,11 +71,8 @@ function renderTab(tab: TabItemData) {
           onUnsplit={noop}
           onUnsplitAll={noop}
           isCoarsePointer={false}
-          isTouchSorting={false}
-          onTouchSortingStart={noop}
-          onTouchSortingEnd={noop}
         />
-      </Reorder.Group>
+      </div>
     </NextIntlClientProvider>
   )
 }
