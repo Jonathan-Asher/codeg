@@ -1,5 +1,4 @@
 import { act, cleanup, render, screen } from "@testing-library/react"
-import { Reorder } from "motion/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
@@ -50,8 +49,9 @@ const conversationTab = {
 function renderTab(tab: TabItemData = conversationTab) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <Reorder.Group axis="x" values={[tab.id]} onReorder={noop} as="div">
+      <div role="tablist">
         <TabItem
+          slotKey={`tab:${tab.id}`}
           tab={tab}
           isActive={false}
           isTileMode={false}
@@ -73,11 +73,8 @@ function renderTab(tab: TabItemData = conversationTab) {
           onUnsplit={noop}
           onUnsplitAll={noop}
           isCoarsePointer={false}
-          isTouchSorting={false}
-          onTouchSortingStart={noop}
-          onTouchSortingEnd={noop}
         />
-      </Reorder.Group>
+      </div>
     </NextIntlClientProvider>
   )
 }
@@ -169,6 +166,7 @@ describe("TabGroupLabel waiting count", () => {
     return render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <TabGroupLabel
+          slotKey="run:folder:3"
           runKey="folder:3"
           label="proj"
           count={4}
@@ -176,12 +174,7 @@ describe("TabGroupLabel waiting count", () => {
           collapsed={collapsed}
           accentStyle={undefined}
           movable={false}
-          dropBefore={false}
-          dragging={false}
-          isCoarsePointer={false}
           onToggle={noop}
-          onGroupDrag={noop}
-          onGroupDragEnd={noop}
         />
       </NextIntlClientProvider>
     )

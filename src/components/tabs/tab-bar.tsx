@@ -4,14 +4,11 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type CSSProperties,
-  type PointerEvent as ReactPointerEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react"
-import { Reorder } from "motion/react"
-import type { PanInfo } from "motion/react"
 import {
   ArrowDownWideNarrow,
   Maximize2,
@@ -51,10 +48,19 @@ import {
   leafIds,
   type SplitDirection,
 } from "@/lib/tab-group-layout"
+import { dropIndexFromMidpoints } from "@/lib/tab-drag-drop"
 import {
-  clientPointFromDrag,
-  dropIndexFromMidpoints,
-} from "@/lib/tab-drag-drop"
+  gapAnchor,
+  laneOrderAfterDrop,
+  orderAfterDrop,
+  type StripSlot,
+} from "@/lib/tab-strip-drag"
+import {
+  manualGroupTintVars,
+  orderWithGroupsPermuted,
+  type ManualGroupColor,
+} from "@/lib/manual-tab-groups"
+import type { TabTearOffRequest } from "@/lib/tab-tear-off"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useIsCoarsePointer } from "@/hooks/use-is-coarse-pointer"
 import {
@@ -77,8 +83,8 @@ import {
   effectiveSort,
   folderAccentColor,
   holdForRecentDrop,
+  isRunCollapsed,
   mergeGroupOrder,
-  moveGroupKey,
   reinsertInGroupOrder,
   sortAllowsDrag,
   tabsWithClosableRight,
@@ -99,11 +105,27 @@ import {
 } from "@/hooks/use-arranged-tabs"
 import { useConversationAttentionStore } from "@/stores/conversation-attention-store"
 import { STRIP_ICON_BTN } from "./strip-icon-button"
-import { TabItem, type TabMoveTarget } from "./tab-item"
+import {
+  TabItem,
+  type TabGroupMenu,
+  type TabGroupOption,
+  type TabMoveTarget,
+} from "./tab-item"
 import { ForkPlaceholderTab } from "./fork-placeholder-tab"
 import { useForkPlaceholderStore } from "@/stores/fork-placeholder-store"
 import { useTabStepStore } from "@/stores/tab-step-store"
-import { GroupDropMarker, TabGroupLabel } from "./tab-group-label"
+import {
+  ManualGroupChip,
+  TabGroupLabel,
+  type ManualGroupChipActions,
+} from "./tab-group-label"
+import {
+  useStripDrag,
+  type StripDragModel,
+  type StripDrop,
+  type StripExternalTargets,
+} from "./use-strip-drag"
+import type { TabDropBadgeContent } from "./tab-drop-badge"
 
 /** i18n keys (Folder.tabs) for the view menu and the status band labels.
  *  `as const` keeps them literal: next-intl's `t` is typed against the
@@ -131,10 +153,72 @@ const STATUS_BAND_LABEL = {
   other: "bandOther",
 } as const satisfies Record<TabStatusBand, string>
 
-/** How far a press on a tab of a sorted strip must travel sideways before it
- *  reads as an attempt to drag it (and the strip says why it won't move). */
-const DRAG_ATTEMPT_SLOP_PX = 12
 const DRAG_NEEDS_MANUAL_TOAST_ID = "tab-drag-needs-manual-order"
+const GROUPS_SHOWN_TOAST_ID = "tab-groups-shown"
+
+/** What is off the strip under a dragged tab: another split group's strip or
+ *  shell (a move there), or a view's right half (a split tab). */
+type ExternalTarget =
+  | { kind: "group"; gid: string; el: Element; strip: boolean }
+  | { kind: "split"; gid: string }
+
+/** One entry of the strip as displayed. */
+type StripEntry =
+  | {
+      kind: "label"
+      run: TabRun<TabItemData>
+      count: number
+      attentionCount: number
+      collapsed: boolean
+    }
+  | {
+      kind: "tab"
+      tab: TabItemData
+      /** Its lane (see `StripSlot.runKey`). */
+      runKey: string
+      manualGroupId?: string
+      collapsed?: boolean
+    }
+  | { kind: "fork-placeholder"; id: string }
+
+function entrySlot(entry: StripEntry): StripSlot {
+  if (entry.kind === "tab") {
+    return {
+      key: `tab:${entry.tab.id}`,
+      kind: "tab",
+      tabId: entry.tab.id,
+      runKey: entry.runKey,
+      manualGroupId: entry.manualGroupId,
+      collapsed: entry.collapsed,
+      anchored: entry.tab.isAnchored === true,
+    }
+  }
+  if (entry.kind === "label") {
+    return {
+      key: `run:${entry.run.key}`,
+      kind: "chip",
+      runKey: entry.run.key,
+      manualGroupId:
+        entry.run.kind === "manual" ? entry.run.groupId : undefined,
+      collapsed: entry.collapsed,
+    }
+  }
+  return { key: `fork:${entry.id}`, kind: "other" }
+}
+
+/** The focusable parts of a strip, in order: tabs and group chips. */
+const STRIP_FOCUSABLE =
+  '[data-strip-slot] [role="tab"]:not([aria-disabled]), [data-strip-slot] [data-tab-group-toggle]'
+
+/** The keys that open a focused tab's or chip's menu: the menu key,
+ *  Shift+F10, or Alt/Option+Enter. */
+function isMenuKey(event: ReactKeyboardEvent): boolean {
+  return (
+    event.key === "ContextMenu" ||
+    (event.key === "F10" && event.shiftKey) ||
+    (event.key === "Enter" && event.altKey)
+  )
+}
 
 interface TabBarProps {
   /** Split-group strip: render only this group's tabs, highlight the GROUP's
@@ -168,6 +252,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   const groupLayout = useTabStore((s) => s.groupLayout)
   const groupSelection = useTabStore((s) => s.groupSelection)
   const tileByGroup = useTabStore((s) => s.tileByGroup)
+  const manualGroups = useTabStore((s) => s.manualGroups)
   const forkPlaceholders = useForkPlaceholderStore((s) => s.placeholders)
   const {
     switchTab,
@@ -182,8 +267,6 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     toggleGroupOrientation,
     dissolveGroup,
     unsplitAll,
-    reorderTabs,
-    reorderGroupTabs,
     updateTabDrag,
     endTabDrag,
     openNewConversationTab,
@@ -192,6 +275,14 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     splitTabWithTab,
     unsplitTab,
     toggleSplitTabOrientation,
+    createManualTabGroup,
+    addTabToManualGroup,
+    removeTabFromManualGroup,
+    updateManualTabGroup,
+    ungroupManualTabGroup,
+    closeManualTabGroup,
+    moveManualTabGroup,
+    commitTabStripDrop,
   } = useTabActions()
   const splitTabs = useTabStore((s) => s.splitTabs)
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
@@ -247,7 +338,8 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   // (manual / status / recent activity / name) are independent choices. Pure
   // presentation over `groupTabs`: the manual order underneath is what a
   // manual sort shows and what a drag writes back to. Every strip (split
-  // groups included) follows the one per-device choice.
+  // groups included) follows the one per-device choice. With grouping off,
+  // the tab groups the user made show (see `lib/manual-tab-groups`).
   const groupBy = useTabArrangeStore((s) => s.groupBy)
   const sort = useTabArrangeStore((s) => s.sort)
   const groupOrder = useTabArrangeStore((s) => s.groupOrder)
@@ -276,11 +368,8 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     holds,
   } = useArrangedTabs(stripTabs, displayEntryId)
   // Pinned tabs lead the strip under every view. They keep the manual order,
-  // so they always drag — but only among themselves: the pinned run and the
-  // rest are separate drag lanes (like groups), and pinning is done from the
-  // tab menu, not by dragging across.
-  const hasAnchored = arranged.anchored.length > 0
-  const dragLanes = grouped || hasAnchored
+  // so they always drag; a tab dragged in among them is pinned, one dragged
+  // out of them unpinned.
   const switchToManualOrder = useSwitchToManualOrder()
   const attentionByConversationId = useConversationAttentionStore(
     (s) => s.byConversationId
@@ -336,12 +425,11 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     crossDragEnabledRef.current = crossDragEnabled
   }, [crossDragEnabled])
 
-  // ── Cross-group drag & drop (split-group strips only) ────────────────────
-  // The dragged tab itself is axis-locked to its own strip (Reorder drag="x" +
-  // overflow clipping), so crossing groups is pointer-based: hit-test the
-  // element under the cursor for another group's strip or shell, highlight it,
-  // and commit the move on release. Same-group hits resolve to null — a drop
-  // there is just the ordinary within-strip reorder.
+  // ── Off the strip: other split groups, and the split-view drop ───────────
+  // The dragged tab stays in its own strip, so crossing groups is
+  // pointer-based: hit-test the element under the cursor for another group's
+  // strip or shell, highlight it, and commit the move on release. Same-group
+  // hits resolve to null.
   const isDropTarget = useTabStore(
     (s) => groupId != null && s.tabDrag?.overGroupId === groupId
   )
@@ -402,70 +490,68 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     },
     [resolveDropTarget]
   )
-  const handleTabDrag = useCallback(
-    (
-      tab: TabItemData,
-      event: MouseEvent | TouchEvent | PointerEvent,
-      info: PanInfo
-    ) => {
-      const { x, y } = clientPointFromDrag(event, info)
-      const splitOver = resolveSplitTarget(x, y, tab)
-      const target = splitOver ? null : crossTargetFor(tab, x, y)
-      // A drag over nothing it can drop on stays a plain reorder: no state
-      // write per frame.
-      if (!splitOver && !target && useTabStore.getState().tabDrag == null) {
-        return
-      }
-      updateTabDrag({
-        tabId: tab.id,
-        title: tab.title,
-        x,
-        y,
-        overGroupId: target?.gid ?? null,
-        splitOver,
-      })
-    },
-    [crossTargetFor, resolveSplitTarget, updateTabDrag]
-  )
-  const handleTabDragEnd = useCallback(
-    (
-      tab: TabItemData,
-      event: MouseEvent | TouchEvent | PointerEvent,
-      info: PanInfo
-    ) => {
-      const { x, y } = clientPointFromDrag(event, info)
-      const splitOver = resolveSplitTarget(x, y, tab)
-      const target = splitOver ? null : crossTargetFor(tab, x, y)
-      endTabDrag()
-      if (splitOver) {
-        const shown = useTabStore.getState().groupSelection[splitOver]
-        if (shown) splitTabWithTab(shown, tab.id)
-        return
-      }
-      if (!target) return
-      // Strip drop: land at the cursor position (midpoint count). Shell-body
-      // drop: append (the store clamps the oversized index to the tail).
-      const index = target.strip
-        ? dropIndexFromMidpoints(
-            x,
-            Array.from(target.el.querySelectorAll("[data-tab-id]")).map(
-              (tabEl) => {
-                const rect = tabEl.getBoundingClientRect()
-                return rect.left + rect.width / 2
-              }
+  const external = useMemo<StripExternalTargets<ExternalTarget>>(() => {
+    const tabOf = (slot: StripSlot) =>
+      slot.tabId
+        ? useTabStore.getState().tabs.find((tab) => tab.id === slot.tabId)
+        : undefined
+    return {
+      resolve: (slot, x, y) => {
+        const tab = tabOf(slot)
+        if (!tab) return null
+        const splitOver = resolveSplitTarget(x, y, tab)
+        if (splitOver) return { kind: "split", gid: splitOver }
+        const target = crossTargetFor(tab, x, y)
+        return target ? { kind: "group", ...target } : null
+      },
+      move: (slot, x, y, target) => {
+        const tab = tabOf(slot)
+        if (!tab || !target) {
+          endTabDrag()
+          return
+        }
+        updateTabDrag({
+          tabId: tab.id,
+          title: tab.title,
+          x,
+          y,
+          overGroupId: target.kind === "group" ? target.gid : null,
+          splitOver: target.kind === "split" ? target.gid : null,
+        })
+      },
+      drop: (slot, x, _y, target) => {
+        const tab = tabOf(slot)
+        if (!tab) return
+        if (target.kind === "split") {
+          const shown = useTabStore.getState().groupSelection[target.gid]
+          if (shown) splitTabWithTab(shown, tab.id)
+          return
+        }
+        // Strip drop: land at the cursor position (midpoint count). Shell
+        // body drop: append (the store clamps the oversized index).
+        const index = target.strip
+          ? dropIndexFromMidpoints(
+              x,
+              Array.from(target.el.querySelectorAll("[data-tab-id]")).map(
+                (tabEl) => {
+                  const rect = tabEl.getBoundingClientRect()
+                  return rect.left + rect.width / 2
+                }
+              )
             )
-          )
-        : Number.MAX_SAFE_INTEGER
-      moveTabToGroup(tab.id, target.gid, { index })
-    },
-    [
-      crossTargetFor,
-      resolveSplitTarget,
-      endTabDrag,
-      moveTabToGroup,
-      splitTabWithTab,
-    ]
-  )
+          : Number.MAX_SAFE_INTEGER
+        moveTabToGroup(tab.id, target.gid, { index })
+      },
+      end: endTabDrag,
+    }
+  }, [
+    crossTargetFor,
+    endTabDrag,
+    moveTabToGroup,
+    resolveSplitTarget,
+    splitTabWithTab,
+    updateTabDrag,
+  ])
 
   // "Split with…": the ⌘K switcher, picking the session for the tab's second
   // pane. Opened once the menu has closed, so the menu handing focus back to
@@ -545,27 +631,18 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     return map
   }, [allFolders])
 
-  // Label + stable tint per group run (folder color, or the status band's), and
-  // each tab's run — its drag lane, which for the pinned tabs (and for the rest
-  // of an ungrouped strip that has some) is a lane without a group. Stable
-  // objects: TabItem is memoized on `accentStyle`.
+  // Label + stable tint per group run (folder color, the status band's, or
+  // the user's group's own). Stable objects: TabItem is memoized on
+  // `accentStyle`.
   const runVisuals = useMemo(() => {
     const byRun = new Map<
       string,
       { label: string; style: CSSProperties | undefined }
     >()
-    const runOfTab = new Map<string, string>()
-    for (const tab of arranged.anchored) runOfTab.set(tab.id, ANCHORED_RUN_KEY)
     for (const run of arranged.runs ?? []) {
-      byRun.set(run.key, runVisual(run))
-      for (const tab of run.tabs) runOfTab.set(tab.id, run.key)
+      if (run.kind !== "loose") byRun.set(run.key, runVisual(run))
     }
-    if (!arranged.runs && arranged.anchored.length > 0) {
-      for (const tab of arranged.ordered) {
-        if (!runOfTab.has(tab.id)) runOfTab.set(tab.id, UNGROUPED_RUN_KEY)
-      }
-    }
-    return { byRun, runOfTab }
+    return byRun
 
     function runVisual(run: TabRun<TabItemData>) {
       if (run.kind === "status") {
@@ -575,6 +652,14 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           style: color ? folderTitleTintVars(color) : undefined,
         }
       }
+      if (run.kind === "manual") {
+        const group = manualGroups.groups[run.groupId]
+        return {
+          label: group?.name || tTabs("unnamedGroup"),
+          style: manualGroupTintVars(group?.color ?? "grey"),
+        }
+      }
+      if (run.kind === "loose") return { label: "", style: undefined }
       const folder = folderIndex.get(run.folderId)
       return {
         label: folder?.isChat
@@ -585,7 +670,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         ),
       }
     }
-  }, [arranged, folderIndex, tTabs])
+  }, [arranged, folderIndex, manualGroups.groups, tTabs])
 
   // "Close to the Right" follows the strip as displayed (folded groups
   // included). Read through a ref so the menu callback stays stable: every tab
@@ -612,11 +697,104 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     [closeTabsToRight]
   )
 
+  // ── The user's tab groups ────────────────────────────────────────────────
+  // The groups with a tab on this strip, in strip order: what the tab menu
+  // offers to add a tab to. Listed whatever the grouping; adding a tab to one
+  // while grouped by folder or status turns the grouping off, so the groups
+  // show.
+  const groupOptionsKey = useMemo(() => {
+    const seen = new Set<string>()
+    const parts: string[] = []
+    for (const tab of stripTabs) {
+      const id = manualGroups.members[tab.id]
+      const group = id != null ? manualGroups.groups[id] : undefined
+      if (!group || seen.has(id)) continue
+      seen.add(id)
+      parts.push(JSON.stringify([group.id, group.name, group.color]))
+    }
+    return parts.join("\n")
+  }, [manualGroups, stripTabs])
+  const groupOptions = useMemo<TabGroupOption[]>(
+    () =>
+      groupOptionsKey === ""
+        ? []
+        : groupOptionsKey.split("\n").map((part) => {
+            const [id, name, color] = JSON.parse(part) as [
+              string,
+              string,
+              ManualGroupColor,
+            ]
+            return { id, name, color }
+          }),
+    [groupOptionsKey]
+  )
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
+  const showGroups = useCallback(() => {
+    if (useTabArrangeStore.getState().groupBy === "none") return
+    setGroupBy("none")
+    toast(tTabs("groupsShownTitle"), {
+      id: GROUPS_SHOWN_TOAST_ID,
+      description: tTabs("groupsShownDescription"),
+    })
+  }, [setGroupBy, tTabs])
+  const stripGroupOpt = useMemo(
+    () => (groupId != null ? { stripGroupId: groupId } : undefined),
+    [groupId]
+  )
+  const groupMenu = useMemo<TabGroupMenu>(
+    () => ({
+      groups: groupOptions,
+      onNewGroup: (tabId) => {
+        showGroups()
+        const id = createManualTabGroup(tabId, stripGroupOpt)
+        // Name it right away, as a browser asks to.
+        if (id) setEditingGroupId(id)
+      },
+      onAddToGroup: (tabId, id) => {
+        showGroups()
+        addTabToManualGroup(tabId, id, stripGroupOpt)
+      },
+      onRemoveFromGroup: (tabId) =>
+        removeTabFromManualGroup(tabId, stripGroupOpt),
+    }),
+    [
+      addTabToManualGroup,
+      createManualTabGroup,
+      groupOptions,
+      removeTabFromManualGroup,
+      showGroups,
+      stripGroupOpt,
+    ]
+  )
+  const chipActions = useMemo<ManualGroupChipActions>(
+    () => ({
+      onToggle: (id) => {
+        const group = useTabStore.getState().manualGroups.groups[id]
+        if (group) updateManualTabGroup(id, { collapsed: !group.collapsed })
+      },
+      onStartRename: setEditingGroupId,
+      onRename: (id, name) => updateManualTabGroup(id, { name }),
+      onEndRename: () => setEditingGroupId(null),
+      onColor: (id, color) => updateManualTabGroup(id, { color }),
+      onMove: (id, direction) =>
+        moveManualTabGroup(id, direction, {
+          ...stripGroupOpt,
+          skipLoose: effectiveSort(useTabArrangeStore.getState()) !== "manual",
+        }),
+      onUngroup: ungroupManualTabGroup,
+      onClose: closeManualTabGroup,
+    }),
+    [
+      closeManualTabGroup,
+      moveManualTabGroup,
+      stripGroupOpt,
+      ungroupManualTabGroup,
+      updateManualTabGroup,
+    ]
+  )
+
   const scrollRef = useRef<HTMLDivElement>(null)
   const isCoarsePointer = useIsCoarsePointer()
-  const [touchSortingTabId, setTouchSortingTabId] = useState<string | null>(
-    null
-  )
 
   // Keep the active tab in view: when it changes, and when the arrangement
   // moves it (switching to grouped / sorted, a status change, a group folding)
@@ -638,39 +816,378 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     el.scrollLeft += e.deltaY
   }, [])
 
-  // The tab under the pointer when a drag begins. Motion reports a drag's
-  // start only after its first move — too late for the first reorder — so the
-  // press itself is recorded.
-  const pressedTabIdRef = useRef<string | null>(null)
-  // Where a primary-button press on a tab began, while the strip is sorted:
-  // its tabs don't drag, and a press that starts moving sideways is told why
-  // (once per press) with a way out.
-  const dragAttemptRef = useRef<{ tabId: string; x: number } | null>(null)
-  const handlePointerDownCapture = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const target = event.target as Element | null
-      const tabId =
-        target?.closest?.("[data-tab-id]")?.getAttribute("data-tab-id") ?? null
-      pressedTabIdRef.current = tabId
-      dragAttemptRef.current =
-        tabId != null && event.button === 0 && !sortDrags && !isCoarsePointer
-          ? { tabId, x: event.clientX }
-          : null
-    },
-    [isCoarsePointer, sortDrags]
+  // ── The strip as displayed ───────────────────────────────────────────────
+  // The pinned tabs, then the rest, with a label (or a user's group's chip)
+  // ahead of each group. Adjacency to the active tab is computed over THIS
+  // sequence, so a label flanking the active tab gets the same baseline inset
+  // a neighbouring tab would (`data-adjacent-active`, globals.css).
+  const entries = useMemo<StripEntry[]>(() => {
+    const out: StripEntry[] = arranged.anchored.map((tab) => ({
+      kind: "tab",
+      tab,
+      runKey: ANCHORED_RUN_KEY,
+    }))
+    if (arranged.runs) {
+      for (const run of arranged.runs) {
+        const collapsed = isRunCollapsed(run, collapsedRuns)
+        const visible = collapsed
+          ? run.tabs.filter((tab) => tab.id === displayEntryId)
+          : run.tabs
+        if (run.kind !== "loose") {
+          // Waiting on the user, so a folded group still says so.
+          const attentionCount = run.tabs.filter(
+            (tab) =>
+              tab.conversationId != null &&
+              attentionByConversationId.has(tab.conversationId)
+          ).length
+          out.push({
+            kind: "label",
+            run,
+            count: run.tabs.length,
+            attentionCount,
+            collapsed,
+          })
+        }
+        const manualGroupId = run.kind === "manual" ? run.groupId : undefined
+        for (const tab of visible) {
+          out.push({
+            kind: "tab",
+            tab,
+            runKey: run.key,
+            manualGroupId,
+            collapsed,
+          })
+        }
+      }
+    } else {
+      for (const tab of arranged.ordered.slice(arranged.anchored.length)) {
+        out.push({ kind: "tab", tab, runKey: UNGROUPED_RUN_KEY })
+      }
+    }
+    // A fork on its way into a new tab stands right after the tab it was
+    // taken from (see `stores/fork-placeholder-store`) — in the sequence, so
+    // the active-tab adjacency below treats it as the neighbour it is.
+    if (forkPlaceholders.length === 0) return out
+    return out.flatMap((entry): StripEntry[] =>
+      entry.kind === "tab"
+        ? [
+            entry,
+            ...forkPlaceholders
+              .filter((p) => p.sourceTabId === entry.tab.id)
+              .map((p) => ({ kind: "fork-placeholder" as const, id: p.id })),
+          ]
+        : [entry]
+    )
+  }, [
+    arranged,
+    attentionByConversationId,
+    collapsedRuns,
+    displayEntryId,
+    forkPlaceholders,
+  ])
+
+  // Which of the user's groups can move left / right ("Move group left" in
+  // its chip's menu): past the tab or group beside it, never past the pinned
+  // tabs; sorted, only past another group.
+  const groupMoves = useMemo(() => {
+    const blocks: (string | null)[] = []
+    for (const run of arranged.runs ?? []) {
+      if (run.kind === "manual") blocks.push(run.groupId)
+      else if (run.kind === "loose" && sortIsManual) {
+        for (let i = 0; i < run.tabs.length; i++) blocks.push(null)
+      }
+    }
+    const moves = new Map<string, { left: boolean; right: boolean }>()
+    blocks.forEach((block, i) => {
+      if (block == null) return
+      moves.set(block, { left: i > 0, right: i < blocks.length - 1 })
+    })
+    return moves
+  }, [arranged.runs, sortIsManual])
+
+  // ── Dragging ─────────────────────────────────────────────────────────────
+  const slots = useMemo(() => entries.map(entrySlot), [entries])
+  const runKinds = useMemo(() => {
+    const kinds = new Map<string, "manual" | "auto">()
+    for (const run of arranged.runs ?? []) {
+      if (run.kind === "manual") kinds.set(run.key, "manual")
+      else if (run.kind !== "loose") kinds.set(run.key, "auto")
+    }
+    return kinds
+  }, [arranged.runs])
+  const autoRunCount = useMemo(
+    () => [...runKinds.values()].filter((kind) => kind === "auto").length,
+    [runKinds]
   )
-  const handleStripPointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>) => {
-      const attempt = dragAttemptRef.current
-      if (!attempt) return
-      if ((event.buttons & 1) === 0) {
-        dragAttemptRef.current = null
+  const dragModel = useMemo<StripDragModel>(
+    () => ({
+      slots,
+      rules: { free: !grouped && sortIsManual, tabsDrag: sortDrags },
+      liftAt: (index) => {
+        const slot = slots[index]
+        if (!slot) return null
+        if (slot.kind === "tab") {
+          return slot.anchored === true || sortDrags ? { kind: "tab" } : null
+        }
+        if (slot.kind !== "chip" || !slot.runKey) return null
+        const runKind = runKinds.get(slot.runKey)
+        if (!runKind) return null
+        if (runKind === "auto" && autoRunCount < 2) return null
+        let count = 1
+        while (
+          index + count < slots.length &&
+          slots[index + count].kind !== "chip" &&
+          slots[index + count].runKey === slot.runKey
+        ) {
+          count++
+        }
+        return { kind: "run", runKind, count }
+      },
+    }),
+    [
+      autoRunCount,
+      grouped,
+      runKinds,
+      slots,
+      sortDrags,
+      sortIsManual,
+    ]
+  )
+  const dragModelRef = useRef(dragModel)
+  useEffect(() => {
+    dragModelRef.current = dragModel
+  }, [dragModel])
+
+  // Everything a drop reads, current at the drop.
+  const dropContext = {
+    arranged,
+    groupTabs,
+    shownSplit,
+    stripTabs,
+    tabById,
+    activity,
+    holds,
+    groupBy,
+    groupOrder,
+    sortIsManual,
+    sortIsRecent,
+    manualMembers: manualGroups.members,
+  }
+  const dropContextRef = useRef(dropContext)
+  useEffect(() => {
+    dropContextRef.current = dropContext
+  })
+
+  const handleDrop = useCallback(
+    (drop: StripDrop) => {
+      const ctx = dropContextRef.current
+      const stripOpt = groupId != null ? { stripGroupId: groupId } : {}
+      const runFirst = (runKey: string) =>
+        ctx.arranged.runs?.find((run) => run.key === runKey)?.tabs[0]?.id
+      const withPartners = (list: readonly TabItemData[]) =>
+        withSplitPartners(list, ctx.groupTabs, ctx.shownSplit)
+      const free = dragModelRef.current.rules.free
+
+      if (drop.kind === "run") {
+        const { slot, plan, rest } = drop
+        if (drop.runKind === "auto") {
+          // A whole automatic group: the groups' own order, saved per
+          // grouping for every strip.
+          const before = rest
+            .slice(0, plan.gap)
+            .filter((s) => s.kind === "chip").length
+          const keys = rest
+            .filter((s) => s.kind === "chip" && s.runKey)
+            .map((s) => s.runKey!)
+          keys.splice(before, 0, slot.runKey!)
+          const runByKey = new Map(
+            (ctx.arranged.runs ?? []).map((run) => [run.key, run])
+          )
+          const nextRuns = keys.flatMap((key) => {
+            const run = runByKey.get(key)
+            return run ? [run] : []
+          })
+          if (ctx.groupBy === "folder") {
+            setFolderOrder(
+              mergeGroupOrder(
+                ctx.groupOrder.folder,
+                nextRuns.flatMap((run) =>
+                  run.kind === "folder" ? [run.folderId] : []
+                )
+              )
+            )
+          } else if (ctx.groupBy === "status") {
+            setBandOrder(
+              mergeGroupOrder(
+                bandOrder(ctx.groupOrder.status),
+                nextRuns.flatMap((run) =>
+                  run.kind === "status" ? [run.band] : []
+                )
+              )
+            )
+          }
+          return
+        }
+        // A whole user's group.
+        const id = slot.manualGroupId!
+        const members = ctx.arranged.ordered.filter(
+          (tab) => ctx.manualMembers[tab.id] === id
+        )
+        if (members.length === 0) return
+        if (ctx.sortIsManual) {
+          const ordered = orderAfterDrop(
+            ctx.arranged.ordered,
+            members.map((tab) => tab.id),
+            gapAnchor(rest, plan.gap),
+            runFirst
+          )
+          commitTabStripDrop({
+            ...stripOpt,
+            ordered: withPartners(ordered),
+            tabId: members[0].id,
+          })
+          return
+        }
+        // Sorted: only the groups' order among themselves changes.
+        const before = rest
+          .slice(0, plan.gap)
+          .filter((s) => s.kind === "chip").length
+        const order = rest
+          .filter((s) => s.kind === "chip" && s.manualGroupId)
+          .map((s) => s.manualGroupId!)
+        order.splice(before, 0, id)
+        const manualIds = withPartners(ctx.stripTabs).map((tab) => tab.id)
+        const next = orderWithGroupsPermuted(
+          manualIds,
+          ctx.manualMembers,
+          order
+        )
+        if (!next) return
+        const byId = new Map(ctx.groupTabs.map((tab) => [tab.id, tab]))
+        commitTabStripDrop({
+          ...stripOpt,
+          ordered: next.flatMap((tabId) => {
+            const tab = byId.get(tabId)
+            return tab ? [tab] : []
+          }),
+          tabId: members[0].id,
+        })
         return
       }
-      if (Math.abs(event.clientX - attempt.x) < DRAG_ATTEMPT_SLOP_PX) return
-      dragAttemptRef.current = null
-      // Pinned tabs keep the manual order under any sort: they do drag.
-      if (runVisuals.runOfTab.get(attempt.tabId) === ANCHORED_RUN_KEY) return
+
+      // A tab.
+      const { slot, rest, plan } = drop
+      const tabId = slot.tabId!
+      const target = plan.target
+      const wasAnchored = slot.anchored === true
+      const fromGroup = slot.manualGroupId ?? null
+      if (free) {
+        // Grouping off and the manual sort: the order on screen is the
+        // manual order, so the new one is written as it will show.
+        const ordered = orderAfterDrop(
+          ctx.arranged.ordered,
+          [tabId],
+          gapAnchor(rest, target.gap),
+          runFirst
+        )
+        commitTabStripDrop({
+          ...stripOpt,
+          // Always the whole order shown: the manual order behind it may
+          // differ (pinned tabs synced elsewhere, a group's tab pulled out
+          // of line), and the drop makes them one.
+          ordered: withPartners(ordered),
+          tabId,
+          anchored:
+            target.anchored !== wasAnchored ? target.anchored : undefined,
+          manualGroupId:
+            target.groupId !== fromGroup ? target.groupId : undefined,
+        })
+        return
+      }
+      // Grouped or sorted: a tab moves within its own run, or is pinned or
+      // unpinned.
+      if (target.anchored !== wasAnchored && !target.anchored) {
+        // Unpinned: the view puts it where it goes (as "Unpin tab" does).
+        setTabAnchored(tabId, false)
+        return
+      }
+      const inPinned = (s: StripSlot) => s.kind === "tab" && s.anchored === true
+      const inRun = (s: StripSlot) =>
+        s.kind === "tab" && s.anchored !== true && s.runKey === slot.runKey
+      const lane = laneOrderAfterDrop(
+        rest,
+        target.gap,
+        tabId,
+        target.anchored ? inPinned : inRun
+      )
+      if (!target.anchored && ctx.sortIsRecent) {
+        // Sorted by recent activity: the tab is held where it now sits among
+        // its run, between its new neighbours' activity; the manual order
+        // stays as it is.
+        const hold = holdForRecentDrop(
+          lane.flatMap((id) => {
+            const tab = ctx.tabById.get(id)
+            return tab ? [tab] : []
+          }),
+          tabId,
+          ctx.activity,
+          ctx.holds
+        )
+        if (hold !== undefined) setSortHold(tabId, hold)
+        return
+      }
+      const order = reinsertInGroupOrder(ctx.stripTabs, lane, tabId)
+      commitTabStripDrop({
+        ...stripOpt,
+        ordered: order ? withPartners(order) : undefined,
+        tabId,
+        anchored: target.anchored !== wasAnchored ? target.anchored : undefined,
+      })
+    },
+    [
+      commitTabStripDrop,
+      groupId,
+      setBandOrder,
+      setFolderOrder,
+      setSortHold,
+      setTabAnchored,
+    ]
+  )
+
+  // What a tab drop would do, said beside it: pin, unpin, into or out of a
+  // group. A plain move says nothing (its neighbours make room).
+  const describeDrop = useCallback(
+    (drop: StripDrop): TabDropBadgeContent | null => {
+      if (drop.kind !== "tab") return null
+      const { slot, plan } = drop
+      const target = plan.target
+      if (target.anchored && slot.anchored !== true) {
+        return { kind: "pin", text: tTabs("dropPin") }
+      }
+      if (!target.anchored && slot.anchored === true) {
+        return { kind: "unpin", text: tTabs("dropUnpin") }
+      }
+      if (target.groupId === (slot.manualGroupId ?? null)) return null
+      if (target.groupId == null) {
+        return { kind: "leave", text: tTabs("dropLeaveGroup") }
+      }
+      const group = useTabStore.getState().manualGroups.groups[target.groupId]
+      return {
+        kind: "join",
+        text: tTabs("dropJoinGroup", {
+          name: group?.name || tTabs("unnamedGroup"),
+        }),
+        tint: manualGroupTintVars(group?.color ?? "grey"),
+      }
+    },
+    [tTabs]
+  )
+
+  // A press on a tab of a sorted strip that is pulled sideways: say why it
+  // won't move, with a way out.
+  const handleBlockedPress = useCallback(
+    (slot: StripSlot) => {
+      if (slot.kind !== "tab" || slot.anchored === true) return
       toast(tTabs("dragSortedTitle"), {
         id: DRAG_NEEDS_MANUAL_TOAST_ID,
         description: tTabs("dragSortedDescription"),
@@ -680,244 +1197,129 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         },
       })
     },
-    [runVisuals, switchToManualOrder, tTabs]
+    [switchToManualOrder, tTabs]
   )
-  const handleStripPointerUp = useCallback(() => {
-    dragAttemptRef.current = null
-  }, [])
-  // A reorder that is turned down must still re-render the strip: the reorder
-  // list stays locked from one reorder until the next render.
-  const [, rerender] = useReducer((n: number) => n + 1, 0)
 
-  const handleReorder = useCallback(
-    (nextTabs: TabItemData[]) => {
-      const runOfTab = runVisuals.runOfTab
-      const movedId = touchSortingTabId ?? pressedTabIdRef.current
-      const runKey = movedId != null ? runOfTab.get(movedId) : undefined
-      // Sorted by status or name, only the pinned tabs drag: they keep the
-      // manual order.
-      if (!sortDrags && runKey !== ANCHORED_RUN_KEY) return
-      if (isCoarsePointer && !touchSortingTabId) return
-      // Sorted by recent activity: the moved tab is held where it now sits
-      // among its lane-mates (its group, or the whole strip), between its new
-      // neighbours' activity; the manual order stays as it is.
-      if (sortIsRecent && runKey !== ANCHORED_RUN_KEY) {
-        const sameLanes =
-          nextTabs.length === displayTabs.length &&
-          nextTabs.every(
-            (tab, i) => runOfTab.get(tab.id) === runOfTab.get(displayTabs[i].id)
-          )
-        const hold =
-          movedId != null && sameLanes
-            ? holdForRecentDrop(
-                nextTabs.filter((tab) => runOfTab.get(tab.id) === runKey),
-                movedId,
-                activity,
-                holds
-              )
-            : undefined
-        const before = movedId != null ? holds.get(movedId) : undefined
-        const unchanged =
-          hold === undefined ||
-          (hold === null
-            ? before == null
-            : before?.key === hold.key && before?.heldAt === hold.heldAt)
-        // A reorder that changes nothing must still re-render: the list stays
-        // locked until the next render.
-        if (movedId == null || unchanged) {
-          rerender()
-          return
+  // Out of the window: what a tear-off handler gets (see `lib/tab-tear-off`).
+  const tearOffRequest = useCallback(
+    (
+      lifted: { kind: "tab" | "run"; slot: StripSlot },
+      point: {
+        clientX: number
+        clientY: number
+        screenX: number
+        screenY: number
+      }
+    ): TabTearOffRequest | null => {
+      const st = useTabStore.getState()
+      const panesOf = (id: string) => {
+        const partner = st.splitTabs[id]?.partner
+        return partner ? [id, partner] : [id]
+      }
+      const base = { stripGroupId: groupId ?? null, ...point }
+      if (lifted.kind === "tab" && lifted.slot.tabId) {
+        const tab = st.tabs.find((t) => t.id === lifted.slot.tabId)
+        if (!tab) return null
+        return {
+          ...base,
+          kind: "tab",
+          tabIds: panesOf(tab.id),
+          title: tab.title,
         }
-        setSortHold(movedId, hold)
+      }
+      const id = lifted.slot.manualGroupId
+      if (!id) return null
+      const ordered = dropContextRef.current.arranged.ordered
+      return {
+        ...base,
+        kind: "group",
+        tabIds: ordered
+          .filter((tab) => st.manualGroups.members[tab.id] === id)
+          .flatMap((tab) => panesOf(tab.id)),
+        title: st.manualGroups.groups[id]?.name ?? "",
+      }
+    },
+    [groupId]
+  )
+
+  const { onPointerDown: handleStripPointerDown } = useStripDrag({
+    stripRef: scrollRef,
+    getModel: () => dragModelRef.current,
+    isCoarsePointer,
+    onDrop: handleDrop,
+    onBlockedPress: handleBlockedPress,
+    describe: describeDrop,
+    external,
+    tearOffRequest,
+  })
+
+  // ── Keyboard ─────────────────────────────────────────────────────────────
+  // The strip is one Tab stop (the tab in front); the arrow keys, Home and End
+  // move along its tabs and group chips; Enter or Space picks a tab (a chip,
+  // a button, folds its group); the menu key, Shift+F10 or Alt+Enter opens the
+  // focused tab's or chip's menu.
+  const handleStripKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const strip = scrollRef.current
+      const target = event.target as HTMLElement | null
+      if (!strip || !target || target.closest("input, textarea")) return
+      const focusables = Array.from(
+        strip.querySelectorAll<HTMLElement>(STRIP_FOCUSABLE)
+      )
+      const at = focusables.indexOf(target)
+      if (at < 0) return
+      const go = (index: number) => {
+        const next =
+          focusables[Math.max(0, Math.min(focusables.length - 1, index))]
+        if (!next) return
+        event.preventDefault()
+        event.stopPropagation()
+        next.focus()
+        next.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+      }
+      if (isMenuKey(event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        const rect = target.getBoundingClientRect()
+        target.dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: rect.left + Math.min(16, rect.width / 2),
+            clientY: rect.bottom,
+          })
+        )
         return
       }
-      let written: TabItemData[] = nextTabs
-      if (dragLanes) {
-        // Within one lane only (a group, or the pinned tabs): every slot must
-        // keep a tab of the same lane (the lane clamp in TabItem makes that the
-        // only possible outcome; this is the guard). The moved tab is then
-        // re-inserted among its lane-mates in the manual order, leaving every
-        // other tab where it was.
-        const sameGroups =
-          nextTabs.length === displayTabs.length &&
-          nextTabs.every(
-            (tab, i) => runOfTab.get(tab.id) === runOfTab.get(displayTabs[i].id)
-          )
-        const result =
-          movedId != null && runKey != null && sameGroups
-            ? reinsertInGroupOrder(
-                stripTabs,
-                nextTabs
-                  .filter((tab) => runOfTab.get(tab.id) === runKey)
-                  .map((tab) => tab.id),
-                movedId
-              )
-            : null
-        if (!result) {
-          rerender()
+      switch (event.key) {
+        case "ArrowRight":
+          go(at + 1)
+          return
+        case "ArrowLeft":
+          go(at - 1)
+          return
+        case "Home":
+          go(0)
+          return
+        case "End":
+          go(focusables.length - 1)
+          return
+        case "Enter":
+        case " ": {
+          if (target.getAttribute("role") !== "tab") return
+          const id = target
+            .closest("[data-tab-id]")
+            ?.getAttribute("data-tab-id")
+          if (!id) return
+          event.preventDefault()
+          event.stopPropagation()
+          switchTab(id)
           return
         }
-        written = result
-      }
-      // Each split tab's second pane goes back right after its first: the
-      // store reorders every tab the strip stands for.
-      const full = withSplitPartners(written, groupTabs, shownSplit)
-      if (groupId == null) {
-        reorderTabs(full)
-      } else {
-        reorderGroupTabs(groupId, full)
       }
     },
-    [
-      activity,
-      displayTabs,
-      dragLanes,
-      groupId,
-      groupTabs,
-      shownSplit,
-      stripTabs,
-      holds,
-      isCoarsePointer,
-      reorderGroupTabs,
-      reorderTabs,
-      runVisuals,
-      setSortHold,
-      sortDrags,
-      sortIsRecent,
-      touchSortingTabId,
-    ]
-  )
-
-  // While grouped, or with pinned tabs: a tab drags only within its own lane's
-  // span (see TabItem's lane clamp). Measured from layout boxes (`offsetLeft`,
-  // which a drag's transform doesn't move) at every step, so it follows the
-  // swaps.
-  const dragLane = useCallback((tabId: string) => {
-    // Over another split group's strip, the tab is on its way there: no lane.
-    if (useTabStore.getState().tabDrag?.overGroupId != null) return null
-    const strip = scrollRef.current
-    const self = strip?.querySelector<HTMLElement>(`[data-tab-id="${tabId}"]`)
-    const runKey = self?.getAttribute("data-tab-run")
-    if (!strip || !self || !runKey) return null
-    let left = Infinity
-    let right = -Infinity
-    strip
-      .querySelectorAll<HTMLElement>(`[data-tab-run="${runKey}"]`)
-      .forEach((el) => {
-        left = Math.min(left, el.offsetLeft)
-        right = Math.max(right, el.offsetLeft + el.offsetWidth)
-      })
-    if (!Number.isFinite(left)) return null
-    const min = left - self.offsetLeft
-    const max = right - (self.offsetLeft + self.offsetWidth)
-    // The rest of an ungrouped strip borders only the pinned tabs, at its
-    // start: past its end lies the drop onto another split group.
-    if (runKey === UNGROUPED_RUN_KEY) {
-      return document.documentElement.dir === "rtl"
-        ? { min: -Infinity, max }
-        : { min, max: Infinity }
-    }
-    return { min, max }
-  }, [])
-
-  // ── Moving whole groups (drag a group's label) ───────────────────────────
-  // Works under every sort: it orders the groups, not the tabs. The landing
-  // spot is counted against the other groups' midpoints; the order is saved
-  // per grouping (folder ids / bands) for every strip.
-  const runKeys = useMemo(
-    () => (arranged.runs ?? []).map((run) => run.key),
-    [arranged.runs]
-  )
-  const [groupDrag, setGroupDrag] = useState<{
-    runKey: string
-    dropIndex: number
-  } | null>(null)
-  const groupDropIndex = useCallback(
-    (draggedKey: string, clientX: number): number | null => {
-      const strip = scrollRef.current
-      const from = runKeys.indexOf(draggedKey)
-      if (!strip || from < 0) return null
-      const midpoints = runKeys
-        .filter((key) => key !== draggedKey)
-        .map((key) => {
-          let left = Infinity
-          let right = -Infinity
-          strip
-            .querySelectorAll(
-              `[data-tab-group-label="${key}"], [data-tab-run="${key}"]`
-            )
-            .forEach((el) => {
-              const rect = el.getBoundingClientRect()
-              left = Math.min(left, rect.left)
-              right = Math.max(right, rect.right)
-            })
-          return (left + right) / 2
-        })
-      const among = dropIndexFromMidpoints(clientX, midpoints)
-      // Back to an insertion point on the full order (dragged one included).
-      return among < from ? among : among + 1
-    },
-    [runKeys]
-  )
-  const handleGroupDrag = useCallback(
-    (runKey: string, clientX: number) => {
-      const dropIndex = groupDropIndex(runKey, clientX)
-      if (dropIndex == null) return
-      setGroupDrag((prev) =>
-        prev?.runKey === runKey && prev.dropIndex === dropIndex
-          ? prev
-          : { runKey, dropIndex }
-      )
-    },
-    [groupDropIndex]
-  )
-  const handleGroupDragEnd = useCallback(
-    (runKey: string, clientX: number) => {
-      setGroupDrag(null)
-      const dropIndex = groupDropIndex(runKey, clientX)
-      const next =
-        dropIndex == null ? null : moveGroupKey(runKeys, runKey, dropIndex)
-      if (!next || !arranged.runs) return
-      const runByKey = new Map(arranged.runs.map((run) => [run.key, run]))
-      const nextRuns = next.flatMap((key) => {
-        const run = runByKey.get(key)
-        return run ? [run] : []
-      })
-      if (groupBy === "folder") {
-        const folders = nextRuns.flatMap((run) =>
-          run.kind === "folder" ? [run.folderId] : []
-        )
-        setFolderOrder(mergeGroupOrder(groupOrder.folder, folders))
-      } else if (groupBy === "status") {
-        const bands = nextRuns.flatMap((run) =>
-          run.kind === "status" ? [run.band] : []
-        )
-        setBandOrder(mergeGroupOrder(bandOrder(groupOrder.status), bands))
-      }
-    },
-    [
-      arranged.runs,
-      groupBy,
-      groupDropIndex,
-      groupOrder,
-      runKeys,
-      setBandOrder,
-      setFolderOrder,
-    ]
-  )
-  // The marker only shows where the group would actually move to.
-  const dropMarkerAt =
-    groupDrag == null
-      ? null
-      : (() => {
-          const from = runKeys.indexOf(groupDrag.runKey)
-          const to = groupDrag.dropIndex
-          return from < 0 || to === from || to === from + 1 ? null : to
-        })()
-
-  const handleTouchSortingEnd = useCallback(
-    () => setTouchSortingTabId(null),
-    []
+    [switchTab]
   )
 
   // While tabs follow the folder, the unsplit strip stays up for a folder with
@@ -926,67 +1328,6 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     return null
   }
 
-  // The strip as displayed: the pinned tabs, then the rest, with a group label
-  // ahead of each run while grouped. Adjacency to the active tab is computed
-  // over THIS sequence, so a label flanking the active tab gets the same
-  // baseline inset a neighbouring tab would (`data-adjacent-active`,
-  // globals.css).
-  type StripEntry =
-    | {
-        kind: "label"
-        runKey: string
-        count: number
-        attentionCount: number
-        collapsed: boolean
-      }
-    | { kind: "tab"; tab: TabItemData }
-    | { kind: "fork-placeholder"; id: string }
-  const arrangedEntries: StripEntry[] = arranged.runs
-    ? [
-        ...arranged.anchored.map((tab) => ({ kind: "tab" as const, tab })),
-        ...arranged.runs.flatMap((run): StripEntry[] => {
-          const collapsed = collapsedRuns.has(run.key)
-          const visible = collapsed
-            ? run.tabs.filter((tab) => tab.id === displayEntryId)
-            : run.tabs
-          // Waiting on the user, so a folded group still says so.
-          const attentionCount = run.tabs.filter(
-            (tab) =>
-              tab.conversationId != null &&
-              attentionByConversationId.has(tab.conversationId)
-          ).length
-          return [
-            {
-              kind: "label",
-              runKey: run.key,
-              count: run.tabs.length,
-              attentionCount,
-              collapsed,
-            },
-            ...visible.map((tab) => ({ kind: "tab" as const, tab })),
-          ]
-        }),
-      ]
-    : displayTabs.map((tab) => ({ kind: "tab" as const, tab }))
-  // A fork on its way into a new tab stands right after the tab it was taken
-  // from (see `stores/fork-placeholder-store`) — in the sequence, so the
-  // active-tab adjacency below treats it as the neighbour it is.
-  const entries: StripEntry[] =
-    forkPlaceholders.length === 0
-      ? arrangedEntries
-      : arrangedEntries.flatMap((entry): StripEntry[] =>
-          entry.kind === "tab"
-            ? [
-                entry,
-                ...forkPlaceholders
-                  .filter((p) => p.sourceTabId === entry.tab.id)
-                  .map((p) => ({
-                    kind: "fork-placeholder" as const,
-                    id: p.id,
-                  })),
-              ]
-            : [entry]
-        )
   const activePos = entries.findIndex(
     (e) => e.kind === "tab" && e.tab.id === displayEntryId
   )
@@ -1003,26 +1344,26 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   // neighbour gets, so the active tab's right reverse-corner foot doesn't leave
   // a stray line poking out from under it (globals.css).
   const lastTabActive = activePos >= 0 && activePos === entries.length - 1
+  // The keyboard's way in: the tab in front, or the first tab.
+  const focusEntryId =
+    activePos >= 0
+      ? displayEntryId
+      : (
+          entries.find((e) => e.kind === "tab") as
+            | { kind: "tab"; tab: TabItemData }
+            | undefined
+        )?.tab.id
 
   return (
-    <Reorder.Group
-      as="div"
+    <div
       ref={scrollRef}
       role="tablist"
-      axis="x"
-      values={displayTabs as TabItemData[]}
-      onReorder={handleReorder}
-      onPointerDownCapture={handlePointerDownCapture}
-      onPointerMove={handleStripPointerMove}
-      onPointerUp={handleStripPointerUp}
+      aria-orientation="horizontal"
+      onPointerDown={handleStripPointerDown}
+      onKeyDown={handleStripKeyDown}
       // Cross-group drop target: group strips advertise their group id for the
       // drag hit-test and tint while a foreign tab hovers.
       data-conv-group-strip={groupId ?? undefined}
-      // Scrolls sideways once the tabs reach their minimum width (TabItem):
-      // `layoutScroll` keeps drag reordering measured against the scrolled
-      // position, and `scroll-pr-32` keeps a tab scrolled into view clear of
-      // the sticky new-conversation / arrange buttons at the right edge.
-      layoutScroll
       onWheel={handleStripWheel}
       // Fills the title-bar strip and shrinks browser-style to share the row (see
       // TabItem): flush (`gap-0`) so hairline separators read as dividers, no
@@ -1035,7 +1376,8 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       // (NOT `px-2`): the first tab keeps its left gutter for the first-child
       // seam-patch, but there's NO right padding so the trailing wrapper's
       // `ws-strip-line` reaches the group's right edge and the bottom hairline
-      // stays continuous into the right reserve.
+      // stays continuous into the right reserve. `scroll-pr-32` keeps a tab
+      // scrolled into view clear of the sticky buttons at the right edge.
       className={cn(
         "pt-1.5 flex h-full min-w-0 flex-1 items-stretch gap-0 overflow-x-auto overflow-y-hidden pl-2 scroll-pr-32 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         isDropTarget && "bg-primary/8"
@@ -1046,40 +1388,58 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           return (
             <ForkPlaceholderTab
               key={entry.id}
+              slotKey={`fork:${entry.id}`}
               adjacentActive={adjacencyAt(pos)}
             />
           )
         }
         if (entry.kind === "label") {
-          const visual = runVisuals.byRun.get(entry.runKey)
+          const run = entry.run
+          if (run.kind === "manual") {
+            const group = manualGroups.groups[run.groupId]
+            const moves = groupMoves.get(run.groupId)
+            return (
+              <ManualGroupChip
+                key={`group-label-${run.key}`}
+                slotKey={`run:${run.key}`}
+                runKey={run.key}
+                groupId={run.groupId}
+                name={group?.name ?? ""}
+                color={group?.color ?? "grey"}
+                count={entry.count}
+                attentionCount={entry.attentionCount}
+                collapsed={entry.collapsed}
+                adjacentActive={adjacencyAt(pos)}
+                editing={editingGroupId === run.groupId}
+                canMoveLeft={moves?.left ?? false}
+                canMoveRight={moves?.right ?? false}
+                actions={chipActions}
+              />
+            )
+          }
+          const visual = runVisuals.get(run.key)
           return (
             <TabGroupLabel
-              key={`group-label-${entry.runKey}`}
-              runKey={entry.runKey}
+              key={`group-label-${run.key}`}
+              slotKey={`run:${run.key}`}
+              runKey={run.key}
               label={visual?.label ?? ""}
               count={entry.count}
               attentionCount={entry.attentionCount}
               collapsed={entry.collapsed}
               accentStyle={visual?.style}
               adjacentActive={adjacencyAt(pos)}
-              movable={runKeys.length > 1}
-              dropBefore={
-                dropMarkerAt != null && runKeys[dropMarkerAt] === entry.runKey
-              }
-              dragging={groupDrag?.runKey === entry.runKey}
-              isCoarsePointer={isCoarsePointer}
+              movable={autoRunCount > 1}
               onToggle={toggleRunCollapsed}
-              onGroupDrag={handleGroupDrag}
-              onGroupDragEnd={handleGroupDragEnd}
             />
           )
         }
         const tab = entry.tab
         const folderInfo = folderIndex.get(tab.folderId)
         // Drafts are group-bound: no cross-group drag, no move / split-and-move
-        // menu items. Within-group sorting (the Reorder.Group itself) is
-        // untouched. See `moveTabToGroup` for why. A sub-agent's tab has no
-        // conversation either, and is no draft: it moves like a session's.
+        // menu items. Within-group sorting is untouched. See `moveTabToGroup`
+        // for why. A sub-agent's tab has no conversation either, and is no
+        // draft: it moves like a session's.
         const isDraft = tab.conversationId == null && tab.kind !== "subagent"
         const split = shownSplit[tab.id]
         const splitPartner = split ? tabById.get(split.partner) : undefined
@@ -1092,14 +1452,16 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         // active tab's transparent reverse-corner foot (which flares over them)
         // doesn't leave a stray line under it (globals.css `data-adjacent-active`).
         const adjacentActive = adjacencyAt(pos)
-        const runKey = runVisuals.runOfTab.get(tab.id)
         const anchored = tab.isAnchored === true
         const reorderable = sortDrags || anchored
+        const inGroup = entry.manualGroupId != null
         return (
           <TabItem
             key={tab.id}
+            slotKey={`tab:${tab.id}`}
             tab={tab}
             isActive={isActive}
+            focusable={tab.id === focusEntryId}
             isTileMode={isTileMode}
             embedded
             adjacentActive={adjacentActive}
@@ -1109,11 +1471,6 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
             canSplitMove={canSplitMove && !groupBound}
             canMoveToGroup={!groupBound}
             moveTargets={moveTargets}
-            // Tracked while reorderable: a drop on a view's right half splits
-            // it, and (split groups, plain view) one on another group moves
-            // the tab there.
-            onTabDrag={reorderable ? handleTabDrag : undefined}
-            onTabDragEnd={reorderable ? handleTabDragEnd : undefined}
             onSwitch={switchTab}
             // A split tab closes as one (`closeSplitTab` is `closeTab` for
             // any other tab).
@@ -1135,19 +1492,19 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
             onUnsplit={handleUnsplit}
             onUnsplitAll={unsplitAll}
             isCoarsePointer={isCoarsePointer}
-            isTouchSorting={touchSortingTabId === tab.id}
-            onTouchSortingStart={setTouchSortingTabId}
-            onTouchSortingEnd={handleTouchSortingEnd}
             reorderable={reorderable}
             dragDisabledHint={
               reorderable ? undefined : tTabs("dragNeedsManualSort")
             }
-            runKey={runKey}
-            dragLane={dragLanes && reorderable ? dragLane : undefined}
-            dimmed={runKey != null && groupDrag?.runKey === runKey}
+            runKey={entry.runKey}
             accentStyle={
-              runKey ? runVisuals.byRun.get(runKey)?.style : undefined
+              entry.runKey !== ANCHORED_RUN_KEY
+                ? runVisuals.get(entry.runKey)?.style
+                : undefined
             }
+            accentVariant={inGroup ? "group" : "run"}
+            manualGroupId={manualGroups.members[tab.id]}
+            groupMenu={groupMenu}
             onOpenConversations={openConversations}
             splitPartner={splitPartner}
             splitOrientation={split?.orientation}
@@ -1167,12 +1524,12 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       })}
       {/* The new-conversation button + drag spacer (+ the maximize/restore
           button, flush right, while a file column sits beside this one) are the
-          Reorder.Group's own trailing children, so they share the tabs' flex
-          line — the new-conversation button hugs the last tab and the spacer
-          fills the leftover row as a window-drag region. They are not
-          Reorder.Items, so dragging a tab only ever permutes the tabs. Wrapped
-          in one `flex-1` `ws-strip-line` box so the workspace-bg bottom hairline
-          runs unbroken under all of them — the short `self-start h-7` buttons
+          strip's own trailing children, so they share the tabs' flex line —
+          the new-conversation button hugs the last tab and the spacer fills
+          the leftover row as a window-drag region. They are no slots, so
+          dragging a tab only ever permutes the tabs. Wrapped in one `flex-1`
+          `ws-strip-line` box so the workspace-bg bottom hairline runs
+          unbroken under all of them — the short `self-start h-7` buttons
           can't carry the line themselves. NO `min-w-0`: its min-content (the
           shrink-0 buttons + the spacer's `min-w-10`) is its floor, so under
           many-tab overflow the tabs shrink to reserve it instead of it
@@ -1189,13 +1546,12 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         // add-tab button in the same place but stays divider-free, so its "+"
         // reads as belonging to the empty run of strip rather than to the tabs.
         data-adjacent-active={lastTabActive ? "after" : undefined}
+        // Where the visible row ends for a drag's edge scrolling.
+        data-strip-tail
         // Sticky: once the tabs overflow and the strip scrolls, the buttons
         // stay pinned at its right edge on the strip's own background.
         className="tab-strip-tail sticky right-0 z-20 flex h-full flex-1 items-stretch bg-muted ws-transparent-bg ws-strip-line"
       >
-        {dropMarkerAt != null && dropMarkerAt === runKeys.length && (
-          <GroupDropMarker />
-        )}
         <button
           type="button"
           onClick={handleNewConversation}
@@ -1370,6 +1726,6 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           </button>
         )}
       </div>
-    </Reorder.Group>
+    </div>
   )
 }

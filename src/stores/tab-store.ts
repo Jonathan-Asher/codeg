@@ -72,6 +72,24 @@ import {
   withoutSplitTab,
   type SplitTabs,
 } from "@/lib/split-tabs"
+import {
+  NO_MANUAL_GROUPS,
+  newManualGroupId,
+  nextManualGroupColor,
+  normalizeManualGroups,
+  orderWithGroupMoved,
+  orderWithTabAtGroupEnd,
+  persistManualGroups,
+  readPersistedManualGroups,
+  renameManualGroupMember,
+  withManualGroupPatch,
+  withNewManualGroup,
+  withTabsInManualGroup,
+  withoutManualGroup,
+  type ManualGroupColor,
+  type ManualTabGroup,
+  type ManualTabGroups,
+} from "@/lib/manual-tab-groups"
 import type {
   AgentType,
   ConversationChange,
@@ -308,6 +326,13 @@ export interface TabStoreState {
    */
   splitTabs: SplitTabs
   /**
+   * The user's own tab groups (see `lib/manual-tab-groups`): a name, a color
+   * and a folded state each, and which tabs are in which. Shown while the
+   * strip's automatic grouping is off. Device-local, stored per server by
+   * canonical tab id (see `persistManualGroupsState`).
+   */
+  manualGroups: ManualTabGroups
+  /**
    * Transient cross-group tab drag (never persisted): the dragged tab, the
    * live pointer position, and the FOREIGN group currently under the pointer
    * (null while over the tab's own strip / no valid target). Drives the
@@ -520,6 +545,59 @@ export interface TabStoreState {
    *  front is no split tab. */
   focusOtherSplitPane: () => boolean
   /**
+   * "Add tab to new group": a new group (next palette color, no name) holding
+   * the tab (a split tab: both panes), which stays where it is. A pinned tab
+   * is unpinned first: pinned tabs are in no group. Returns the group's id,
+   * or null when the tab is gone.
+   */
+  createManualTabGroup: (
+    tabId: string,
+    opts?: { name?: string; color?: ManualGroupColor; stripGroupId?: string }
+  ) => string | null
+  /** "Add tab to group": into `groupId`, moved to right after the group's
+   *  last tab on its strip (`stripGroupId`: the split group the strip shows;
+   *  omitted = the unsplit strip). */
+  addTabToManualGroup: (
+    tabId: string,
+    groupId: string,
+    opts?: { stripGroupId?: string }
+  ) => void
+  /** "Remove from group": out of its group, to right after what is left of
+   *  the group, so the group stays in one piece. */
+  removeTabFromManualGroup: (
+    tabId: string,
+    opts?: { stripGroupId?: string }
+  ) => void
+  /** Rename, recolor, fold or unfold. */
+  updateManualTabGroup: (
+    groupId: string,
+    patch: Partial<Pick<ManualTabGroup, "name" | "color" | "collapsed">>
+  ) => void
+  /** "Ungroup": the group goes, its tabs stay. */
+  ungroupManualTabGroup: (groupId: string) => void
+  /** "Close group": closes every tab in the group. */
+  closeManualTabGroup: (groupId: string) => void
+  /** "Move group left / right" on its strip: past the tab or group beside it
+   *  (`skipLoose`: past the group beside it — a sorted strip's tabs of no
+   *  group follow the groups). */
+  moveManualTabGroup: (
+    groupId: string,
+    direction: -1 | 1,
+    opts?: { stripGroupId?: string; skipLoose?: boolean }
+  ) => void
+  /**
+   * A drop on the strip, in one write: the strip's new order (`ordered`, its
+   * tabs with every split tab's second pane after its first; omitted = the
+   * order stays), and the dropped tab's pin and group (omitted = unchanged).
+   */
+  commitTabStripDrop: (drop: {
+    stripGroupId?: string
+    ordered?: readonly TabItem[]
+    tabId: string
+    anchored?: boolean
+    manualGroupId?: string | null
+  }) => void
+  /**
    * Open (or focus) the tab of a Claude Code sub-agent's thread, next to its
    * parent conversation's tab when that is open (in its group), else in the
    * focused group. A preview by default: it takes the place of the group's
@@ -587,6 +665,15 @@ const SPLIT_TABS_STORAGE_KEY_PREFIX = "workspace:split-tabs:v1"
 function splitTabsStorageKey(): string {
   const remoteId = getActiveRemoteConnectionId()
   return `${SPLIT_TABS_STORAGE_KEY_PREFIX}:${remoteId != null ? `remote-${remoteId}` : "local"}`
+}
+
+/** Device-local user tab groups (`manualGroups`), one record per server, for
+ *  the same reason as the split tabs. */
+const MANUAL_GROUPS_STORAGE_KEY_PREFIX = "workspace:manual-tab-groups:v1"
+
+export function manualGroupsStorageKey(): string {
+  const remoteId = getActiveRemoteConnectionId()
+  return `${MANUAL_GROUPS_STORAGE_KEY_PREFIX}:${remoteId != null ? `remote-${remoteId}` : "local"}`
 }
 
 /** Per-window/session identity stamped on every tab save and echoed back on
@@ -664,6 +751,10 @@ let groupPersistTimer: ReturnType<typeof setTimeout> | null = null
 let pendingStoredSplitTabs: SplitTabs | null = null
 // Last JSON written to the split-tab record (no-op gate).
 let lastSplitTabsBlob: string | null = null
+// The stored user tab groups, held until the open-tab set is known, like
+// `pendingStoredSplitTabs`, and the last JSON written for them.
+let pendingStoredManualGroups: ManualTabGroups | null = null
+let lastManualGroupsBlob: string | null = null
 // The pane of each split tab that last had the focus, so stepping onto the
 // tab (next tab, ⌘1…) lands where the user left it. Not persisted.
 const splitPaneFocus = new Map<string, string>()
@@ -1219,6 +1310,7 @@ function persistGroupState() {
   // replace the good blob with a collapsed layout.
   if (!st.tabsHydrated || !tabsSnapshotLoaded) return
   persistSplitTabsState(st)
+  persistManualGroupsState(st)
   // The top level is always the normal-mode view, as a session with the mode
   // off reads it; folder views (while tabs follow the folder, or parked from
   // the last session until the stored mode is known) ride in `views`.
@@ -1378,6 +1470,88 @@ function persistSplitTabsState(st: TabStoreState) {
   } catch {
     /* ignore */
   }
+}
+
+/** The user tab groups stored for this server, or none. */
+function readStoredManualGroups(): ManualTabGroups {
+  if (typeof window === "undefined") return NO_MANUAL_GROUPS
+  try {
+    const raw = localStorage.getItem(manualGroupsStorageKey())
+    lastManualGroupsBlob = raw
+    return raw ? readPersistedManualGroups(JSON.parse(raw)) : NO_MANUAL_GROUPS
+  } catch {
+    return NO_MANUAL_GROUPS
+  }
+}
+
+/** Write the user tab groups, each tab by its restart-stable id; like the
+ *  split tabs, only once the stored record has been read back in. */
+function persistManualGroupsState(st: TabStoreState) {
+  if (pendingStoredManualGroups != null) return
+  const byId = new Map(st.rawTabs.map((tab) => [tab.id, tab]))
+  const record = persistManualGroups(st.manualGroups, (tabId) => {
+    const tab = byId.get(tabId)
+    return tab ? restartTabId(tab) : null
+  })
+  const blob = JSON.stringify(record)
+  if (blob === lastManualGroupsBlob) return
+  lastManualGroupsBlob = blob
+  try {
+    if (record.groups.length === 0) {
+      localStorage.removeItem(manualGroupsStorageKey())
+    } else {
+      localStorage.setItem(manualGroupsStorageKey(), blob)
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** The indices in `raw` of the tabs one strip shows: every tab in view on the
+ *  unsplit strip, one split group's on a group strip. */
+function stripSlotIndices(
+  st: Pick<TabStoreState, "groupOf" | "groupLayout">,
+  raw: readonly TabItemInternal[],
+  stripGroupId: string | undefined
+): number[] {
+  const out: number[] = []
+  raw.forEach((tab, i) => {
+    if (!isTabInScope(tab)) return
+    if (
+      stripGroupId != null &&
+      groupOfTab(st.groupOf, st.groupLayout, tab.id) !== stripGroupId
+    ) {
+      return
+    }
+    out.push(i)
+  })
+  return out
+}
+
+/** `raw` with one strip's tabs put in the order `orderIds` names (a
+ *  permutation of them); null when nothing moves or it isn't one. */
+function withStripOrder(
+  st: Pick<TabStoreState, "groupOf" | "groupLayout">,
+  raw: TabItemInternal[],
+  stripGroupId: string | undefined,
+  orderIds: readonly string[]
+): TabItemInternal[] | null {
+  const slots = stripSlotIndices(st, raw, stripGroupId)
+  const byId = new Map(raw.map((tab) => [tab.id, tab]))
+  const ordered: TabItemInternal[] = []
+  for (const id of orderIds) {
+    const tab = byId.get(id)
+    if (!tab) return null
+    ordered.push(tab)
+  }
+  return permuteSlots(raw, slots, ordered)
+}
+
+/** The tab and, for a split tab, its other pane: what a group holds of it. */
+function splitTabPanes(splitTabs: SplitTabs, tabId: string): string[] {
+  const host = splitTabHostOf(splitTabs, tabId) ?? tabId
+  const partner = splitTabs[host]?.partner
+  return partner != null ? [host, partner] : [host]
 }
 
 /**
@@ -1666,6 +1840,30 @@ function applyGroupInvariants() {
     pendingStoredSplitTabs = null
   }
   splitTabs = normalizeSplitTabs(splitTabs, (tabId) => openIds.has(tabId))
+
+  // The user's tab groups: the stored ones come in once the tab set is known
+  // (the groups made since win a clash); members that closed or were pinned
+  // leave, a split tab's second pane follows its first, empty groups go.
+  let manualGroups = st.manualGroups
+  if (tabSetKnown && pendingStoredManualGroups != null) {
+    manualGroups = {
+      groups: { ...pendingStoredManualGroups.groups, ...manualGroups.groups },
+      members: {
+        ...pendingStoredManualGroups.members,
+        ...manualGroups.members,
+      },
+    }
+    pendingStoredManualGroups = null
+  }
+  const anchoredIds = new Set(
+    st.rawTabs.filter((t) => t.isAnchored === true).map((t) => t.id)
+  )
+  manualGroups = normalizeManualGroups(manualGroups, {
+    isOpen: (tabId) => openIds.has(tabId),
+    isAnchored: (tabId) => anchoredIds.has(tabId),
+    pairs: splitTabs,
+  })
+
   for (const [host, pair] of Object.entries(splitTabs)) {
     if (!viewIds.has(host) || !viewIds.has(pair.partner)) continue
     const hostGroup = groupOfTab(groupOf, layout, host)
@@ -1758,6 +1956,7 @@ function applyGroupInvariants() {
     layout !== st.groupLayout ||
     tileByGroup !== st.tileByGroup ||
     splitTabs !== st.splitTabs ||
+    manualGroups !== st.manualGroups ||
     !shallowRecordEqual(selection, st.groupSelection)
   if (changed) {
     useTabStore.setState({
@@ -1766,6 +1965,7 @@ function applyGroupInvariants() {
       groupSelection: selection,
       tileByGroup,
       splitTabs,
+      manualGroups,
     })
   }
   persistGroupState()
@@ -2231,6 +2431,7 @@ function initialTabState() {
     tabsHydrated: false,
     ...readPersistedGroupState(),
     splitTabs: NO_SPLIT_TABS,
+    manualGroups: NO_MANUAL_GROUPS,
     tabDrag: null as TabStoreState["tabDrag"],
     childSummaries: new Map<number, DbConversationSummary>(),
     tabs: [] as TabItemInternal[],
@@ -2340,6 +2541,12 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         rawTabs: updated,
         activeTabId: tabId,
         groupOf: { ...prevState.groupOf, [tabId]: targetGroup },
+        // The session takes the preview's place, in its tab group too.
+        manualGroups: renameManualGroupMember(
+          prevState.manualGroups,
+          replacedPreviewTabId,
+          tabId
+        ),
         previewReplacedTabIds: [
           ...prevState.previewReplacedTabIds,
           replacedPreviewTabId,
@@ -2440,6 +2647,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       activeTabId: newId,
       groupOf: { ...state.groupOf, [newId]: group },
       splitTabs: renameSplitTabPane(state.splitTabs, target.id, newId),
+      manualGroups: renameManualGroupMember(
+        state.manualGroups,
+        target.id,
+        newId
+      ),
       // Released like a replaced preview: disconnected only once idle, so a
       // turn still running in it goes on (see `disconnectIfIdle`).
       previewReplacedTabIds: [...state.previewReplacedTabIds, target.id],
@@ -2474,6 +2686,15 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       },
       // A pane it took goes back to the tab it replaced; it stays beside it.
       splitTabs: renameSplitTabPane(state.splitTabs, by.id, last.replaced.id),
+      // Beside it in its tab group too.
+      manualGroups:
+        state.manualGroups.members[by.id] != null
+          ? withTabsInManualGroup(
+              state.manualGroups,
+              [last.replaced.id],
+              state.manualGroups.members[by.id]
+            )
+          : state.manualGroups,
       // Not released after all, if that has not run yet; once it has, the tab
       // connects again when shown, like any other tab coming back.
       previewReplacedTabIds: state.previewReplacedTabIds.filter(
@@ -2885,6 +3106,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         groupLayout: nextLayout,
         groupOf: { ...st.groupOf, [tabId]: newGroupId },
         activeTabId: tabId,
+        manualGroups: withTabsInManualGroup(
+          st.manualGroups,
+          splitTabPanes(st.splitTabs, tabId),
+          null
+        ),
       })
       recomputeTabs()
       runtime.activateConversationPane()
@@ -2966,6 +3192,13 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     // affordances for drafts; this backstops the programmatic path.
     if (isDraftTab(moving)) return
 
+    // A tab group lives on one strip: a tab moved to another split group
+    // leaves its tab group, as a tab dragged to another browser window does.
+    const manualGroups = withTabsInManualGroup(
+      st.manualGroups,
+      splitTabPanes(st.splitTabs, tabId),
+      null
+    )
     if (opts?.index == null) {
       // Menu move: only the assignment changes — the tab keeps its global
       // rawTabs slot (group order = filtered order), so the synced payload
@@ -2973,6 +3206,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       set({
         groupOf: { ...st.groupOf, [tabId]: targetGroupId },
         activeTabId: tabId,
+        manualGroups,
       })
       recomputeTabs()
       runtime.activateConversationPane()
@@ -3011,6 +3245,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       rawTabs: nextRaw,
       groupOf: { ...st.groupOf, [tabId]: targetGroupId },
       activeTabId: tabId,
+      manualGroups,
     })
     recomputeTabs()
     runtime.activateConversationPane()
@@ -3251,6 +3486,172 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (!otherTab || !isTabInScope(otherTab)) return false
     get().switchTab(otherTab.id)
     return true
+  },
+
+  createManualTabGroup: (tabId, opts) => {
+    if (!get().rawTabs.some((t) => t.id === tabId)) return null
+    const host = splitTabHostOf(get().splitTabs, tabId) ?? tabId
+    // Pinned tabs are in no group: pinning takes a tab out, grouping it
+    // unpins it (as a browser does).
+    if (get().rawTabs.find((t) => t.id === host)?.isAnchored === true) {
+      get().setTabAnchored(host, false)
+    }
+    const st = get()
+    const group: ManualTabGroup = {
+      id: newManualGroupId(),
+      name: opts?.name?.trim() ?? "",
+      color: opts?.color ?? nextManualGroupColor(st.manualGroups),
+      collapsed: false,
+    }
+    set({
+      manualGroups: withNewManualGroup(
+        st.manualGroups,
+        group,
+        splitTabPanes(st.splitTabs, host)
+      ),
+    })
+    applyGroupInvariants()
+    return group.id
+  },
+
+  addTabToManualGroup: (tabId, groupId, opts) => {
+    if (!get().manualGroups.groups[groupId]) return
+    const host = splitTabHostOf(get().splitTabs, tabId) ?? tabId
+    if (get().rawTabs.find((t) => t.id === host)?.isAnchored === true) {
+      get().setTabAnchored(host, false)
+    }
+    const st = get()
+    const panes = splitTabPanes(st.splitTabs, host)
+    const stripIds = stripSlotIndices(st, st.rawTabs, opts?.stripGroupId).map(
+      (i) => st.rawTabs[i].id
+    )
+    const order = orderWithTabAtGroupEnd(
+      stripIds,
+      st.manualGroups.members,
+      panes,
+      groupId
+    )
+    const rawTabs = order
+      ? (withStripOrder(st, st.rawTabs, opts?.stripGroupId, order) ??
+        st.rawTabs)
+      : st.rawTabs
+    set({
+      rawTabs,
+      manualGroups: withTabsInManualGroup(st.manualGroups, panes, groupId),
+    })
+    recomputeTabs()
+  },
+
+  removeTabFromManualGroup: (tabId, opts) => {
+    const st = get()
+    const panes = splitTabPanes(st.splitTabs, tabId)
+    const groupId = st.manualGroups.members[panes[0]]
+    if (groupId == null) return
+    const stripIds = stripSlotIndices(st, st.rawTabs, opts?.stripGroupId).map(
+      (i) => st.rawTabs[i].id
+    )
+    const order = orderWithTabAtGroupEnd(
+      stripIds,
+      st.manualGroups.members,
+      panes,
+      groupId
+    )
+    const rawTabs = order
+      ? (withStripOrder(st, st.rawTabs, opts?.stripGroupId, order) ??
+        st.rawTabs)
+      : st.rawTabs
+    set({
+      rawTabs,
+      manualGroups: withTabsInManualGroup(st.manualGroups, panes, null),
+    })
+    recomputeTabs()
+  },
+
+  updateManualTabGroup: (groupId, patch) => {
+    const st = get()
+    const manualGroups = withManualGroupPatch(st.manualGroups, groupId, patch)
+    if (manualGroups === st.manualGroups) return
+    set({ manualGroups })
+    applyGroupInvariants()
+  },
+
+  ungroupManualTabGroup: (groupId) => {
+    const st = get()
+    const manualGroups = withoutManualGroup(st.manualGroups, groupId)
+    if (manualGroups === st.manualGroups) return
+    set({ manualGroups })
+    applyGroupInvariants()
+  },
+
+  closeManualTabGroup: (groupId) => {
+    const st = get()
+    // One close per strip entry: a split tab closes as one.
+    const entries = st.rawTabs.filter(
+      (t) =>
+        st.manualGroups.members[t.id] === groupId &&
+        (splitTabHostOf(st.splitTabs, t.id) ?? t.id) === t.id
+    )
+    for (const tab of entries) get().closeSplitTab(tab.id)
+  },
+
+  moveManualTabGroup: (groupId, direction, opts) => {
+    const st = get()
+    if (!st.manualGroups.groups[groupId]) return
+    const stripIds = stripSlotIndices(st, st.rawTabs, opts?.stripGroupId).map(
+      (i) => st.rawTabs[i].id
+    )
+    const anchored = new Set(
+      st.rawTabs.filter((t) => t.isAnchored === true).map((t) => t.id)
+    )
+    const order = orderWithGroupMoved(
+      stripIds,
+      st.manualGroups.members,
+      groupId,
+      direction,
+      { skipLoose: opts?.skipLoose, isAnchored: (id) => anchored.has(id) }
+    )
+    if (!order) return
+    const rawTabs = withStripOrder(st, st.rawTabs, opts?.stripGroupId, order)
+    if (!rawTabs) return
+    set({ rawTabs })
+    recomputeTabs()
+  },
+
+  commitTabStripDrop: (drop) => {
+    const st = get()
+    let rawTabs = st.rawTabs
+    if (drop.ordered) {
+      const next = withStripOrder(
+        st,
+        rawTabs,
+        drop.stripGroupId,
+        drop.ordered.map((tab) => tab.id)
+      )
+      if (next) rawTabs = next
+    }
+    const panes = splitTabPanes(st.splitTabs, drop.tabId)
+    const anchored = drop.anchored
+    if (anchored != null) {
+      const pane = new Set(panes)
+      let touched = false
+      const next = rawTabs.map((tab) => {
+        if (!pane.has(tab.id) || (tab.isAnchored === true) === anchored) {
+          return tab
+        }
+        touched = true
+        return anchored
+          ? { ...tab, isAnchored: true, isPinned: true }
+          : { ...tab, isAnchored: false }
+      })
+      if (touched) rawTabs = next
+    }
+    const manualGroups =
+      drop.manualGroupId !== undefined
+        ? withTabsInManualGroup(st.manualGroups, panes, drop.manualGroupId)
+        : st.manualGroups
+    if (rawTabs === st.rawTabs && manualGroups === st.manualGroups) return
+    set({ rawTabs, manualGroups })
+    recomputeTabs()
   },
 
   openSubagentTab: (target, opts) => {
@@ -3809,6 +4210,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     // Read here rather than with the group blob at store creation: the key is
     // per server, and only now is the window's server known.
     pendingStoredSplitTabs = readStoredSplitTabs()
+    pendingStoredManualGroups = readStoredManualGroups()
     // The tab each group showed when this device last closed: read back from
     // the history cache while the server lists the tabs (device-local, so
     // possibly stale; a session read for nothing just sits in memory).
@@ -4557,6 +4959,14 @@ export function useTabActions() {
       resizeSplitTab: s.resizeSplitTab,
       toggleSplitTabOrientation: s.toggleSplitTabOrientation,
       focusOtherSplitPane: s.focusOtherSplitPane,
+      createManualTabGroup: s.createManualTabGroup,
+      addTabToManualGroup: s.addTabToManualGroup,
+      removeTabFromManualGroup: s.removeTabFromManualGroup,
+      updateManualTabGroup: s.updateManualTabGroup,
+      ungroupManualTabGroup: s.ungroupManualTabGroup,
+      closeManualTabGroup: s.closeManualTabGroup,
+      moveManualTabGroup: s.moveManualTabGroup,
+      commitTabStripDrop: s.commitTabStripDrop,
       openSubagentTab: s.openSubagentTab,
       updateSubagentTab: s.updateSubagentTab,
       consumeRemoteActivation: s.consumeRemoteActivation,
@@ -4604,6 +5014,8 @@ export function resetTabStore() {
   lastGroupBlob = null
   pendingStoredSplitTabs = null
   lastSplitTabsBlob = null
+  pendingStoredManualGroups = null
+  lastManualGroupsBlob = null
   splitPaneFocus.clear()
   childSummaryInFlight.clear()
   childSeedBuffer.clear()

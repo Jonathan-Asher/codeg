@@ -194,6 +194,25 @@ interface ArrangeableTab {
 export type TabRun<T> =
   | { kind: "folder"; key: string; folderId: number; tabs: T[] }
   | { kind: "status"; key: string; band: TabStatusBand; tabs: T[] }
+  /** A tab group the user made (see `lib/manual-tab-groups`). Its folded
+   *  state is the group's own, not `collapsedRuns`. */
+  | {
+      kind: "manual"
+      key: string
+      groupId: string
+      collapsed: boolean
+      tabs: T[]
+    }
+  /** Tabs of no group between (or, sorted, after) the user's groups: no
+   *  label, never folded. */
+  | { kind: "loose"; key: string; tabs: T[] }
+
+/** What the arrangement needs of the user's tab groups. */
+export interface ManualGroupsView {
+  /** Tab id → group id. */
+  members: Readonly<Record<string, string>>
+  groups: Readonly<Record<string, { collapsed: boolean }>>
+}
 
 export interface ArrangedTabs<T> {
   /** Every tab in display order: the pinned ones, then the rest. */
@@ -201,7 +220,9 @@ export interface ArrangedTabs<T> {
   /** The tabs pinned to the start of the strip, in their manual order. They
    *  are never grouped or sorted. */
   anchored: readonly T[]
-  /** The rest, grouped. Null when ungrouped. */
+  /** The rest, grouped: by folder or status, or (grouping off) the user's
+   *  own groups with the tabs of none between them. Null when there are no
+   *  groups at all. */
   runs: TabRun<T>[] | null
 }
 
@@ -326,10 +347,17 @@ export function arrangeTabs<T extends ArrangeableTab>(
     activity?: ReadonlyMap<number, number>
     /** Tabs dragged on a recent-activity strip (see {@link TabSortHold}). */
     holds?: ReadonlyMap<string, TabSortHold>
+    /** The user's own tab groups, shown while grouping is off. */
+    manualGroups?: ManualGroupsView
   } = {}
 ): ArrangedTabs<T> {
   const sort = effectiveSort(view)
-  const { groupOrder = EMPTY_GROUP_ORDER, activity, holds } = options
+  const {
+    groupOrder = EMPTY_GROUP_ORDER,
+    activity,
+    holds,
+    manualGroups,
+  } = options
   const sorted = (list: readonly T[]) =>
     sortTabs(list, sort, attention, activity, holds)
 
@@ -340,7 +368,17 @@ export function arrangeTabs<T extends ArrangeableTab>(
     anchored.length === 0 ? list : [...anchored, ...list]
 
   if (view.groupBy === "none") {
-    return { ordered: withAnchored(sorted(rest)), anchored, runs: null }
+    const runs = manualGroups
+      ? manualGroupRuns(rest, manualGroups, sort === "manual", sorted)
+      : null
+    if (!runs) {
+      return { ordered: withAnchored(sorted(rest)), anchored, runs: null }
+    }
+    return {
+      ordered: withAnchored(runs.flatMap((run) => run.tabs)),
+      anchored,
+      runs,
+    }
   }
 
   let runs: TabRun<T>[]
@@ -386,6 +424,87 @@ export function arrangeTabs<T extends ArrangeableTab>(
   }
 }
 
+/**
+ * The user's groups over the unpinned tabs, or null when no tab is in one.
+ *
+ * Each group's tabs are shown together where its first tab is in the manual
+ * order (a tab of the group further on is drawn back to it). Manual sort: the
+ * tabs of no group keep their places between the groups, one loose run per
+ * stretch. Any other sort: the groups come first, in the manual order of
+ * their first tabs, each sorted inside, then every tab of no group in one
+ * sorted run.
+ */
+function manualGroupRuns<T extends ArrangeableTab>(
+  rest: readonly T[],
+  manualGroups: ManualGroupsView,
+  manualSort: boolean,
+  sorted: (list: readonly T[]) => readonly T[]
+): TabRun<T>[] | null {
+  const groupOf = (tab: T): string | null => {
+    const id = manualGroups.members[tab.id]
+    return id != null && manualGroups.groups[id] ? id : null
+  }
+  if (!rest.some((tab) => groupOf(tab) != null)) return null
+  const runs: TabRun<T>[] = []
+  const byGroup = new Map<string, TabRun<T> & { kind: "manual" }>()
+  const loose: T[] = []
+  for (const tab of rest) {
+    const id = groupOf(tab)
+    if (id == null) {
+      if (!manualSort) {
+        loose.push(tab)
+        continue
+      }
+      const last = runs[runs.length - 1]
+      if (last?.kind === "loose") last.tabs.push(tab)
+      else runs.push({ kind: "loose", key: looseRunKey(tab.id), tabs: [tab] })
+      continue
+    }
+    const known = byGroup.get(id)
+    if (known) {
+      known.tabs.push(tab)
+      continue
+    }
+    const run = {
+      kind: "manual" as const,
+      key: manualRunKey(id),
+      groupId: id,
+      collapsed: manualGroups.groups[id].collapsed,
+      tabs: [tab],
+    }
+    byGroup.set(id, run)
+    runs.push(run)
+  }
+  if (manualSort) return runs
+  for (const run of runs) run.tabs = [...sorted(run.tabs)]
+  if (loose.length > 0) {
+    runs.push({ kind: "loose", key: LOOSE_RUN_KEY, tabs: [...sorted(loose)] })
+  }
+  return runs
+}
+
+export function manualRunKey(groupId: string): string {
+  return `manual-${groupId}`
+}
+
+/** A sorted strip's one run of tabs of no group. */
+export const LOOSE_RUN_KEY = "loose"
+
+function looseRunKey(firstTabId: string): string {
+  return `loose-${firstTabId}`
+}
+
+/** Whether a run is folded: a user's group by its own flag, an automatic one
+ *  by `collapsedRuns`; a loose run never. */
+export function isRunCollapsed(
+  run: TabRun<unknown>,
+  collapsedRuns: ReadonlySet<string>
+): boolean {
+  if (run.kind === "manual") return run.collapsed
+  if (run.kind === "loose") return false
+  return collapsedRuns.has(run.key)
+}
+
 export function folderRunKey(folderId: number): string {
   return `folder-${folderId}`
 }
@@ -409,7 +528,7 @@ export function shownTabs<T extends { id: string }>(
 ): readonly T[] {
   if (!arranged.runs) return arranged.ordered
   const grouped = arranged.runs.flatMap((run) =>
-    collapsedRuns.has(run.key)
+    isRunCollapsed(run, collapsedRuns)
       ? run.tabs.filter((tab) => tab.id === activeTabId)
       : run.tabs
   )

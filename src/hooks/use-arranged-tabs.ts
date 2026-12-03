@@ -129,6 +129,8 @@ export function useArrangedTabs(
   const recent = effectiveSort({ groupBy, sort }) === "recent"
   const holdRecord = useTabArrangeStore((s) => s.sortHolds)
   const attention = useConversationAttentionStore((s) => s.byConversationId)
+  // The user's own tab groups show while grouping is off.
+  const manualGroups = useTabStore((s) => s.manualGroups)
   useEffect(() => {
     useTabArrangeStore.getState().hydrate()
   }, [])
@@ -144,8 +146,9 @@ export function useArrangedTabs(
         groupOrder,
         activity,
         holds,
+        manualGroups,
       }),
-    [tabs, groupBy, sort, attention, groupOrder, activity, holds]
+    [tabs, groupBy, sort, attention, groupOrder, activity, holds, manualGroups]
   )
   const shown = useMemo(
     () => shownTabs(arranged, collapsedRuns, activeTabId),
@@ -194,7 +197,12 @@ export function useSwitchToManualOrder(): () => void {
         withoutSplitPartners(list, pairs),
         view,
         attention,
-        { groupOrder: view.groupOrder, activity, holds }
+        {
+          groupOrder: view.groupOrder,
+          activity,
+          holds,
+          manualGroups: st.manualGroups,
+        }
       )
       const full = withSplitPartners(ordered, list, pairs)
       if (split) st.reorderGroupTabs(groupId, full)

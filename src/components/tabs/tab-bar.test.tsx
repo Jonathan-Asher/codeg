@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { ReactNode } from "react"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
@@ -24,35 +23,6 @@ const h = vi.hoisted(() => ({
   branches: new Map<number, string>(),
 }))
 
-// The strip is a Reorder.Group; the drag machinery is motion's, not ours, and
-// none of it is what these tests are about. Strip the motion-only props so the
-// rest (role, className, data-*, handlers) still reaches the DOM.
-vi.mock("motion/react", () => {
-  const MOTION_ONLY = new Set([
-    "as",
-    "values",
-    "onReorder",
-    "axis",
-    "drag",
-    "dragControls",
-    "dragListener",
-    "whileDrag",
-    "value",
-  ])
-  const passthrough = ({
-    children,
-    ...rest
-  }: Record<string, unknown> & { children?: ReactNode }) => (
-    <div
-      {...Object.fromEntries(
-        Object.entries(rest).filter(([key]) => !MOTION_ONLY.has(key))
-      )}
-    >
-      {children}
-    </div>
-  )
-  return { Reorder: { Group: passthrough, Item: passthrough } }
-})
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceView: () => h.view,
   useWorkspaceActions: () => ({
@@ -83,7 +53,7 @@ vi.mock("@/stores/tab-store", () => ({
   // The strip arranges its tabs (grouping/sorting) through useArrangedTabs,
   // which reads the child summaries for the "recent" sort.
   useTabStore: <T,>(selector: (s: Record<string, unknown>) => T) =>
-    selector({ childSummaries: new Map() }),
+    selector({ childSummaries: new Map(), manualGroups: { groups: {}, members: {} } }),
 }))
 vi.mock("@/contexts/tab-context", () => {
   const store = {
@@ -94,6 +64,7 @@ vi.mock("@/contexts/tab-context", () => {
     tileByGroup: {},
     tabDrag: null,
     splitTabs: {},
+    manualGroups: { groups: {}, members: {} },
   }
   return {
     useTabActions: () => ({
