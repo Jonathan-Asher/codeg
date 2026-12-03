@@ -181,6 +181,7 @@ export const ManualGroupChip = memo(function ManualGroupChip({
   const t = useTranslations("Folder.tabs")
   const tSidebar = useTranslations("Folder.sidebar")
   const tint = manualGroupTintVars(color)
+  const renamingRef = useRef(false)
   const shownName = name || t("unnamedGroup")
   const ariaName = t(collapsed ? "expandGroup" : "collapseGroup", {
     name: shownName,
@@ -218,9 +219,11 @@ export const ManualGroupChip = memo(function ManualGroupChip({
               title={`${shownName} · ${count}\n${t("groupChipHint")}`}
               className={cn(
                 "manual-group-chip flex h-5 max-w-[10rem] cursor-[inherit] items-center gap-1 rounded-md px-1.5 text-[0.6875rem] leading-none font-semibold outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-offset-1",
-                // No name: a small square of the color (a count beside it
-                // while folded).
-                !name && !collapsed && "w-3.5 min-w-3.5 justify-center px-0"
+                // No name: a dot of the color (a count beside it while
+                // folded).
+                !name &&
+                  !collapsed &&
+                  "size-3 min-w-3 justify-center rounded-full px-0"
               )}
               style={tint}
             >
@@ -236,10 +239,22 @@ export const ManualGroupChip = memo(function ManualGroupChip({
               />
             </button>
           </ContextMenuTrigger>
-          <ContextMenuContent data-manual-group-menu={groupId}>
+          <ContextMenuContent
+            data-manual-group-menu={groupId}
+            // Renaming happens in place of the chip: focus goes to the name
+            // field, not back to the chip the menu came from.
+            onCloseAutoFocus={(event) => {
+              if (!renamingRef.current) return
+              renamingRef.current = false
+              event.preventDefault()
+            }}
+          >
             <ContextMenuItem
               data-group-rename
-              onSelect={() => actions.onStartRename(groupId)}
+              onSelect={() => {
+                renamingRef.current = true
+                actions.onStartRename(groupId)
+              }}
             >
               {t("groupRename")}
             </ContextMenuItem>
@@ -327,11 +342,14 @@ function GroupNameInput({
   const [value, setValue] = useState(initial)
   const doneRef = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  // When the field took the focus: a blur right after is the menu that asked
+  // for it settling, not the user leaving.
+  const focusedAtRef = useRef(0)
   useEffect(() => {
-    // After the menu that asked for it has handed focus back.
     const id = window.setTimeout(() => {
       inputRef.current?.focus()
       inputRef.current?.select()
+      focusedAtRef.current = performance.now()
     }, 0)
     return () => window.clearTimeout(id)
   }, [])
@@ -367,7 +385,13 @@ function GroupNameInput({
         maxLength={60}
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={onKeyDown}
-        onBlur={() => finish(value)}
+        onBlur={() => {
+          if (performance.now() - focusedAtRef.current < 250) {
+            window.setTimeout(() => inputRef.current?.focus(), 0)
+            return
+          }
+          finish(value)
+        }}
         className="w-28 bg-transparent text-[0.6875rem] font-semibold leading-none text-inherit outline-none placeholder:text-current placeholder:opacity-60"
       />
     </span>

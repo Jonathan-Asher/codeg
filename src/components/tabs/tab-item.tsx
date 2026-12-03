@@ -1,6 +1,6 @@
 "use client"
 
-import { memo, useCallback, useMemo, type CSSProperties } from "react"
+import { memo, useCallback, useMemo, useRef, type CSSProperties } from "react"
 import { BotIcon, Columns2, Pin, Rows2, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
@@ -304,10 +304,18 @@ export const TabItem = memo(function TabItem({
       : conversationId
 
   // The tab-group items of the menu.
-  const handleNewGroup = useCallback(
-    () => groupMenu?.onNewGroup(tab.id),
-    [groupMenu, tab.id]
-  )
+  // A new group asks for its name in place: the menu must not hand focus
+  // back to the tab as it closes, or the name field loses it at once.
+  const keepFocusRef = useRef(false)
+  const handleNewGroup = useCallback(() => {
+    keepFocusRef.current = true
+    groupMenu?.onNewGroup(tab.id)
+  }, [groupMenu, tab.id])
+  const handleMenuCloseFocus = useCallback((event: Event) => {
+    if (!keepFocusRef.current) return
+    keepFocusRef.current = false
+    event.preventDefault()
+  }, [])
   const handleRemoveFromGroup = useCallback(
     () => groupMenu?.onRemoveFromGroup(tab.id),
     [groupMenu, tab.id]
@@ -562,7 +570,7 @@ export const TabItem = memo(function TabItem({
             )}
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent onCloseAutoFocus={handleMenuCloseFocus}>
           {onSetAnchored && (
             <ContextMenuItem
               data-tab-pin-toggle
