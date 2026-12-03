@@ -379,6 +379,38 @@ describe("filterModelGroups", () => {
   it("returns an empty list when nothing matches", () => {
     expect(filterModelGroups(SAMPLE_GROUPS, "zzz")).toEqual([])
   })
+
+  it("matches on the group's header", () => {
+    const groups: ModelOptionGroup[] = [
+      {
+        key: "baseten",
+        name: "BaseTen",
+        options: [opt("bt/glm-5.3", "GLM 5.3"), opt("bt/kimi", "Kimi")],
+      },
+      { key: "inco", name: "Inco", options: [opt("in/glm-5.3", "GLM 5.3")] },
+    ]
+    const result = filterModelGroups(groups, "BaseTen")
+    expect(result.map((g) => g.key)).toEqual(["baseten"])
+    expect(result[0].options).toHaveLength(2)
+  })
+
+  it("needs every word of the query, in any field and any order", () => {
+    const groups: ModelOptionGroup[] = [
+      {
+        key: "baseten",
+        name: "BaseTen",
+        options: [opt("bt/glm-5.3", "GLM 5.3"), opt("bt/kimi", "Kimi")],
+      },
+      { key: "inco", name: "Inco", options: [opt("in/glm-5.3", "GLM 5.3")] },
+    ]
+    const result = filterModelGroups(groups, "baseten  glm")
+    expect(result.map((g) => g.key)).toEqual(["baseten"])
+    expect(result[0].options.map((o) => o.value)).toEqual(["bt/glm-5.3"])
+    // A query that is one substring of the name still matches as before.
+    expect(filterModelGroups(SAMPLE_GROUPS, "gpt-4").map((g) => g.key)).toEqual(
+      ["openai"]
+    )
+  })
 })
 
 describe("flattenModelGroups", () => {

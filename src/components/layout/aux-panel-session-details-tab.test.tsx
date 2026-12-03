@@ -68,6 +68,8 @@ vi.mock("@/hooks/use-connection-status", () => ({
 }))
 
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
+import { useLiveSessionModel } from "@/hooks/use-connection-status"
+import { rememberModelLabels } from "@/lib/model-label-store"
 import { AuxPanelShownProvider } from "./aux-panel-watch"
 import { useAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useTabStore } from "@/contexts/tab-context"
@@ -175,6 +177,7 @@ function renderTab() {
 describe("SessionDetailsTab", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(useLiveSessionModel).mockReturnValue(null)
     insightsProps.length = 0
   })
 
@@ -215,6 +218,41 @@ describe("SessionDetailsTab", () => {
     expect(line).toContainElement(getByText("claude-opus-4-8"))
     // The status is only a dot on the icon; a screen reader hears it here.
     expect(within(line).getByText("Status: Open")).toHaveClass("sr-only")
+  })
+
+  it("names the provider of a Pi model from the live selector", () => {
+    rememberModelLabels("pi", [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        kind: {
+          type: "select",
+          current_value: "fireworks/accounts/fireworks/models/glm-5p3",
+          options: [
+            {
+              value: "fireworks/accounts/fireworks/models/glm-5p3",
+              name: "fireworks/GLM 5.3",
+            },
+          ],
+          groups: [],
+        },
+      },
+    ])
+    vi.mocked(useLiveSessionModel).mockReturnValue(
+      "fireworks/accounts/fireworks/models/glm-5p3"
+    )
+    setupScene({
+      hasActiveConversation: true,
+      conversation: {
+        agent_type: "pi",
+        model: "accounts/fireworks/models/glm-5p3",
+      },
+    })
+    const { getByTestId } = renderTab()
+    expect(getByTestId("session-agent-line")).toHaveTextContent(
+      "GLM 5.3 · Fireworks"
+    )
   })
 
   it("says nothing of when the conversation last moved", () => {

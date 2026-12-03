@@ -407,6 +407,85 @@ describe("SessionDetailsDialog", () => {
     expect(queryByText("qfmodel")).toBeNull()
   })
 
+  it("names the provider of a Pi model its transcript records bare", async () => {
+    // Pi's replies record `zai-org/GLM-5.3`, an id BaseTen and FriendliAI
+    // both serve; the conversation's stored selector holds which one.
+    rememberModelLabels("pi", [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        kind: {
+          type: "select",
+          current_value: "friendliai/zai-org/GLM-5.3",
+          options: [
+            { value: "mistral/zai-glm-5-3", name: "mistral/GLM 5.3" },
+            {
+              value: "baseten/zai-org/GLM-5.3",
+              name: "baseten/GLM 5.3 (BaseTen)",
+            },
+            {
+              value: "friendliai/zai-org/GLM-5.3",
+              name: "friendliai/GLM-5.3 (FriendliAI)",
+            },
+          ],
+          groups: [],
+        },
+      },
+    ])
+    const pi = summary({
+      agent_type: "pi",
+      model: "zai-org/GLM-5.3",
+      selector_state: {
+        configValues: { model: "baseten/zai-org/GLM-5.3" },
+      },
+    })
+    mockGet.mockResolvedValue({
+      summary: pi,
+      turns: [
+        {
+          id: "t1",
+          role: "assistant",
+          blocks: [],
+          timestamp: "2026-06-10T10:00:00.000Z",
+          model: "zai-org/GLM-5.3",
+        },
+      ],
+      session_stats: fullStats,
+    })
+    const { findByText, queryByText } = renderWithIntl(
+      <SessionDetailsDialog open onOpenChange={() => {}} summary={pi} />
+    )
+    expect(await findByText("GLM 5.3 · BaseTen")).toBeTruthy()
+    expect(queryByText("zai-org/GLM-5.3")).toBeNull()
+  })
+
+  it("names a Pi model's provider from the one provider listing its id", async () => {
+    rememberModelLabels("pi", [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        kind: {
+          type: "select",
+          current_value: "mistral/zai-glm-5-3",
+          options: [{ value: "mistral/zai-glm-5-3", name: "mistral/GLM 5.3" }],
+          groups: [],
+        },
+      },
+    ])
+    const pi = summary({ agent_type: "pi", model: "zai-glm-5-3" })
+    mockGet.mockResolvedValue({
+      summary: pi,
+      turns: [],
+      session_stats: fullStats,
+    })
+    const { findByText } = renderWithIntl(
+      <SessionDetailsDialog open onOpenChange={() => {}} summary={pi} />
+    )
+    expect(await findByText("GLM 5.3 · Mistral")).toBeTruthy()
+  })
+
   it("shows an error when the fetch fails", async () => {
     mockGet.mockRejectedValue(new Error("boom"))
     const { findByText } = renderWithIntl(

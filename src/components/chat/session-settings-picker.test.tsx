@@ -135,22 +135,25 @@ function renderPicker({
   modes = [],
   currentModeId = null,
   loadingLabel = null,
+  agentType = "claude_code",
 }: {
   configOptions?: SessionConfigOptionInfo[]
   modes?: SessionModeInfo[]
   currentModeId?: string | null
   loadingLabel?: string | null
+  agentType?: string
 } = {}) {
   const onChange = vi.fn()
   const tree = (options: SessionConfigOptionInfo[]) => (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <SessionSettingsPicker
-        agentType="claude_code"
+        agentType={agentType}
         settings={buildSessionSettings({
           configOptions: options,
           modes,
           currentModeId,
           modeTitle: MSGS.modeLabel,
+          agentType,
         })}
         loadingLabel={loadingLabel}
         onChange={onChange}
@@ -236,6 +239,123 @@ describe("SessionSettingsPicker — the chip", () => {
     expect(tooltip).not.toHaveTextContent("Opus")
     // No native title alongside it — that would be a second hint.
     expect(trigger()).not.toHaveAttribute("title")
+  })
+})
+
+// What pi-acp advertises: `provider/model-id` values, `provider/Name` names,
+// GLM 5.3 under five providers — past the search threshold, so it is the
+// searchable list.
+function piOptions(currentModel: string): SessionConfigOptionInfo[] {
+  const model = (value: string, name: string) => ({
+    value,
+    name,
+    description: null,
+  })
+  return [
+    select("model", "Model", "model", currentModel, [
+      model("mistral/zai-glm-5-3", "mistral/GLM 5.3"),
+      model("mistral/devstral-2512", "mistral/Devstral 2"),
+      model("fireworks/accounts/fireworks/models/glm-5p3", "fireworks/GLM 5.3"),
+      model("fireworks/accounts/fireworks/models/kimi-k3", "fireworks/Kimi K3"),
+      model("baseten/zai-org/GLM-5.3", "baseten/GLM 5.3 (BaseTen)"),
+      model("baseten/zai-org/GLM-5.3-Fast", "baseten/GLM 5.3 Fast (BaseTen)"),
+      model("friendliai/zai-org/GLM-5.3", "friendliai/GLM-5.3 (FriendliAI)"),
+      model("friendliai/zai-org/GLM-5.2", "friendliai/GLM-5.2 (FriendliAI)"),
+      model("inco/glm-5.3:fast", "inco/GLM 5.3 FAST (Inco)"),
+      model("inco/glm-5.3", "inco/GLM 5.3 (Inco)"),
+    ]),
+    select("thought_level", "Thinking", "thought_level", "high", [
+      model("medium", "Thinking: medium"),
+      model("high", "Thinking: high"),
+    ]),
+  ]
+}
+
+describe("SessionSettingsPicker — the provider of a Pi model", () => {
+  function provider() {
+    return trigger().querySelector('[data-slot="settings-summary-provider"]')
+      ?.textContent
+  }
+
+  it("shows the provider beside the model in the chip", () => {
+    renderPicker({
+      agentType: "pi",
+      configOptions: piOptions("mistral/zai-glm-5-3"),
+    })
+    expect(provider()).toBe("· Mistral")
+    expect(summary()).toBe("GLM 5.3· Mistral/Thinking: high")
+    expect(trigger()).toHaveAccessibleName(
+      `${MSGS.agentSettings}: Model GLM 5.3 · Mistral, Thinking Thinking: high`
+    )
+  })
+
+  it("does not show a provider the model's name already carries twice", () => {
+    renderPicker({
+      agentType: "pi",
+      configOptions: piOptions("baseten/zai-org/GLM-5.3"),
+    })
+    expect(provider()).toBe("· BaseTen")
+    expect(summary()).not.toContain("(BaseTen)")
+  })
+
+  it("follows the session to another provider of the same model", () => {
+    const { update } = renderPicker({
+      agentType: "pi",
+      configOptions: piOptions("mistral/zai-glm-5-3"),
+    })
+    update(piOptions("friendliai/zai-org/GLM-5.3"))
+    expect(provider()).toBe("· FriendliAI")
+  })
+
+  it("heads the picker's groups with the providers' names", async () => {
+    const user = userEvent.setup()
+    renderPicker({ agentType: "pi", configOptions: piOptions("inco/glm-5.3") })
+    const popover = await openPopover(user)
+    for (const header of [
+      "Mistral",
+      "Fireworks",
+      "BaseTen",
+      "FriendliAI",
+      "Inco",
+    ]) {
+      expect(within(popover).getByText(header)).toBeInTheDocument()
+    }
+    expect(within(popover).queryByText("baseten")).toBeNull()
+  })
+
+  it("searches by provider as well as by model", async () => {
+    const user = userEvent.setup()
+    const { onChange } = renderPicker({
+      agentType: "pi",
+      configOptions: piOptions("mistral/zai-glm-5-3"),
+    })
+    const popover = await openPopover(user)
+    const search = within(popover).getByRole("combobox", {
+      name: MSGS.searchModelAria,
+    })
+    await user.type(search, "glm baseten")
+    const rows = within(popover).getAllByRole("option")
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "GLM 5.3",
+      "GLM 5.3 Fast",
+    ])
+    await user.click(rows[0])
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "model" },
+      "baseten/zai-org/GLM-5.3"
+    )
+    await user.clear(search)
+    await user.type(search, "FriendliAI")
+    expect(within(popover).getAllByRole("option")).toHaveLength(2)
+  })
+
+  it("keeps every other agent's chip as it was", () => {
+    renderPicker({
+      agentType: "open_code",
+      configOptions: piOptions("mistral/zai-glm-5-3"),
+    })
+    expect(provider()).toBeUndefined()
+    expect(summary()).toBe("GLM 5.3/Thinking: high")
   })
 })
 

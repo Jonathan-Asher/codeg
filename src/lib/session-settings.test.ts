@@ -336,6 +336,119 @@ describe("buildSessionSettings — values", () => {
   })
 })
 
+// What pi-acp advertises: `provider/model-id` values, `provider/Name` names,
+// the same model under several providers.
+const PI_MODEL = (current: string) =>
+  select("model", "Model", "model", current, [
+    {
+      value: "mistral/zai-glm-5-3",
+      name: "mistral/GLM 5.3",
+      description: null,
+    },
+    {
+      value: "fireworks/accounts/fireworks/models/glm-5p3",
+      name: "fireworks/GLM 5.3",
+      description: null,
+    },
+    {
+      value: "baseten/zai-org/GLM-5.3",
+      name: "baseten/GLM 5.3 (BaseTen)",
+      description: null,
+    },
+    {
+      value: "friendliai/zai-org/GLM-5.3",
+      name: "friendliai/GLM-5.3 (FriendliAI)",
+      description: null,
+    },
+    {
+      value: "inco/glm-5.3:fast",
+      name: "inco/GLM 5.3 FAST (Inco)",
+      description: null,
+    },
+  ])
+
+describe("buildSessionSettings — the provider of a Pi model", () => {
+  function buildPi(current: string, agentType: string | null = "pi") {
+    return buildSessionSettings({
+      configOptions: [PI_MODEL(current)],
+      modes: [],
+      currentModeId: null,
+      modeTitle: "Mode",
+      agentType,
+    })
+  }
+
+  it("shows the provider beside the model", () => {
+    const setting = choice(buildPi("mistral/zai-glm-5-3")[0])
+    expect(setting.summary).toBe("GLM 5.3")
+    expect(setting.provider).toBe("Mistral")
+    expect(setting.currentLabel).toBe("GLM 5.3 · Mistral")
+  })
+
+  it("does not repeat a provider the name already ends with", () => {
+    const baseten = choice(buildPi("baseten/zai-org/GLM-5.3")[0])
+    expect(baseten.summary).toBe("GLM 5.3")
+    expect(baseten.provider).toBe("BaseTen")
+    expect(baseten.currentLabel).toBe("GLM 5.3 · BaseTen")
+    const friendli = choice(buildPi("friendliai/zai-org/GLM-5.3")[0])
+    expect(friendli.currentLabel).toBe("GLM-5.3 · FriendliAI")
+  })
+
+  it("groups the picker under each provider's name", () => {
+    const setting = choice(buildPi("mistral/zai-glm-5-3")[0])
+    expect(setting.groups.map((g) => g.name)).toEqual([
+      "Mistral",
+      "Fireworks",
+      "BaseTen",
+      "FriendliAI",
+      "Inco",
+    ])
+    expect(setting.groups.map((g) => g.options[0].name)).toEqual([
+      "GLM 5.3",
+      "GLM 5.3",
+      "GLM 5.3",
+      "GLM-5.3",
+      "GLM 5.3 FAST",
+    ])
+  })
+
+  it("names the provider of a value the list no longer offers", () => {
+    const setting = choice(buildPi("groq/glm-5.3")[0])
+    expect(setting.currentLabel).toBe("glm-5.3 · Groq")
+    expect(setting.summary).toBe("glm-5.3")
+  })
+
+  it("leaves the same list alone for any other agent", () => {
+    const setting = choice(buildPi("mistral/zai-glm-5-3", "open_code")[0])
+    expect(setting.provider).toBeNull()
+    expect(setting.summary).toBe("GLM 5.3")
+    expect(setting.currentLabel).toBe("GLM 5.3")
+    expect(setting.groups.map((g) => g.name)).toEqual([
+      "mistral",
+      "fireworks",
+      "baseten",
+      "friendliai",
+      "inco",
+    ])
+  })
+
+  it("names no provider without an agent, or for a value with none", () => {
+    expect(choice(buildPi("mistral/zai-glm-5-3", null)[0]).provider).toBeNull()
+    const fallback = choice(buildPi("default")[0])
+    expect(fallback.provider).toBeNull()
+    expect(fallback.currentLabel).toBe("default")
+    const [model] = buildSessionSettings({
+      configOptions: CLAUDE,
+      modes: [],
+      currentModeId: null,
+      modeTitle: "Mode",
+      agentType: "claude_code",
+    })
+    expect(choice(model).provider).toBeNull()
+    expect(choice(model).currentLabel).toBe("Opus 5.5")
+  })
+})
+
 describe("MiniMax Code ACP model settings", () => {
   it("uses the native model config option rather than a legacy model setter", () => {
     const settings = build([
