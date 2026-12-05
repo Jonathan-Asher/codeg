@@ -1039,7 +1039,10 @@ pub fn read_legacy_bounds(app: &AppHandle) -> HashMap<String, LegacyWindowState>
             .filter_map(|(label, value)| Some((label, serde_json::from_value(value).ok()?)))
             .collect(),
         Err(err) => {
-            tracing::warn!("[workspace-windows] ignoring unreadable {}: {err}", path.display());
+            tracing::warn!(
+                "[workspace-windows] ignoring unreadable {}: {err}",
+                path.display()
+            );
             HashMap::new()
         }
     }
@@ -3051,7 +3054,8 @@ mod tests {
     /// The list a build before this one wrote: the windows, no bounds.
     #[test]
     fn a_version_1_list_reads_as_windows_without_bounds() {
-        let raw = r#"{"version":1,"windows":[{"kind":"local"},{"kind":"remote","connection_id":1}]}"#;
+        let raw =
+            r#"{"version":1,"windows":[{"kind":"local"},{"kind":"remote","connection_id":1}]}"#;
         assert_eq!(
             decode_session(raw),
             Remembered {
@@ -3117,7 +3121,10 @@ mod tests {
         let plugin: HashMap<String, LegacyWindowState> = [
             ("main".to_string(), legacy(436, 100, 2584, 2100)),
             (remote(box_.id).label(), legacy(16, 66, 3424, 2168)),
-            (remote_extra(box_.id, 9).label(), legacy(200, 200, 2000, 1400)),
+            (
+                remote_extra(box_.id, 9).label(),
+                legacy(200, 200, 2000, 1400),
+            ),
             // Closed before the quit: never comes back, so takes nothing.
             ("workspace-44".to_string(), legacy(0, 0, 2000, 1400)),
             // Not a workspace window.
@@ -3185,7 +3192,11 @@ mod tests {
         assert!(!state.bounds.contains_key(&local_extra(5)));
 
         // A late read of a window closed meanwhile does not bring it back.
-        state.note_bounds(local_extra(5), observed(1.0, 2.0, 500.0, 600.0), &[laptop()]);
+        state.note_bounds(
+            local_extra(5),
+            observed(1.0, 2.0, 500.0, 600.0),
+            &[laptop()],
+        );
         assert!(!state.bounds.contains_key(&local_extra(5)));
     }
 
@@ -3261,14 +3272,20 @@ mod tests {
     fn the_settled_write_waits_for_the_last_change() {
         let session = WorkspaceWindowSession::new();
         let start = Instant::now();
-        assert!(session.defer_settled_write(start), "the first change starts a timer");
+        assert!(
+            session.defer_settled_write(start),
+            "the first change starts a timer"
+        );
         assert!(!session.defer_settled_write(start + Duration::from_millis(400)));
         // Due a full settle after the last change, not the first.
         assert_eq!(
             session.settle_wait(start + Duration::from_millis(1000)),
             Some(Duration::from_millis(400))
         );
-        assert_eq!(session.settle_wait(start + Duration::from_millis(1400)), None);
+        assert_eq!(
+            session.settle_wait(start + Duration::from_millis(1400)),
+            None
+        );
         // The timer is done: the next change starts another.
         assert!(session.defer_settled_write(start + Duration::from_millis(2000)));
     }

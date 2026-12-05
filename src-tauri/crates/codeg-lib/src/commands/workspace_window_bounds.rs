@@ -218,12 +218,12 @@ pub fn display_of<'a>(frame: &Rect, displays: &'a [Display]) -> Option<&'a Displ
 }
 
 /// `value` moved as little as it takes into `[low, high]`; `low` when the
-/// range is empty.
+/// range is empty. Never panics, unlike `f64::clamp`.
 fn clamp_into(value: f64, low: f64, high: f64) -> f64 {
     if high < low {
         low
     } else {
-        value.clamp(low, high)
+        value.max(low).min(high)
     }
 }
 
@@ -461,7 +461,10 @@ mod tests {
         let saved = bounds_on(&was, 2000.0, 100.0, 1400.0, 900.0);
         let displays = [laptop(), external_at(-2560.0, -200.0)];
         let placed = place_on_screen(&saved, &displays);
-        assert_eq!(placed.frame(), rect(2000.0 - 1728.0 - 2560.0, -100.0, 1400.0, 900.0));
+        assert_eq!(
+            placed.frame(),
+            rect(2000.0 - 1728.0 - 2560.0, -100.0, 1400.0, 900.0)
+        );
         assert_eq!(placed.display, Some(displays[1].to_ref()));
     }
 
@@ -639,7 +642,10 @@ mod tests {
         assert_eq!((bounds.x, bounds.y), (506.0, 138.0));
         assert!(bounds.maximized);
         // Never sized (the plugin's placeholder), or no display to scale by.
-        assert_eq!(from_legacy(&LegacyWindowState::default(), &[laptop()]), None);
+        assert_eq!(
+            from_legacy(&LegacyWindowState::default(), &[laptop()]),
+            None
+        );
         assert_eq!(from_legacy(&legacy, &[]), None);
     }
 
