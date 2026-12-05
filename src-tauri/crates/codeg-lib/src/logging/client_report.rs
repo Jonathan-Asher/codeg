@@ -13,6 +13,12 @@
 //! and stripped of anything that could carry content — query strings and
 //! fragments go, control characters go — and the endpoint is rate-limited,
 //! since a render loop can throw on every frame.
+//!
+//! The same endpoint carries the frontend's performance traces (`kind:
+//! "trace"`): one line a measured interaction (a tab-strip drag, say) that
+//! is wanted in the log of the machine it ran on. Those are no errors: they
+//! are written at INFO as `[client-trace] <scope>: <message>`, one line each,
+//! under their own budget so they never crowd out an error report.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -23,9 +29,11 @@ use serde::Deserialize;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClientErrorReport {
-    /// `error`, `unhandledrejection` or `boundary`.
+    /// `error`, `unhandledrejection` or `boundary`; `trace` for a performance
+    /// trace (see [`format_trace`]).
     pub kind: String,
-    /// Which error boundary caught it (`boundary` only).
+    /// Which error boundary caught it (`boundary` only), or what a trace
+    /// measured (`trace`).
     pub scope: Option<String>,
     pub message: String,
     pub stack: Option<String>,
@@ -45,6 +53,10 @@ const MAX_SCOPE_CHARS: usize = 64;
 /// counted and the count is written with the next one admitted.
 pub const MAX_REPORTS_PER_WINDOW: u32 = 20;
 pub const REPORT_WINDOW: Duration = Duration::from_secs(60);
+/// A trace line is one measured interaction, never one frame: a minute holds
+/// at most this many (the frontend sends fewer).
+pub const MAX_TRACES_PER_WINDOW: u32 = 60;
+const MAX_TRACE_CHARS: usize = 800;
 
 fn cut(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars).collect();
@@ -132,6 +144,25 @@ fn sanitize_kind(kind: &str) -> &'static str {
     }
 }
 
+/// The log line for one performance trace: `[client-trace] <scope>: <message>`,
+/// on one line, cut to size.
+pub fn format_trace(report: &ClientErrorReport, suppressed: u64) -> String {
+    let scope = report
+        .scope
+        .as_deref()
+        .map(sanitize_scope)
+        .filter(|scope| !scope.is_empty())
+        .unwrap_or_else(|| "client".to_string());
+    let message = cut(&one_line(&report.message), MAX_TRACE_CHARS);
+    let mut line = format!("[client-trace] {scope}: {message}");
+    if suppressed > 0 {
+        line.push_str(&format!(
+            " ({suppressed} more trace(s) dropped by the rate limit before this one)"
+        ));
+    }
+    line
+}
+
 /// The log line for one report.
 pub fn format_report(report: &ClientErrorReport, suppressed: u64) -> String {
     let kind = sanitize_kind(&report.kind);
@@ -182,14 +213,21 @@ pub struct ReportBudget {
     window_start: Option<Instant>,
     admitted: u32,
     suppressed: u64,
+    limit: u32,
 }
 
 impl ReportBudget {
     pub const fn new() -> Self {
+        Self::with_limit(MAX_REPORTS_PER_WINDOW)
+    }
+
+    /// A budget of `limit` per [`REPORT_WINDOW`].
+    pub const fn with_limit(limit: u32) -> Self {
         Self {
             window_start: None,
             admitted: 0,
             suppressed: 0,
+            limit,
         }
     }
 
@@ -203,7 +241,7 @@ impl ReportBudget {
             self.window_start = Some(now);
             self.admitted = 0;
         }
-        if self.admitted >= MAX_REPORTS_PER_WINDOW {
+        if self.admitted >= self.limit {
             self.suppressed += 1;
             return None;
         }
@@ -219,14 +257,26 @@ impl Default for ReportBudget {
 }
 
 static BUDGET: Mutex<ReportBudget> = Mutex::new(ReportBudget::new());
+static TRACE_BUDGET: Mutex<ReportBudget> =
+    Mutex::new(ReportBudget::with_limit(MAX_TRACES_PER_WINDOW));
 
-/// Write `report` to the log at WARN, unless the rate limit is spent.
-pub fn log_client_error(report: &ClientErrorReport) {
-    let admitted = match BUDGET.lock() {
+fn admit(budget: &Mutex<ReportBudget>) -> Option<u64> {
+    match budget.lock() {
         Ok(mut budget) => budget.admit(Instant::now()),
         Err(poisoned) => poisoned.into_inner().admit(Instant::now()),
-    };
-    if let Some(suppressed) = admitted {
+    }
+}
+
+/// Write `report` to the log — an error at WARN, a trace at INFO — unless
+/// its rate limit is spent.
+pub fn log_client_error(report: &ClientErrorReport) {
+    if report.kind == "trace" {
+        if let Some(suppressed) = admit(&TRACE_BUDGET) {
+            tracing::info!(target: "codeg::client", "{}", format_trace(report, suppressed));
+        }
+        return;
+    }
+    if let Some(suppressed) = admit(&BUDGET) {
         tracing::warn!(target: "codeg::client", "{}", format_report(report, suppressed));
     }
 }
@@ -311,6 +361,44 @@ mod tests {
         // Next window: admitted again, carrying the count of what was dropped.
         assert_eq!(budget.admit(start + REPORT_WINDOW), Some(2));
         assert_eq!(budget.admit(start + REPORT_WINDOW), Some(0));
+    }
+
+    #[test]
+    fn a_trace_is_one_info_line_under_its_scope() {
+        let trace = ClientErrorReport {
+            kind: "trace".into(),
+            scope: Some("tab-drag".into()),
+            message: "end=up result=reorder slots=15 app\n| drag 812ms frames=49 late=1".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_trace(&trace, 0),
+            "[client-trace] tab-drag: end=up result=reorder slots=15 app | drag 812ms \
+             frames=49 late=1"
+        );
+        let long = ClientErrorReport {
+            kind: "trace".into(),
+            message: "x".repeat(2_000),
+            ..Default::default()
+        };
+        let line = format_trace(&long, 2);
+        assert!(line.starts_with("[client-trace] client: "));
+        assert!(line.contains(&format!("{}…", "x".repeat(MAX_TRACE_CHARS))));
+        assert!(line.ends_with("(2 more trace(s) dropped by the rate limit before this one)"));
+        assert_eq!(line.lines().count(), 1);
+    }
+
+    #[test]
+    fn traces_have_a_budget_of_their_own() {
+        let start = Instant::now();
+        let mut traces = ReportBudget::with_limit(MAX_TRACES_PER_WINDOW);
+        for _ in 0..MAX_TRACES_PER_WINDOW {
+            assert_eq!(traces.admit(start), Some(0));
+        }
+        assert_eq!(traces.admit(start), None);
+        // Spending it leaves the error budget whole.
+        let mut errors = ReportBudget::new();
+        assert_eq!(errors.admit(start), Some(0));
     }
 
     #[test]
