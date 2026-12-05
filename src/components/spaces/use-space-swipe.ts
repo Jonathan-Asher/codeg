@@ -85,6 +85,11 @@ function scrollsItself(
   return false
 }
 
+/** One per window, outside React: a step can remount the sidebar while the
+ *  gesture's momentum is still coming, and a fresh tracker would take that
+ *  momentum for a new swipe. */
+const windowTracker = createSwipeTracker()
+
 /** Listen on `ref`'s element; `onStep` gets 1 (next) or -1 (previous). */
 export function useSpaceSwipe(
   ref: RefObject<HTMLElement | null>,
@@ -94,7 +99,7 @@ export function useSpaceSwipe(
   useEffect(() => {
     const root = ref.current
     if (!root || !enabled) return
-    const tracker = createSwipeTracker()
+    const tracker = windowTracker
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey) return // a pinch
       const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY)
