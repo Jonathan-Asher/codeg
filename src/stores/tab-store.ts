@@ -349,18 +349,18 @@ export interface TabStoreState {
    */
   manualGroups: ManualTabGroups
   /**
-   * Transient cross-group tab drag (never persisted): the dragged tab, the
-   * live pointer position, and the FOREIGN group currently under the pointer
-   * (null while over the tab's own strip / no valid target). Drives the
-   * drop-target highlight and the floating ghost chip; cleared on drag end.
+   * Transient cross-group tab drag (never persisted): the dragged tab and the
+   * FOREIGN group currently under the pointer (null while over the tab's own
+   * strip / no valid target). Drives the drop-target highlight and the
+   * floating ghost chip's content; cleared on drag end. It changes only when
+   * the target does: the chip follows the pointer outside React
+   * (`moveTabDragGhost`), so a drag never writes the store once a frame.
    * `splitOver` is the group whose view the tab would join as a second pane
    * (the right half of its content area is under the pointer).
    */
   tabDrag: {
     tabId: string
     title: string
-    x: number
-    y: number
     overGroupId: string | null
     splitOver?: string | null
   } | null
@@ -3394,12 +3394,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
 
   updateTabDrag: (drag) => {
     const prev = get().tabDrag
-    // Per-frame writes: skip the set when nothing observable changed.
+    // Called every frame of a drag: only a new target is written.
     if (
       prev != null &&
       prev.tabId === drag.tabId &&
-      prev.x === drag.x &&
-      prev.y === drag.y &&
+      prev.title === drag.title &&
       prev.overGroupId === drag.overGroupId &&
       (prev.splitOver ?? null) === (drag.splitOver ?? null)
     ) {

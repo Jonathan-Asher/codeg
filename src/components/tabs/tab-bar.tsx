@@ -126,6 +126,7 @@ import {
   type StripExternalTargets,
 } from "./use-strip-drag"
 import type { TabDropBadgeContent } from "./tab-drop-badge"
+import { moveTabDragGhost } from "./tab-drag-ghost"
 
 /** i18n keys (Folder.tabs) for the view menu and the status band labels.
  *  `as const` keeps them literal: next-intl's `t` is typed against the
@@ -504,17 +505,22 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         const target = crossTargetFor(tab, x, y)
         return target ? { kind: "group", ...target } : null
       },
+      // Every frame off the strip: the chip follows the pointer by itself;
+      // the store hears only of a new target (it drives the highlights).
       move: (slot, x, y, target) => {
-        const tab = tabOf(slot)
-        if (!tab || !target) {
+        if (!target) {
           endTabDrag()
           return
         }
+        const tab = tabOf(slot)
+        if (!tab) {
+          endTabDrag()
+          return
+        }
+        moveTabDragGhost(x, y)
         updateTabDrag({
           tabId: tab.id,
           title: tab.title,
-          x,
-          y,
           overGroupId: target.kind === "group" ? target.gid : null,
           splitOver: target.kind === "split" ? target.gid : null,
         })
