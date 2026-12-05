@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   GESTURE_GAP_MS,
+  STEP_COOLDOWN_MS,
   SWIPE_THRESHOLD_PX,
   createSwipeTracker,
 } from "./use-space-swipe"
@@ -43,10 +44,35 @@ describe("the sidebar swipe", () => {
   })
 
   it("takes the next gesture once the last one has been quiet a while", () => {
-    const tracker = createSwipeTracker()
+    let now = 0
+    const tracker = createSwipeTracker(() => now)
     expect(stream(tracker, [40, 40], 0).filter(Boolean)).toEqual([1])
-    const after = 16 + GESTURE_GAP_MS + 1
-    expect(stream(tracker, [40, 40], after).filter(Boolean)).toEqual([1])
+    tracker.settle()
+    now = STEP_COOLDOWN_MS + 1
+    expect(stream(tracker, [40, 40], now).filter(Boolean)).toEqual([1])
+    // Quiet long enough, even without a switch to wait for.
+    const other = createSwipeTracker(() => 0)
+    expect(stream(other, [30], 0).filter(Boolean)).toEqual([])
+    expect(stream(other, [30, 30], 16 + GESTURE_GAP_MS + 1)).toEqual([
+      null,
+      null,
+    ])
+  })
+
+  it("keeps a gesture that switched going through a pause the switch causes", () => {
+    let now = 0
+    const tracker = createSwipeTracker(() => now)
+    expect(stream(tracker, [30, 30, 30], 0).filter(Boolean)).toEqual([1])
+    // The switch holds the page up: momentum arrives after a long pause,
+    // before and after the switch is on screen.
+    now = 900
+    expect(stream(tracker, [25, 24, 23], 900).filter(Boolean)).toEqual([])
+    tracker.settle()
+    now = 1300
+    expect(stream(tracker, [22, 21, 20, 19], 1300).filter(Boolean)).toEqual([])
+    // Then quiet, after the cooldown: a new swipe counts.
+    now = 2000
+    expect(stream(tracker, [-30, -30, -30], 2000).filter(Boolean)).toEqual([-1])
   })
 
   it("ignores scrolling the list up and down, and small sideways drift", () => {

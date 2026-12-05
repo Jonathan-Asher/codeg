@@ -63,7 +63,7 @@ import { leftChromeReserve } from "@/lib/window-chrome"
 import { PendingItemsIndicator } from "@/components/layout/pending-items-indicator"
 import { SpaceBar } from "@/components/spaces/space-bar"
 import { useSpaceSwipe } from "@/components/spaces/use-space-swipe"
-import { stepWindowSpace } from "@/lib/space-switch"
+import { spaceStepSettled, stepWindowSpace } from "@/lib/space-switch"
 import { useSpacesStore } from "@/stores/spaces-store"
 import {
   folderSessionLimitValue,
@@ -205,7 +205,7 @@ export function Sidebar() {
   const asideRef = useRef<HTMLElement>(null)
   const spacesSupported = useSpacesStore((s) => s.supported === true)
   const onSpaceSwipe = useCallback((delta: 1 | -1) => {
-    stepWindowSpace(delta, { wrap: false })
+    if (stepWindowSpace(delta, { wrap: false })) return spaceStepSettled()
   }, [])
   useSpaceSwipe(asideRef, onSpaceSwipe, spacesSupported && !isMobile && isOpen)
   // On desktop the header's top-left is owned by the fixed window-chrome overlay

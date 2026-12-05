@@ -14,6 +14,11 @@
  * never counts, and neither does a stream over something in the sidebar
  * that scrolls sideways itself while it still can (the space bar with many
  * spaces).
+ *
+ * The switch itself can hold the page up for a moment, and the momentum
+ * that piles up meanwhile can then arrive after what looks like a pause. So a
+ * gesture that switched cannot end until the switch is on screen and
+ * `STEP_COOLDOWN_MS` more have passed.
  */
 
 import { useEffect, type RefObject } from "react"
@@ -22,24 +27,35 @@ import { useEffect, type RefObject } from "react"
 export const SWIPE_THRESHOLD_PX = 70
 /** Quiet time that ends a gesture (momentum events come every frame). */
 export const GESTURE_GAP_MS = 220
+/** After a switch is on screen, how long its gesture still cannot end. */
+export const STEP_COOLDOWN_MS = 450
 
 export interface SwipeTracker {
   /** Feed one wheel event; returns the step it triggers, if any. */
   feed: (
     event: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "timeStamp">
   ) => 1 | -1 | null
+  /** The switch the last step asked for is on screen. */
+  settle: () => void
 }
 
-/** The gesture logic, apart from the DOM (for tests). */
-export function createSwipeTracker(): SwipeTracker {
+/** The gesture logic, apart from the DOM (for tests). `clock`: milliseconds,
+ *  on the same time line as the events' `timeStamp`. */
+export function createSwipeTracker(
+  clock: () => number = () => performance.now()
+): SwipeTracker {
   let travel = 0
   let lastAt = -Infinity
   let fired = false
+  // A gesture that switched holds on until its switch has settled.
+  let awaitingSettle = false
+  let holdUntil = -Infinity
   return {
     feed(event) {
       const gap = event.timeStamp - lastAt
       lastAt = event.timeStamp
-      if (gap > GESTURE_GAP_MS) {
+      const held = fired && (awaitingSettle || clock() < holdUntil)
+      if (gap > GESTURE_GAP_MS && !held) {
         travel = 0
         fired = false
       }
@@ -56,9 +72,15 @@ export function createSwipeTracker(): SwipeTracker {
       travel += dx
       if (Math.abs(travel) < SWIPE_THRESHOLD_PX) return null
       fired = true
+      awaitingSettle = true
       const step = travel > 0 ? 1 : -1
       travel = 0
       return step
+    },
+    settle() {
+      if (!awaitingSettle) return
+      awaitingSettle = false
+      holdUntil = clock() + STEP_COOLDOWN_MS
     },
   }
 }
@@ -90,10 +112,11 @@ function scrollsItself(
  *  momentum for a new swipe. */
 const windowTracker = createSwipeTracker()
 
-/** Listen on `ref`'s element; `onStep` gets 1 (next) or -1 (previous). */
+/** Listen on `ref`'s element; `onStep` gets 1 (next) or -1 (previous), and
+ *  returns what settles once its switch is done. */
 export function useSpaceSwipe(
   ref: RefObject<HTMLElement | null>,
-  onStep: (delta: 1 | -1) => void,
+  onStep: (delta: 1 | -1) => Promise<unknown> | void,
   enabled = true
 ): void {
   useEffect(() => {
@@ -108,7 +131,19 @@ export function useSpaceSwipe(
       // A sideways stream here is ours: keep the browser from reading it as
       // back / forward.
       if (horizontal && event.cancelable) event.preventDefault()
-      if (step) onStep(step)
+      if (!step) return
+      // Settled once the switch is done and has been painted.
+      void Promise.resolve(onStep(step))
+        .catch(() => {})
+        .then(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve())
+              )
+            )
+        )
+        .then(() => tracker.settle())
     }
     root.addEventListener("wheel", onWheel, { passive: false })
     return () => root.removeEventListener("wheel", onWheel)

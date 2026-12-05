@@ -397,6 +397,13 @@ export function spaceBarTabSets(): TabSetRef[] {
 /** Where the last step is heading while its switch is under way, so steps
  *  pressed in quick succession walk on from there. */
 let stepping: TabSetRef | null = null
+/** The last step's switch, settled once it is done (or gave up). */
+let lastStep: Promise<void> = Promise.resolve()
+
+/** Settles once the switch of the last step is done. */
+export function spaceStepSettled(): Promise<void> {
+  return lastStep
+}
 
 /**
  * Show the next (1) or previous (-1) set of the space bar: ⌘⌥→ / ⌘⌥← (which
@@ -431,16 +438,18 @@ export function stepWindowSpace(
   if (candidates.length === 0) return false
   const target = candidates[0]
   stepping = target
-  void (async () => {
+  lastStep = (async () => {
     // The desktop's claims can know of a window the bus has not heard from
     // yet: then on to the next one.
     for (const ref of candidates) {
       const outcome = await switchWindowToTabSet(ref, { focusOwner: false })
       if (outcome.kind !== "elsewhere" && outcome.kind !== "unavailable") break
     }
-  })().finally(() => {
-    if (stepping === target) stepping = null
-  })
+  })()
+    .catch(() => {})
+    .finally(() => {
+      if (stepping === target) stepping = null
+    })
   return true
 }
 
@@ -448,4 +457,5 @@ export function stepWindowSpace(
 export function __resetSpaceSwitchForTests(): void {
   queue = Promise.resolve()
   stepping = null
+  lastStep = Promise.resolve()
 }
