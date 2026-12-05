@@ -373,13 +373,18 @@ pub(crate) fn build_remote_workspace_window(
     let url = WebviewUrl::App(
         format!("workspace?remoteConnectionId={id}&remoteWindowId={window_instance_id}").into(),
     );
+    // Where it sat when it was last open, this run or an earlier one.
+    let placement = crate::commands::workspace_windows::remembered_bounds(app, window);
     let builder = WebviewWindowBuilder::new(app, &label, url)
         .title(format!("Codeg - {}", connection.name))
         .inner_size(1260.0, 860.0)
         .min_inner_size(400.0, 600.0)
         .focused(focus)
-        .center()
         .on_document_title_changed(crate::commands::workspace_windows::follow_document_title);
+    let builder = match &placement {
+        Some(placement) => crate::commands::workspace_windows::place_builder(builder, placement),
+        None => builder.center(),
+    };
     let builder = crate::commands::windows::apply_platform_window_style(builder);
     // Remote workspace windows load the same `/workspace` route with the taller
     // h-10 title bar, so they get the workspace traffic-light position (not the
@@ -391,6 +396,9 @@ pub(crate) fn build_remote_workspace_window(
     let built = builder
         .build()
         .map_err(|e| AppCommandError::window("Failed to open remote workspace", e.to_string()))?;
+    if let Some(placement) = &placement {
+        crate::commands::workspace_windows::apply_window_mode(&built, placement);
+    }
     if let Some(proxy) =
         app.try_state::<std::sync::Arc<crate::commands::remote_proxy::RemoteProxyState>>()
     {

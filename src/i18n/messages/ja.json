@@ -3231,7 +3231,11 @@
       "moveTabToWindow": "タブをウインドウに移動",
       "moveSplitTabToWindow": "分割タブをウインドウに移動",
       "moveTabFailed": "タブを別のウインドウに移動できませんでした",
-      "moveTabOtherServer": "そのウインドウは別のサーバーのものなので、タブはここに残りました"
+      "moveTabOtherServer": "そのウインドウは別のサーバーのものなので、タブはここに残りました",
+      "closeWindowUnsentTitle": "このウィンドウを閉じますか？",
+      "closeWindowUnsentMessage": "新しいタブに未送信のメッセージがあります。このウィンドウは閉じると元に戻らないため、メッセージは失われます。",
+      "closeWindowUnsentConfirm": "ウィンドウを閉じる",
+      "closeWindowUnsentCancel": "キャンセル"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> のサブエージェント · {type} · 読み取り専用",

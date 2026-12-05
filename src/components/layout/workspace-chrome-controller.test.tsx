@@ -25,6 +25,10 @@ const state = vi.hoisted(() => ({
   desktop: true,
   shortcuts: {} as Record<string, string>,
   listeners: new Map<string, (payload: unknown) => void>(),
+  /** What `empty-window-close` decides for the window. */
+  emptyWindow: null as "close" | "ask" | null,
+  /** The file tab count it was asked with. */
+  emptyWindowFileTabs: [] as number[],
 }))
 
 const spies = vi.hoisted(() => ({
@@ -36,6 +40,9 @@ const spies = vi.hoisted(() => ({
   setActivePane: vi.fn(),
   closeCurrentWindow: vi.fn(() => Promise.resolve()),
   subscribe: vi.fn(),
+  askToCloseWindow: vi.fn<(prompt: unknown) => Promise<boolean>>(() =>
+    Promise.resolve(true)
+  ),
 }))
 
 vi.mock("@/lib/api", () => ({ openSettingsWindow: vi.fn() }))
@@ -135,6 +142,16 @@ vi.mock("@/lib/platform", () => ({
 vi.mock("@/lib/browser/window-label", () => ({
   getCurrentWindowLabel: () => "main",
 }))
+vi.mock("next-intl", () => ({
+  useTranslations: () => (key: string) => key,
+}))
+vi.mock("@/lib/empty-window-close", () => ({
+  currentEmptyWindowClose: (fileTabCount: number) => {
+    state.emptyWindowFileTabs.push(fileTabCount)
+    return state.emptyWindow
+  },
+  askToCloseWindow: spies.askToCloseWindow,
+}))
 
 /** Render, and hand back the ⌘W the app menu would deliver. */
 async function renderController(): Promise<
@@ -169,6 +186,10 @@ beforeEach(() => {
   state.desktop = true
   state.shortcuts = { ...DEFAULT_SHORTCUTS }
   state.listeners.clear()
+  state.emptyWindow = null
+  state.emptyWindowFileTabs = []
+  spies.askToCloseWindow.mockReset()
+  spies.askToCloseWindow.mockImplementation(() => Promise.resolve(true))
   spies.closeTab.mockClear()
   spies.closeFileTab.mockClear()
   spies.switchTab.mockClear()
@@ -382,5 +403,106 @@ describe("WorkspaceChromeController — ⌘W the page hears", () => {
     fireEvent(document, event)
     expect(spies.closeFileTab).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(true)
+  })
+})
+
+describe("WorkspaceChromeController — ⌘W on a window with only a New tab", () => {
+  function pressCmdW(): Event {
+    const event = createEvent.keyDown(document, { key: "w", metaKey: true })
+    fireEvent(document, event)
+    return event
+  }
+
+  it("closes the window, through its own close, instead of the New tab", () => {
+    state.activeTabId = "draft-1"
+    state.activeFileTabId = null
+    state.emptyWindow = "close"
+    render(<WorkspaceChromeController />)
+    const event = pressCmdW()
+    expect(spies.closeCurrentWindow).toHaveBeenCalledTimes(1)
+    expect(spies.closeTab).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(true)
+    // Every file tab of the window counts, not only the strip's.
+    expect(state.emptyWindowFileTabs).toEqual([0])
+  })
+
+  it("closes a session tab as before, even the last one, and keeps the window", () => {
+    state.emptyWindow = null
+    render(<WorkspaceChromeController />)
+    pressCmdW()
+    expect(spies.closeTab).toHaveBeenCalledWith("conv-1")
+    expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+  })
+
+  it("asks first when the New tab's unsent text would go with the window", async () => {
+    state.activeTabId = "draft-1"
+    state.activeFileTabId = null
+    state.emptyWindow = "ask"
+    render(<WorkspaceChromeController />)
+    pressCmdW()
+    expect(spies.askToCloseWindow).toHaveBeenCalledWith({
+      title: "closeWindowUnsentTitle",
+      message: "closeWindowUnsentMessage",
+      confirm: "closeWindowUnsentConfirm",
+      cancel: "closeWindowUnsentCancel",
+    })
+    expect(spies.closeTab).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(spies.closeCurrentWindow).toHaveBeenCalledTimes(1)
+    )
+  })
+
+  it("keeps the window and the text when the answer is no", async () => {
+    state.activeTabId = "draft-1"
+    state.activeFileTabId = null
+    state.emptyWindow = "ask"
+    spies.askToCloseWindow.mockImplementation(() => Promise.resolve(false))
+    render(<WorkspaceChromeController />)
+    pressCmdW()
+    await waitFor(() => expect(spies.askToCloseWindow).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+    expect(spies.closeTab).not.toHaveBeenCalled()
+  })
+
+  it("closes the window from an empty file pane too, when the window holds nothing else", () => {
+    state.activePane = "files"
+    state.activeTabId = "draft-1"
+    state.activeFileTabId = null
+    state.emptyWindow = "close"
+    render(<WorkspaceChromeController />)
+    pressCmdW()
+    expect(spies.closeCurrentWindow).toHaveBeenCalledTimes(1)
+    expect(spies.closeFileTab).not.toHaveBeenCalled()
+  })
+
+  it("closes the file tab in front first", () => {
+    state.activePane = "files"
+    state.emptyWindow = "close"
+    render(<WorkspaceChromeController />)
+    pressCmdW()
+    expect(spies.closeFileTab).toHaveBeenCalledWith("browser:tab-1")
+    expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+  })
+
+  it("does the same for ⌘W the app menu caught", async () => {
+    state.activeTabId = "draft-1"
+    state.activeFileTabId = null
+    state.emptyWindow = "close"
+    const press = await renderController()
+    press({ window: "main", surfaceTabId: null })
+    expect(spies.closeCurrentWindow).toHaveBeenCalledTimes(1)
+    expect(spies.closeTab).not.toHaveBeenCalled()
+  })
+
+  it("leaves a browser tab's window alone: the web build closes the New tab as before", () => {
+    state.desktop = false
+    state.activeTabId = "draft-1"
+    state.activeFileTabId = null
+    state.emptyWindow = "close"
+    render(<WorkspaceChromeController />)
+    pressCmdW()
+    expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+    expect(spies.closeTab).toHaveBeenCalledWith("draft-1")
   })
 })

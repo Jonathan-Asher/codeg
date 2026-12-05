@@ -3231,7 +3231,11 @@
       "moveTabToWindow": "Tab in Fenster verschieben",
       "moveSplitTabToWindow": "Geteilten Tab in Fenster verschieben",
       "moveTabFailed": "Der Tab konnte nicht in das andere Fenster verschoben werden",
-      "moveTabOtherServer": "Dieses Fenster zeigt einen anderen Server, der Tab bleibt hier"
+      "moveTabOtherServer": "Dieses Fenster zeigt einen anderen Server, der Tab bleibt hier",
+      "closeWindowUnsentTitle": "Dieses Fenster schließen?",
+      "closeWindowUnsentMessage": "Der neue Tab enthält eine Nachricht, die du noch nicht gesendet hast. Dieses Fenster kommt nach dem Schließen nicht zurück, die Nachricht geht also verloren.",
+      "closeWindowUnsentConfirm": "Fenster schließen",
+      "closeWindowUnsentCancel": "Abbrechen"
     },
     "subagentTab": {
       "bar": "Sub-Agent von <link>{parent}</link> · {type} · schreibgeschützt",

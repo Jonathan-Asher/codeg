@@ -826,13 +826,14 @@ mod tauri_app {
 
         builder
             // Persist every window flag EXCEPT decorations — see
-            // `WINDOW_STATE_FLAGS` for why. `main` is still tracked and saved
-            // like every other window, but skips the restore the plugin runs
-            // on creation: that restore calls `show()` + `set_focus()` for a
-            // window last seen on screen, and a launch that leads with a
-            // remote workspace builds `main` hidden. `ensure_main_window`
-            // restores it instead, with the flags that keep a hidden window
-            // hidden.
+            // `WINDOW_STATE_FLAGS` for why.
+            //
+            // Workspace windows (`main`, the remote ones, the extra ones) are
+            // left out: the remembered window list keeps where they sit and
+            // builds them there (`workspace_windows`), written as they move
+            // rather than only at a clean quit. What the plugin stored for
+            // them before is read once, for windows the list has no bounds
+            // for yet.
             //
             // Computer use's strip and action marker are placed by codeg each
             // time they are made and must never come back where (or as
@@ -840,7 +841,9 @@ mod tauri_app {
             .plugin(
                 tauri_plugin_window_state::Builder::new()
                     .with_state_flags(workspace_windows::WINDOW_STATE_FLAGS)
-                    .skip_initial_state("main")
+                    .with_filter(|label| {
+                        workspace_windows::WorkspaceWindow::from_label(label).is_none()
+                    })
                     .with_denylist(&[
                         crate::computer::indicator::INDICATOR_LABEL,
                         crate::computer::marker::MARKER_LABEL,
@@ -1954,38 +1957,45 @@ mod tauri_app {
                 #[cfg(target_os = "macos")]
                 crate::browser::shim::macos::prefer_detached_inspector();
 
-                // The workspace windows open at the last quit come back: the
-                // local one (`main`) and every remote workspace window (see
-                // `workspace_windows`). A `codeg://` link to a local
-                // conversation asks for the local workspace, which then opens
-                // in front whatever the last session left; the launch
-                // preference (Settings › System, "When codeg starts, open")
-                // leads with a remote workspace instead, `main` hidden behind
-                // it. A windowless launch builds no window at all and reopens
-                // nothing — the Dock or the menu bar icon builds `main` when
-                // asked.
+                // The workspace windows open at the last quit come back where
+                // they were: the local one (`main`), every remote workspace
+                // window and every extra window (see `workspace_windows`). A
+                // `codeg://` link to a local conversation asks for the local
+                // workspace, which then opens in front whatever the last
+                // session left; the launch preference (Settings › System,
+                // "When codeg starts, open") opens a remote workspace with the
+                // rest, in front when it had not been open, `main` hidden
+                // unless it had been. A windowless launch builds no window at
+                // all and reopens nothing — the Dock or the menu bar icon
+                // builds `main` when asked.
                 if !startup_plan.builds_any_window() {
                     tracing::info!(
                         "[windowless] no window built at startup; the Dock icon or the menu \
                          bar icon opens one"
                     );
                 }
+                let local_requested = startup_link.is_some();
+                let local_can_hide = windows::can_hide_to_tray();
+                // Where every workspace window sat, for whatever builds one —
+                // this launch, or a Dock click after a windowless one.
+                let displays = workspace_windows::current_displays(app.handle());
+                let legacy_bounds = workspace_windows::read_legacy_bounds(app.handle());
+                let mut restore = tauri::async_runtime::block_on(workspace_windows::load_restore(
+                    &db.conn,
+                    local_requested,
+                    local_can_hide,
+                    &legacy_bounds,
+                    &displays,
+                ));
+                workspace_windows::adopt_remembered_bounds(app.handle(), &mut restore);
                 if startup_plan.build_main {
-                    let local_requested = startup_link.is_some();
-                    let local_can_hide = windows::can_hide_to_tray();
-                    let mut restore = tauri::async_runtime::block_on(
-                        workspace_windows::load_restore(
-                            &db.conn,
-                            local_requested,
-                            local_can_hide,
-                        ),
-                    );
                     if let Some(connection) = startup_remote {
                         restore.lead_with_remote(connection, local_requested, local_can_hide);
                     }
                     // `main` hosts the local workspace, whose state (open
                     // folders, opened tabs, active tab) the frontend restores
-                    // inside it; it is built hidden when something else leads.
+                    // inside it; it is built hidden unless it was open at the
+                    // last quit or nothing else comes back.
                     workspace_windows::ensure_main_window(
                         app.handle(),
                         std::path::Path::new(&workspace_path),

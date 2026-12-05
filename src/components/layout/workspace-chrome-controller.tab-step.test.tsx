@@ -58,6 +58,10 @@ vi.mock("@/hooks/use-arranged-tabs", () => ({
   }),
 }))
 vi.mock("@/lib/api", () => ({ openSettingsWindow: vi.fn() }))
+// The ⌘W-closes-the-window prompt's strings (not used by these tests).
+vi.mock("next-intl", () => ({
+  useTranslations: () => (key: string) => key,
+}))
 vi.mock("@/contexts/active-folder-context", () => ({
   useActiveFolder: () => ({ activeFolder: { id: 1, path: "/repo" } }),
 }))

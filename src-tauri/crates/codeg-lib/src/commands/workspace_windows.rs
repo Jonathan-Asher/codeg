@@ -28,24 +28,39 @@
 //! as they happen instead of being read back from the windows at quit.
 //!
 //! Two launch rules sit on top of that list. Someone who always works on
-//! another machine can have a launch lead with a remote workspace (Settings ›
-//! System, "When codeg starts, open"): it comes back in front of whatever else
-//! does, with `main` built hidden behind it ([`Restore::lead_with_remote`]).
-//! And a windowless launch (`crate::windowless`) builds no window at all and
-//! reopens nothing; the Dock or the menu bar icon builds `main` when asked
-//! ([`plan_startup`], [`activate_workspace`]).
+//! another machine can have a launch open a remote workspace (Settings ›
+//! System, "When codeg starts, open"): it comes back with everything else, in
+//! front when it had not been open at the quit; and `main` is built hidden
+//! unless it had been open ([`Restore::lead_with_remote`]). And a windowless
+//! launch (`crate::windowless`) builds no window at all and reopens nothing;
+//! the Dock or the menu bar icon builds `main` when asked ([`plan_startup`],
+//! [`activate_workspace`]).
+//!
+//! The list also keeps where each window sat — its frame, the display it was
+//! on, maximized, fullscreen — and every window is built there again, brought
+//! onto a display that is attached now when its own is gone
+//! (`workspace_window_bounds`). The window-state plugin, which kept that
+//! before, leaves workspace windows alone; what it stored is read once, for
+//! windows the list has no frame for yet. Moves, resizes and focus changes
+//! are written once they settle ([`SETTLE`]), so a crash or a force quit
+//! brings back the windows as they last stood, not as the last clean quit
+//! left them.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_window_state::{StateFlags, WindowExt};
+use tauri_plugin_window_state::StateFlags;
 
 use crate::app_error::AppCommandError;
 use crate::commands::windows;
+use crate::commands::workspace_window_bounds::{
+    self as bounds, Display, LegacyWindowState, Observed, Rect, WindowBounds,
+};
 use crate::db::service::{app_metadata_service, remote_workspace_connection_service};
 use crate::db::AppDatabase;
 use crate::models::RemoteWorkspaceConnectionInfo;
@@ -53,9 +68,22 @@ use crate::models::RemoteWorkspaceConnectionInfo;
 /// Where the list is kept in `app_metadata`.
 const SESSION_KEY: &str = "workspace_windows_session";
 
-/// Format of the stored list. Nothing reads it yet: it is there for a later
-/// format to recognise this one by.
-const SESSION_VERSION: u32 = 1;
+/// Format of the stored list.
+///
+/// * 1 — `{"version":1,"windows":[{"kind":"local"},{"kind":"remote","connection_id":1}]}`:
+///   the open windows, least recently focused first.
+/// * 2 — the same list (each entry also carries its `label`, which readers
+///   ignore), and `bounds`: where each window sits, by label
+///   ([`WindowBounds`]). Kept for every listed window, and for the primary
+///   windows (`main`, `remote-workspace-{id}`) while they are closed, so one
+///   reopened later comes back where it was. A version 1 list reads as a
+///   version 2 list without bounds; a build that only knows version 1 reads
+///   the windows of a version 2 list and ignores the rest.
+const SESSION_VERSION: u32 = 2;
+
+/// How long moves, resizes and focus changes settle before the list is
+/// written: dragging a window moves it many times a second.
+const SETTLE: Duration = Duration::from_millis(1000);
 
 pub use crate::commands::workspace_window_kind::{
     WorkspaceWindow, LOCAL_EXTRA_LABEL_PREFIX, LOCAL_WORKSPACE_LABEL,
@@ -78,35 +106,72 @@ pub struct WorkspaceRestoreFailure {
     pub error: AppCommandError,
 }
 
+/// One entry of the stored list: the window, and its label for whoever reads
+/// the row (decoding goes by `kind` and the ids alone).
 #[derive(Serialize)]
-struct StoredSession<'a> {
-    version: u32,
-    windows: &'a [WorkspaceWindow],
+struct StoredWindow {
+    #[serde(flatten)]
+    window: WorkspaceWindow,
+    label: String,
 }
 
-fn encode_session(windows: &[WorkspaceWindow]) -> Option<String> {
+#[derive(Serialize)]
+struct StoredSession {
+    version: u32,
+    windows: Vec<StoredWindow>,
+    bounds: std::collections::BTreeMap<String, WindowBounds>,
+}
+
+/// What the stored list holds.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Remembered {
+    /// The open windows, least recently focused first: the last one had
+    /// focus.
+    windows: Vec<WorkspaceWindow>,
+    /// Where they sat, and where the closed primary windows did.
+    bounds: HashMap<WorkspaceWindow, WindowBounds>,
+}
+
+fn encode_session(
+    windows: &[WorkspaceWindow],
+    bounds: &HashMap<WorkspaceWindow, WindowBounds>,
+) -> Option<String> {
     serde_json::to_string(&StoredSession {
         version: SESSION_VERSION,
-        windows,
+        windows: windows
+            .iter()
+            .map(|window| StoredWindow {
+                window: *window,
+                label: window.label(),
+            })
+            .collect(),
+        bounds: bounds
+            .iter()
+            .filter(|(_, bounds)| bounds.is_usable())
+            .map(|(window, bounds)| (window.label(), bounds.clone()))
+            .collect(),
     })
     .ok()
 }
 
-/// The stored list, least recently focused first. Entries this build does not
-/// recognise are skipped one by one rather than costing the whole list, and a
-/// window listed twice keeps its later place.
-fn decode_session(raw: &str) -> Vec<WorkspaceWindow> {
+/// The stored list, least recently focused first, and the bounds. Entries
+/// this build does not recognise are skipped one by one rather than costing
+/// the whole list, and a window listed twice keeps its later place. Reads
+/// every version: one without bounds (version 1) has none.
+fn decode_session(raw: &str) -> Remembered {
     #[derive(Deserialize)]
     struct Stored {
         #[serde(default)]
         windows: Vec<serde_json::Value>,
+        #[serde(default)]
+        bounds: HashMap<String, serde_json::Value>,
     }
 
     let stored: Stored = match serde_json::from_str(raw) {
         Ok(stored) => stored,
         Err(err) => {
             tracing::warn!("[workspace-windows] ignoring unreadable window list: {err}");
-            return Vec::new();
+            return Remembered::default();
         }
     };
     let mut windows: Vec<WorkspaceWindow> = Vec::new();
@@ -116,7 +181,46 @@ fn decode_session(raw: &str) -> Vec<WorkspaceWindow> {
             windows.push(window);
         }
     }
-    windows
+    let bounds = stored
+        .bounds
+        .into_iter()
+        .filter_map(|(label, value)| {
+            let window = WorkspaceWindow::from_label(&label)?;
+            let bounds = serde_json::from_value::<WindowBounds>(value).ok()?;
+            bounds.is_usable().then_some((window, bounds))
+        })
+        .collect();
+    Remembered { windows, bounds }
+}
+
+/// The bounds a launch starts from: the stored ones, completed from what the
+/// window-state plugin kept (`legacy`, by label) for the windows that have
+/// none yet — every window, the first time this build runs. Only windows that
+/// can come back take any: the remembered ones, and the primary windows
+/// (reopened later, they come back where they were). A remote window of a
+/// connection deleted since is dropped.
+fn merge_bounds(
+    remembered: &Remembered,
+    legacy: &HashMap<String, LegacyWindowState>,
+    displays: &[Display],
+    connection_exists: impl Fn(i32) -> bool,
+) -> HashMap<WorkspaceWindow, WindowBounds> {
+    let mut merged = remembered.bounds.clone();
+    for (label, state) in legacy {
+        let Some(window) = WorkspaceWindow::from_label(label) else {
+            continue;
+        };
+        if merged.contains_key(&window)
+            || (window.window_id().is_some() && !remembered.windows.contains(&window))
+        {
+            continue;
+        }
+        if let Some(bounds) = bounds::from_legacy(state, displays) {
+            merged.insert(window, bounds);
+        }
+    }
+    merged.retain(|window, _| window.connection_id().is_none_or(&connection_exists));
+    merged
 }
 
 /// What a launch reopens.
@@ -124,6 +228,8 @@ fn decode_session(raw: &str) -> Vec<WorkspaceWindow> {
 struct RestorePlan {
     /// Whether `main` is shown. It is built either way.
     show_local: bool,
+    /// Whether `main` was open at the last quit.
+    local_remembered: bool,
     /// Remote connections to reopen, least recently focused first.
     remotes: Vec<i32>,
     /// Extra windows to reopen (local ones, and those of remote connections
@@ -164,10 +270,11 @@ fn plan_restore(
         .copied()
         .filter(|window| window.window_id().is_some())
         .collect();
+    let local_remembered = restorable.contains(&WorkspaceWindow::Local);
     let show_local = local_requested
         || !local_can_hide
         || (remotes.is_empty() && extras.is_empty())
-        || restorable.contains(&WorkspaceWindow::Local);
+        || local_remembered;
     let front = if local_requested {
         WorkspaceWindow::Local
     } else {
@@ -175,6 +282,7 @@ fn plan_restore(
     };
     RestorePlan {
         show_local,
+        local_remembered,
         remotes,
         extras,
         front,
@@ -214,6 +322,10 @@ struct SessionState {
     last_written: Option<String>,
     /// Reopening failures waiting for `main` to take them.
     failures: Vec<WorkspaceRestoreFailure>,
+    /// Where each window sits ([`Remembered::bounds`]): read at launch, kept
+    /// up to date from the windows ([`capture_bounds`]), and what a window is
+    /// built with ([`remembered_bounds`]).
+    bounds: HashMap<WorkspaceWindow, WindowBounds>,
 }
 
 impl SessionState {
@@ -238,6 +350,11 @@ impl SessionState {
         let before = self.open.len() + self.pending.len();
         self.open.retain(|w| *w != window);
         self.pending.retain(|w| *w != window);
+        // An extra window never comes back once closed (its id is not reused);
+        // a primary one keeps its place for when it is opened again.
+        if window.window_id().is_some() {
+            self.bounds.remove(&window);
+        }
         if self.restore_front == Some(window) {
             self.restore_front = self.open.last().or_else(|| self.pending.last()).copied();
         }
@@ -293,6 +410,29 @@ impl SessionState {
     fn snapshot(&self) -> Vec<WorkspaceWindow> {
         self.pending.iter().chain(&self.open).copied().collect()
     }
+
+    /// The row to store: the list, and the bounds.
+    fn encode(&self) -> Option<String> {
+        encode_session(&self.snapshot(), &self.bounds)
+    }
+
+    /// Fold what `window` looks like now into its bounds. A window that left
+    /// the list meanwhile is not brought back into them.
+    fn note_bounds(&mut self, window: WorkspaceWindow, observed: Observed, displays: &[Display]) {
+        if window.window_id().is_some() && !self.snapshot().contains(&window) {
+            return;
+        }
+        if let Some(next) = bounds::observe(self.bounds.get(&window), observed, displays) {
+            self.bounds.insert(window, next);
+        }
+    }
+}
+
+/// When the settled write is due, and whether a timer is waiting for it.
+#[derive(Debug, Default)]
+struct SettleTimer {
+    due: Option<Instant>,
+    running: bool,
 }
 
 /// The open workspace windows of this run. Managed state of the desktop app.
@@ -301,6 +441,8 @@ pub struct WorkspaceWindowSession {
     /// Held across a whole write, so that an older list can never land after
     /// a newer one.
     write: tokio::sync::Mutex<()>,
+    /// Moves, resizes and focus changes are written once they settle.
+    settle: Mutex<SettleTimer>,
 }
 
 impl Default for WorkspaceWindowSession {
@@ -314,6 +456,7 @@ impl WorkspaceWindowSession {
         Self {
             state: Mutex::new(SessionState::default()),
             write: tokio::sync::Mutex::new(()),
+            settle: Mutex::new(SettleTimer::default()),
         }
     }
 
@@ -323,13 +466,24 @@ impl WorkspaceWindowSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Apply one event. `true` when the stored list should be rewritten.
+    /// Apply one event. `true` when the stored list should be rewritten now.
+    #[cfg(test)]
     fn apply(&self, event: impl FnOnce(&mut SessionState) -> Change) -> bool {
+        self.apply_change(event) == Change::Membership
+    }
+
+    /// Apply one event, and say what it changed — `Change::None` once
+    /// quitting. A membership change during a restore reads as an order
+    /// change: the list is not written until the restore is over.
+    fn apply_change(&self, event: impl FnOnce(&mut SessionState) -> Change) -> Change {
         let mut state = self.lock();
         if state.frozen {
-            return false;
+            return Change::None;
         }
-        event(&mut state) == Change::Membership && !state.restoring
+        match event(&mut state) {
+            Change::Membership if state.restoring => Change::Order,
+            change => change,
+        }
     }
 
     /// Stop recording, for the quit. `false` if a quit already did.
@@ -338,12 +492,41 @@ impl WorkspaceWindowSession {
         !std::mem::replace(&mut state.frozen, true)
     }
 
+    fn settle_timer(&self) -> MutexGuard<'_, SettleTimer> {
+        self.settle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Something moved: the settled write is pushed back to [`SETTLE`] from
+    /// `now`. `true` when no timer is waiting for it yet, and the caller
+    /// starts one.
+    fn defer_settled_write(&self, now: Instant) -> bool {
+        let mut timer = self.settle_timer();
+        timer.due = Some(now + SETTLE);
+        !std::mem::replace(&mut timer.running, true)
+    }
+
+    /// How much longer the waiting timer sleeps; `None` once the write is due,
+    /// which also lets the next change start a new timer.
+    fn settle_wait(&self, now: Instant) -> Option<Duration> {
+        let mut timer = self.settle_timer();
+        match timer.due {
+            Some(due) if due > now => Some(due - now),
+            _ => {
+                timer.due = None;
+                timer.running = false;
+                None
+            }
+        }
+    }
+
     /// Store the list as it is now, unless that is what is stored already.
     async fn write_latest(&self, conn: &DatabaseConnection) {
         let _serial = self.write.lock().await;
         let value = {
             let state = self.lock();
-            match encode_session(&state.snapshot()) {
+            match state.encode() {
                 Some(value) if state.last_written.as_deref() != Some(value.as_str()) => value,
                 _ => return,
             }
@@ -361,8 +544,189 @@ fn record(app: &AppHandle, event: impl FnOnce(&mut SessionState) -> Change) {
     let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
         return;
     };
-    if session.apply(event) {
-        schedule_write(app);
+    match session.apply_change(event) {
+        Change::None => {}
+        // Which window is in front: written once focus settles.
+        Change::Order => schedule_settled_write(app),
+        // A window opened or closed: written now, and its frame once it
+        // settles.
+        Change::Membership => {
+            schedule_write(app);
+            schedule_settled_write(app);
+        }
+    }
+}
+
+/// Write the list — the bounds read off the windows first — once moves,
+/// resizes and focus changes have stopped for [`SETTLE`]. Not while a restore
+/// runs (its end writes) nor once quitting (the quit writes).
+fn schedule_settled_write(app: &AppHandle) {
+    let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
+        return;
+    };
+    if session.lock().frozen || !session.defer_settled_write(Instant::now()) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
+                return;
+            };
+            match session.settle_wait(Instant::now()) {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => break,
+            }
+        }
+        capture_bounds(&app);
+        let (Some(session), Some(db)) = (
+            app.try_state::<WorkspaceWindowSession>(),
+            app.try_state::<AppDatabase>(),
+        ) else {
+            return;
+        };
+        {
+            let state = session.lock();
+            if state.frozen || state.restoring {
+                return;
+            }
+        }
+        session.write_latest(&db.conn).await;
+    });
+}
+
+/// Read where every open workspace window sits into the session. Hidden and
+/// minimized windows keep what was read last; a maximized or fullscreen one
+/// keeps the frame it goes back to.
+///
+/// No lock is held while the windows are asked: off the main thread each
+/// answer is a round trip to it, and the main thread takes the session's lock
+/// for every window event.
+fn capture_bounds(app: &AppHandle) {
+    let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
+        return;
+    };
+    let open: Vec<WorkspaceWindow> = session.lock().open.clone();
+    if open.is_empty() {
+        return;
+    }
+    let displays = current_displays(app);
+    let observed: Vec<(WorkspaceWindow, Observed)> = open
+        .into_iter()
+        .filter_map(|window| {
+            let webview = app.get_webview_window(&window.label())?;
+            observe_window(&webview).map(|observed| (window, observed))
+        })
+        .collect();
+    let mut state = session.lock();
+    for (window, observed) in observed {
+        state.note_bounds(window, observed, &displays);
+    }
+}
+
+/// What `window` looks like now; `None` while it is hidden or minimized.
+fn observe_window(window: &tauri::WebviewWindow) -> Option<Observed> {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    let maximized = window.is_maximized().unwrap_or(false);
+    let frame = if fullscreen || maximized {
+        None
+    } else {
+        let scale = window
+            .scale_factor()
+            .ok()
+            .filter(|s| s.is_finite() && *s > 0.0)?;
+        let position = window.outer_position().ok()?;
+        let size = window.inner_size().ok()?;
+        Some(Rect {
+            x: f64::from(position.x) / scale,
+            y: f64::from(position.y) / scale,
+            width: f64::from(size.width) / scale,
+            height: f64::from(size.height) / scale,
+        })
+    };
+    Some(Observed {
+        frame,
+        maximized,
+        fullscreen,
+    })
+}
+
+/// The displays attached now, in logical pixels.
+pub(crate) fn current_displays(app: &AppHandle) -> Vec<Display> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let primary = app.primary_monitor().ok().flatten();
+    monitors
+        .iter()
+        .map(|monitor| {
+            let scale = Some(monitor.scale_factor())
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0);
+            let position = monitor.position();
+            let size = monitor.size();
+            let work = monitor.work_area();
+            Display {
+                name: monitor.name().cloned(),
+                frame: Rect {
+                    x: f64::from(position.x) / scale,
+                    y: f64::from(position.y) / scale,
+                    width: f64::from(size.width) / scale,
+                    height: f64::from(size.height) / scale,
+                },
+                work_area: Rect {
+                    x: f64::from(work.position.x) / scale,
+                    y: f64::from(work.position.y) / scale,
+                    width: f64::from(work.size.width) / scale,
+                    height: f64::from(work.size.height) / scale,
+                },
+                scale,
+                primary: primary.as_ref().is_some_and(|p| {
+                    p.position() == monitor.position() && p.name() == monitor.name()
+                }),
+            }
+        })
+        .collect()
+}
+
+/// Where `window` is built: where it sat, brought onto a display attached
+/// now. `None` for a window never seen before.
+pub(crate) fn remembered_bounds(app: &AppHandle, window: WorkspaceWindow) -> Option<WindowBounds> {
+    let saved = app
+        .try_state::<WorkspaceWindowSession>()?
+        .lock()
+        .bounds
+        .get(&window)
+        .cloned()?;
+    Some(bounds::place_on_screen(&saved, &current_displays(app)))
+}
+
+/// Build the window at `placement`'s frame: its outer top-left and inner size,
+/// as they were read off it.
+pub(crate) fn place_builder<'a, R, M>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+    placement: &WindowBounds,
+) -> WebviewWindowBuilder<'a, R, M>
+where
+    R: tauri::Runtime,
+    M: Manager<R>,
+{
+    builder
+        .inner_size(placement.width, placement.height)
+        .position(placement.x, placement.y)
+}
+
+/// Maximize the window, or make it fullscreen, as it was. Once it is built,
+/// as the window-state plugin did: a window is built at its normal frame, the
+/// one it goes back to. Not on a hidden window: either would put it on screen
+/// (a fullscreen window is a Space of its own on macOS).
+pub(crate) fn apply_window_mode(window: &tauri::WebviewWindow, placement: &WindowBounds) {
+    if placement.maximized {
+        let _ = window.maximize();
+    }
+    if placement.fullscreen {
+        let _ = window.set_fullscreen(true);
     }
 }
 
@@ -425,13 +789,19 @@ pub fn note_hidden(app: &AppHandle, label: &str) {
     }
 }
 
-/// Keep the list in step with the window events: focus orders it, and a
-/// destroyed window leaves it.
+/// Keep the list in step with the window events: focus orders it, a destroyed
+/// window leaves it, and a moved or resized one is written where it is once
+/// it settles.
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     let Some(workspace) = WorkspaceWindow::from_label(window.label()) else {
         return;
     };
     match event {
+        tauri::WindowEvent::Moved(_)
+        | tauri::WindowEvent::Resized(_)
+        | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            schedule_settled_write(window.app_handle());
+        }
         tauri::WindowEvent::Focused(true) => {
             // Focus means the window is open — unless it was hidden again
             // before the event got here, which is how a `main` that the
@@ -483,8 +853,8 @@ struct WindowClosed {
 /// torn down by the quit, not closed by the user.
 ///
 /// The first thing a quit does (`shut_down` in `lib.rs`), whichever way it
-/// arrives, while every window is still standing. Calling it again does
-/// nothing.
+/// arrives, while every window is still standing — so where each one sits is
+/// read off it one last time. Calling it again does nothing.
 pub fn remember_on_quit(app: &AppHandle) {
     let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
         return;
@@ -492,6 +862,7 @@ pub fn remember_on_quit(app: &AppHandle) {
     if !session.freeze() {
         return;
     }
+    capture_bounds(app);
     let Some(db) = app.try_state::<AppDatabase>() else {
         return;
     };
@@ -505,6 +876,9 @@ pub struct Restore {
     connections: Vec<RemoteWorkspaceConnectionInfo>,
     /// The connections the remote extra windows in `plan.extras` show.
     extra_connections: HashMap<i32, RemoteWorkspaceConnectionInfo>,
+    /// Where the windows sat ([`merge_bounds`]); handed to the session by
+    /// [`adopt_remembered_bounds`].
+    bounds: HashMap<WorkspaceWindow, WindowBounds>,
 }
 
 impl Restore {
@@ -513,9 +887,9 @@ impl Restore {
         self.plan.show_local
     }
 
-    /// Lead this launch with `connection`, the remote workspace the launch
-    /// preference names (Settings › System, "When codeg starts, open"); see
-    /// [`plan_lead_with_remote`].
+    /// Open `connection`, the remote workspace the launch preference names
+    /// (Settings › System, "When codeg starts, open"), with whatever else
+    /// comes back; see [`plan_lead_with_remote`].
     pub fn lead_with_remote(
         &mut self,
         connection: RemoteWorkspaceConnectionInfo,
@@ -527,26 +901,37 @@ impl Restore {
             &mut self.plan,
             RestorePlan {
                 show_local: true,
+                local_remembered: false,
                 remotes: Vec::new(),
                 extras: Vec::new(),
                 front: WorkspaceWindow::Local,
             },
         );
         self.plan = plan_lead_with_remote(plan, id, local_requested, local_can_hide);
-        if !local_requested {
-            self.connections.retain(|c| c.id != id);
+        if self.plan.remotes.contains(&id) && !self.connections.iter().any(|c| c.id == id) {
             self.connections.push(connection);
         }
+        // In the plan's order, which is the order they are built and raised.
+        let order = &self.plan.remotes;
+        self.connections
+            .sort_by_key(|c| order.iter().position(|id| *id == c.id));
     }
 }
 
-/// The launch preference names the remote workspace `connection_id`: it comes
-/// back with the rest of the list, last, so it is raised in front, and `main`
-/// is built hidden behind it — it still hosts the local workspace, and the
-/// tray, the Dock and the remote window's quick actions bring it back. Two
-/// things keep `main` on screen and in front: a `codeg://` link that named the
-/// local workspace (`local_requested`, which then leaves the plan alone), and
-/// a tray that cannot bring a hidden `main` back (`local_can_hide` false).
+/// The launch preference names the remote workspace `connection_id`.
+///
+/// * It opens whatever else does: when it had not been open at the last quit,
+///   it is added last, so it comes up in front; when it had, the remembered
+///   order stands, front window included — a launch brings back what the
+///   last quit left.
+/// * `main` is shown when it had been open at the last quit, and is built
+///   hidden otherwise: it still hosts the local workspace, and the tray, the
+///   Dock and the remote window's quick actions bring it back.
+///
+/// Two things keep `main` on screen and in front regardless: a `codeg://`
+/// link that named the local workspace (`local_requested`, which then leaves
+/// the plan alone), and a tray that cannot bring a hidden `main` back
+/// (`local_can_hide` false).
 fn plan_lead_with_remote(
     mut plan: RestorePlan,
     connection_id: i32,
@@ -556,36 +941,49 @@ fn plan_lead_with_remote(
     if local_requested {
         return plan;
     }
-    plan.remotes.retain(|id| *id != connection_id);
-    plan.remotes.push(connection_id);
-    plan.front = WorkspaceWindow::Remote { connection_id };
-    plan.show_local = !local_can_hide;
+    if !plan.remotes.contains(&connection_id) {
+        plan.remotes.push(connection_id);
+        plan.front = WorkspaceWindow::Remote { connection_id };
+    }
+    plan.show_local = plan.local_remembered || !local_can_hide;
     plan
 }
 
 /// Read the remembered list and work out what this launch reopens. See
-/// [`plan_restore`] for `local_requested` and `local_can_hide`.
+/// [`plan_restore`] for `local_requested` and `local_can_hide`. `legacy` is
+/// what the window-state plugin kept, by label, and `displays` the displays
+/// attached now: see [`merge_bounds`].
 pub async fn load_restore(
     conn: &DatabaseConnection,
     local_requested: bool,
     local_can_hide: bool,
+    legacy: &HashMap<String, LegacyWindowState>,
+    displays: &[Display],
 ) -> Restore {
     let remembered = match app_metadata_service::get_value(conn, SESSION_KEY).await {
         Ok(Some(raw)) => decode_session(&raw),
-        Ok(None) => Vec::new(),
+        Ok(None) => Remembered::default(),
         Err(err) => {
             tracing::warn!("[workspace-windows] failed to read the remembered windows: {err}");
-            Vec::new()
+            Remembered::default()
         }
     };
     let mut connections: HashMap<i32, RemoteWorkspaceConnectionInfo> = HashMap::new();
-    if remembered
+    let mut connections_known = false;
+    let mentions_remote = remembered
+        .windows
         .iter()
+        .chain(remembered.bounds.keys())
         .any(|window| window.connection_id().is_some())
-    {
+        || legacy
+            .keys()
+            .filter_map(|label| WorkspaceWindow::from_label(label))
+            .any(|window| window.connection_id().is_some());
+    if mentions_remote {
         match remote_workspace_connection_service::list(conn).await {
             Ok(list) => {
                 connections = list.into_iter().map(|c| (c.id, c)).collect();
+                connections_known = true;
             }
             Err(err) => {
                 tracing::warn!("[workspace-windows] failed to load remote connections: {err}")
@@ -593,11 +991,16 @@ pub async fn load_restore(
         }
     }
     let plan = plan_restore(
-        &remembered,
+        &remembered.windows,
         |id| connections.contains_key(&id),
         local_requested,
         local_can_hide,
     );
+    // Bounds of connections deleted since are dropped — unless the list could
+    // not be read, which says nothing about them.
+    let bounds = merge_bounds(&remembered, legacy, displays, |id| {
+        !connections_known || connections.contains_key(&id)
+    });
     let extra_connections = plan
         .extras
         .iter()
@@ -613,7 +1016,48 @@ pub async fn load_restore(
         plan,
         connections,
         extra_connections,
+        bounds,
     }
+}
+
+/// What the window-state plugin kept, by label (`.window-state.json` in the
+/// app's config directory). Read for the windows the remembered list has no
+/// bounds for yet; empty when there is no such file or it cannot be read.
+pub fn read_legacy_bounds(app: &AppHandle) -> HashMap<String, LegacyWindowState> {
+    let Ok(dir) = app.path().app_config_dir() else {
+        return HashMap::new();
+    };
+    let path = dir.join(tauri_plugin_window_state::DEFAULT_FILENAME);
+    let Ok(raw) = std::fs::read(&path) else {
+        return HashMap::new();
+    };
+    // Entry by entry, like the window list: one odd entry costs only itself.
+    match serde_json::from_slice::<HashMap<String, serde_json::Value>>(&raw) {
+        Ok(entries) => entries
+            .into_iter()
+            .filter(|(label, _)| WorkspaceWindow::from_label(label).is_some())
+            .filter_map(|(label, value)| Some((label, serde_json::from_value(value).ok()?)))
+            .collect(),
+        Err(err) => {
+            tracing::warn!(
+                "[workspace-windows] ignoring unreadable {}: {err}",
+                path.display()
+            );
+            HashMap::new()
+        }
+    }
+}
+
+/// Hand the remembered bounds to the session, before any workspace window is
+/// built: every one is built where it sat ([`remembered_bounds`]), `main`
+/// included. Also on a windowless launch, for the `main` a Dock click builds
+/// later.
+pub fn adopt_remembered_bounds(app: &AppHandle, restore: &mut Restore) {
+    let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
+        return;
+    };
+    let bounds = std::mem::take(&mut restore.bounds);
+    session.lock().bounds = bounds;
 }
 
 /// Start reopening what `restore` lists. Called by the setup hook once `main`
@@ -626,7 +1070,11 @@ pub fn begin_restore(app: &AppHandle, restore: Restore) {
         plan,
         connections,
         extra_connections,
+        bounds,
     } = restore;
+    if !bounds.is_empty() {
+        session.lock().bounds = bounds;
+    }
     let extras = plan.extras.clone();
     {
         let mut state = session.lock();
@@ -882,23 +1330,14 @@ pub(crate) fn main_needs_resurfacing(
     remaining_remote_windows == 0 && main == Some(WindowPresence::Hidden)
 }
 
-/// The flags `main` is restored with when it is built.
-///
-/// A visible `main` gets the full set. A hidden one leaves out every flag whose
-/// restore puts a window on screen: VISIBLE is the plugin's `show()` +
-/// `set_focus()`, MAXIMIZED is a `ShowWindow(SW_MAXIMIZE)` on Windows, and
-/// FULLSCREEN is a native Space of its own on macOS. Size and position are safe
-/// on a window nobody can see, and they are what it comes back with.
-pub(crate) fn main_window_restore_flags(visible: bool) -> StateFlags {
-    if visible {
-        WINDOW_STATE_FLAGS
-    } else {
-        WINDOW_STATE_FLAGS.difference(
-            StateFlags::VISIBLE
-                .union(StateFlags::MAXIMIZED)
-                .union(StateFlags::FULLSCREEN),
-        )
-    }
+/// Whether a window built with `visible` takes the remembered maximized and
+/// fullscreen states. A hidden one does not: maximizing is a
+/// `ShowWindow(SW_MAXIMIZE)` on Windows, and fullscreen is a native Space of
+/// its own on macOS — either would put on screen a window meant to stay
+/// hidden. Its frame is safe on a window nobody can see, and it is what it
+/// comes back with.
+pub(crate) fn takes_window_mode(visible: bool) -> bool {
+    visible
 }
 
 /// Create `main` if it is gone — at launch, or after a close destroyed it
@@ -906,22 +1345,25 @@ pub(crate) fn main_window_restore_flags(visible: bool) -> StateFlags {
 /// folders, opened tabs, active tab) is restored by the frontend inside the
 /// window via `list_open_folder_details` / `list_opened_tabs`.
 ///
-/// `visible: false` builds it hidden, for a launch that leads with a remote
-/// workspace. The window-state plugin skips `main` on creation (see its
-/// registration in `lib.rs`), because its restore would `show()` a window
-/// meant to stay hidden; the restore runs here instead, with
-/// [`main_window_restore_flags`].
+/// It is built where it sat ([`remembered_bounds`]). `visible: false` builds
+/// it hidden, for a launch that leads with a remote workspace; see
+/// [`takes_window_mode`].
 pub(crate) fn ensure_main_window(app: &AppHandle, workspace_path: &Path, visible: bool) {
     if app.get_webview_window("main").is_some() {
         return;
     }
+    let placement = remembered_bounds(app, WorkspaceWindow::Local);
     let url = WebviewUrl::App(workspace_path.to_path_buf());
     let builder = WebviewWindowBuilder::new(app, "main", url)
         .title("Codeg")
-        .inner_size(1260.0, 860.0)
+        .inner_size(WORKSPACE_WINDOW_SIZE.0, WORKSPACE_WINDOW_SIZE.1)
         .min_inner_size(400.0, 600.0)
         .visible(visible)
         .on_document_title_changed(follow_document_title);
+    let builder = match &placement {
+        Some(placement) => place_builder(builder, placement),
+        None => builder,
+    };
     let builder = windows::apply_platform_window_style(builder);
     // The workspace title bar is taller than the shared default (it hosts
     // the tab strips), so nudge the native macOS traffic lights down to
@@ -936,23 +1378,8 @@ pub(crate) fn ensure_main_window(app: &AppHandle, workspace_path: &Path, visible
             return;
         }
     };
-    // On the main thread, like the plugin's own restore. Launch, the dock and
-    // the tray already run there, so the restore happens right away — before
-    // the window is first drawn, as the plugin's on-creation restore did, so
-    // it never shows at the default size and then jumps. From any other thread
-    // (a remote window's "Local workspace" command) it is posted instead:
-    // there `restore_state` would hold the plugin's state cache while it waits
-    // on the main thread for the monitor list — and the main thread,
-    // registering this very window with the plugin, would be waiting on that
-    // cache.
-    let flags = main_window_restore_flags(visible);
-    if std::thread::current().name() == Some("main") {
-        let _ = window.restore_state(flags);
-    } else {
-        let restored = window.clone();
-        let _ = app.run_on_main_thread(move || {
-            let _ = restored.restore_state(flags);
-        });
+    if let Some(placement) = placement.filter(|_| takes_window_mode(visible)) {
+        apply_window_mode(&window, &placement);
     }
     windows::post_window_setup(&window);
 }
@@ -1032,8 +1459,8 @@ fn presence(window: &tauri::WebviewWindow) -> WindowPresence {
 /// Where a new extra window goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ExtraPlacement {
-    /// Back where it was at the last quit: the window-state plugin restores
-    /// its bounds, which it keeps by label, as the window is built.
+    /// Back where it was at the last quit ([`remembered_bounds`]); centred at
+    /// the default size when nothing is remembered of it.
     Remembered,
     /// At this spot (logical screen coordinates, top-left origin), with this
     /// size: a tab dropped outside every window, or one cascaded from the
@@ -1095,16 +1522,24 @@ pub(crate) fn build_extra_window(
         .min_inner_size(400.0, 600.0)
         .focused(focus)
         .on_document_title_changed(follow_document_title);
-    let builder = match placement {
-        ExtraPlacement::Remembered => builder
+    let remembered = match placement {
+        ExtraPlacement::Remembered => remembered_bounds(app, window),
+        ExtraPlacement::At { .. } => None,
+    };
+    let builder = match (placement, &remembered) {
+        (ExtraPlacement::Remembered, Some(remembered)) => place_builder(builder, remembered),
+        (ExtraPlacement::Remembered, None) => builder
             .inner_size(WORKSPACE_WINDOW_SIZE.0, WORKSPACE_WINDOW_SIZE.1)
             .center(),
-        ExtraPlacement::At {
-            x,
-            y,
-            width,
-            height,
-        } => builder.inner_size(width, height).position(x, y),
+        (
+            ExtraPlacement::At {
+                x,
+                y,
+                width,
+                height,
+            },
+            _,
+        ) => builder.inner_size(width, height).position(x, y),
     };
     let builder = windows::apply_platform_window_style(builder);
     #[cfg(target_os = "macos")]
@@ -1113,6 +1548,9 @@ pub(crate) fn build_extra_window(
     let built = builder
         .build()
         .map_err(|e| AppCommandError::window("Failed to open a workspace window", e.to_string()))?;
+    if let Some(remembered) = &remembered {
+        apply_window_mode(&built, remembered);
+    }
     if let Some(instance_id) = instance_id {
         if let Some(proxy) =
             app.try_state::<std::sync::Arc<crate::commands::remote_proxy::RemoteProxyState>>()
@@ -1615,18 +2053,18 @@ mod tests {
     #[test]
     fn stored_list_round_trips() {
         let windows = [remote(4), LOCAL, remote(2)];
-        let raw = encode_session(&windows).unwrap();
+        let raw = encode_session(&windows, &HashMap::new()).unwrap();
         assert_eq!(
             raw,
-            r#"{"version":1,"windows":[{"kind":"remote","connection_id":4},{"kind":"local"},{"kind":"remote","connection_id":2}]}"#
+            r#"{"version":2,"windows":[{"kind":"remote","connection_id":4,"label":"remote-workspace-4"},{"kind":"local","label":"main"},{"kind":"remote","connection_id":2,"label":"remote-workspace-2"}],"bounds":{}}"#
         );
-        assert_eq!(decode_session(&raw), windows);
+        assert_eq!(decode_session(&raw).windows, windows);
     }
 
     #[test]
     fn stored_list_skips_what_it_cannot_read() {
-        assert!(decode_session("not json").is_empty());
-        assert!(decode_session("{}").is_empty());
+        assert_eq!(decode_session("not json"), Remembered::default());
+        assert_eq!(decode_session("{}"), Remembered::default());
         let raw = r#"{"version":7,"windows":[
             {"kind":"remote","connection_id":1},
             {"kind":"hologram","id":9},
@@ -1636,7 +2074,7 @@ mod tests {
             {"kind":"remote","connection_id":1}
         ]}"#;
         // A window listed twice keeps its later place.
-        assert_eq!(decode_session(raw), vec![LOCAL, remote(1)]);
+        assert_eq!(decode_session(raw).windows, vec![LOCAL, remote(1)]);
     }
 
     #[test]
@@ -1646,6 +2084,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: true,
+                local_remembered: false,
                 remotes: vec![],
                 extras: vec![],
                 front: LOCAL,
@@ -1660,6 +2099,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: true,
+                local_remembered: true,
                 remotes: vec![1, 2],
                 extras: vec![],
                 front: remote(2),
@@ -1678,6 +2118,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: false,
+                local_remembered: false,
                 remotes: vec![1, 2],
                 extras: vec![],
                 front: remote(2),
@@ -1697,6 +2138,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: true,
+                local_remembered: false,
                 remotes: vec![],
                 extras: vec![],
                 front: LOCAL,
@@ -1711,6 +2153,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: true,
+                local_remembered: false,
                 remotes: vec![1],
                 extras: vec![],
                 front: LOCAL,
@@ -1725,6 +2168,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: true,
+                local_remembered: false,
                 remotes: vec![1],
                 extras: vec![],
                 front: remote(1),
@@ -1828,7 +2272,7 @@ mod tests {
         session.apply(|state| state.mark_open(remote(one.id)));
         session.write_latest(&db.conn).await;
 
-        let restore = load_restore(&db.conn, false, true).await;
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert!(!restore.show_local());
         assert_eq!(restore.plan.remotes, vec![two.id, one.id]);
         assert_eq!(restore.plan.front, remote(one.id));
@@ -1843,7 +2287,7 @@ mod tests {
         remote_workspace_connection_service::delete(&db.conn, one.id)
             .await
             .unwrap();
-        let restore = load_restore(&db.conn, false, true).await;
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert_eq!(restore.plan.remotes, vec![two.id]);
         assert_eq!(restore.plan.front, remote(two.id));
     }
@@ -1891,7 +2335,7 @@ mod tests {
         assert!(session.freeze());
         session.write_latest(&db.conn).await;
 
-        let restore = load_restore(&db.conn, false, true).await;
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert_eq!(restore.plan.remotes, vec![a.id, b.id]);
         assert_eq!(restore.plan.front, remote(b.id));
     }
@@ -1914,7 +2358,7 @@ mod tests {
         session.apply(|state| state.mark_open(window));
         session.freeze();
         session.write_latest(&db.conn).await;
-        let restore = load_restore(&db.conn, false, true).await;
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert!(!restore.show_local());
         assert_eq!(restore.plan.remotes, vec![connection.id]);
 
@@ -1925,7 +2369,7 @@ mod tests {
         closed_session.apply(|state| state.mark_closed(window));
         closed_session.freeze();
         closed_session.write_latest(&db.conn).await;
-        let restore = load_restore(&db.conn, false, true).await;
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert!(restore.show_local());
         assert!(restore.plan.remotes.is_empty());
     }
@@ -1959,13 +2403,13 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(decode_session(&stored), vec![LOCAL, remote(5)]);
+        assert_eq!(decode_session(&stored).windows, vec![LOCAL, remote(5)]);
     }
 
     #[tokio::test]
     async fn a_first_launch_opens_the_local_workspace() {
         let db = fresh_in_memory_db().await;
-        let restore = load_restore(&db.conn, false, true).await;
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert!(restore.show_local());
         assert!(restore.connections.is_empty());
     }
@@ -2071,7 +2515,7 @@ mod tests {
             .unwrap();
         assert!(!raw.contains("private-token-sentinel"));
         assert!(!raw.contains("offline.example"));
-        let restored = load_restore(&db.conn, false, true).await;
+        let restored = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert_eq!(restored.plan.remotes, vec![remote.id]);
     }
 
@@ -2101,10 +2545,26 @@ mod tests {
     fn plan(show_local: bool, remotes: &[i32], front: WorkspaceWindow) -> RestorePlan {
         RestorePlan {
             show_local,
+            local_remembered: false,
             remotes: remotes.to_vec(),
             extras: vec![],
             front,
         }
+    }
+
+    /// The launch with the startup workspace set, as `load_restore` and
+    /// `Restore::lead_with_remote` plan it.
+    fn plan_launch(
+        remembered: &[WorkspaceWindow],
+        startup: i32,
+        local_can_hide: bool,
+    ) -> RestorePlan {
+        plan_lead_with_remote(
+            plan_restore(remembered, |_| true, false, local_can_hide),
+            startup,
+            false,
+            local_can_hide,
+        )
     }
 
     #[test]
@@ -2113,16 +2573,47 @@ mod tests {
             plan_lead_with_remote(plan(true, &[], LOCAL), 7, false, true),
             plan(false, &[7], remote(7))
         );
+        // The same from an empty list: a first launch, or every window closed.
+        assert_eq!(plan_launch(&[], 7, true), plan(false, &[7], remote(7)));
     }
 
-    /// The remembered windows still come back; the startup workspace is
-    /// raised last, so it is the one in front.
+    /// Both the local window and the startup workspace were open at the quit:
+    /// both come back, with the one that had focus in front. Before, the
+    /// startup workspace hid `main` whatever the last quit left.
     #[test]
-    fn a_startup_workspace_comes_back_after_the_remembered_windows() {
+    fn a_local_window_open_at_quit_comes_back_with_the_startup_workspace() {
+        let launch = plan_launch(&[LOCAL, remote(1)], 1, true);
+        assert!(launch.show_local, "{launch:?}");
+        assert_eq!(launch.remotes, vec![1]);
+        assert_eq!(launch.front, remote(1));
+
+        let launch = plan_launch(&[remote(1), LOCAL], 1, true);
+        assert!(launch.show_local, "{launch:?}");
+        assert_eq!(launch.front, LOCAL);
+    }
+
+    /// The startup workspace was closed before the quit: it opens anyway (it
+    /// is what the preference asks for), in front, next to what was open.
+    #[test]
+    fn a_startup_workspace_closed_at_quit_opens_in_front_of_the_rest() {
+        let launch = plan_launch(&[LOCAL, remote(3)], 7, true);
+        assert!(launch.show_local, "{launch:?}");
+        assert_eq!(launch.remotes, vec![3, 7]);
+        assert_eq!(launch.front, remote(7));
+    }
+
+    /// The remembered windows come back in their order, the one that had
+    /// focus in front; the startup workspace is one of them already.
+    #[test]
+    fn a_startup_workspace_open_at_quit_keeps_the_remembered_order() {
         assert_eq!(
             plan_lead_with_remote(plan(true, &[7, 3], remote(3)), 7, false, true),
-            plan(false, &[3, 7], remote(7))
+            plan(false, &[7, 3], remote(3))
         );
+        // `main` closed to the tray at the quit stays closed.
+        let launch = plan_launch(&[remote(7), remote(3)], 7, true);
+        assert!(!launch.show_local, "{launch:?}");
+        assert_eq!(launch.front, remote(3));
     }
 
     /// A `codeg://` link to a local conversation names the local workspace;
@@ -2163,24 +2654,23 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_main_restores_every_persisted_flag() {
-        let flags = main_window_restore_flags(true);
-        assert_eq!(flags.bits(), WINDOW_STATE_FLAGS.bits());
-        assert!(flags.contains(StateFlags::VISIBLE));
-        assert!(!flags.contains(StateFlags::DECORATIONS));
+    fn a_visible_main_takes_its_maximized_and_fullscreen_states() {
+        assert!(takes_window_mode(true));
     }
 
-    /// Restoring any of these on a hidden `main` would put it on screen.
+    /// Maximizing or going fullscreen would put a hidden `main` on screen.
     #[test]
-    fn a_hidden_main_restores_nothing_that_would_show_it() {
-        let flags = main_window_restore_flags(false);
-        assert!(!flags.intersects(
-            StateFlags::VISIBLE
-                .union(StateFlags::MAXIMIZED)
-                .union(StateFlags::FULLSCREEN)
-        ));
-        assert!(!flags.contains(StateFlags::DECORATIONS));
-        assert!(flags.contains(StateFlags::SIZE.union(StateFlags::POSITION)));
+    fn a_hidden_main_comes_back_at_its_frame_only() {
+        assert!(!takes_window_mode(false));
+    }
+
+    /// The plugin keeps every window flag but decorations, which are a
+    /// per-platform decision, for the windows it still restores.
+    #[test]
+    fn the_window_state_plugin_restores_everything_but_decorations() {
+        assert!(WINDOW_STATE_FLAGS.contains(StateFlags::VISIBLE));
+        assert!(WINDOW_STATE_FLAGS.contains(StateFlags::SIZE.union(StateFlags::POSITION)));
+        assert!(!WINDOW_STATE_FLAGS.contains(StateFlags::DECORATIONS));
     }
 
     // --- extra windows ------------------------------------------------------
@@ -2204,6 +2694,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: true,
+                local_remembered: true,
                 remotes: vec![1],
                 extras: vec![local_extra(5), remote_extra(1, 9)],
                 front: remote_extra(1, 9),
@@ -2230,6 +2721,7 @@ mod tests {
             plan,
             RestorePlan {
                 show_local: false,
+                local_remembered: false,
                 remotes: vec![],
                 extras: vec![local_extra(5)],
                 front: local_extra(5),
@@ -2242,9 +2734,9 @@ mod tests {
     #[test]
     fn the_stored_list_keeps_extra_windows() {
         let windows = [LOCAL, local_extra(5), remote(1), remote_extra(1, 9)];
-        let raw = encode_session(&windows).unwrap();
-        assert_eq!(decode_session(&raw), windows);
-        assert!(raw.contains(r#"{"kind":"local_extra","window_id":5}"#));
+        let raw = encode_session(&windows, &HashMap::new()).unwrap();
+        assert_eq!(decode_session(&raw).windows, windows);
+        assert!(raw.contains(r#"{"kind":"local_extra","window_id":5,"label":"workspace-5"}"#));
     }
 
     #[test]
@@ -2275,7 +2767,7 @@ mod tests {
         session.apply(|state| state.mark_open(local_extra(3)));
         session.write_latest(&db.conn).await;
 
-        let restore = load_restore(&db.conn, false, true).await;
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
         assert!(!restore.show_local());
         assert_eq!(restore.plan.remotes, vec![box_.id]);
         assert_eq!(
@@ -2465,5 +2957,433 @@ mod tests {
             .unwrap(),
             serde_json::json!({"kind": "outside", "screenX": 3.0, "screenY": 4.0})
         );
+    }
+
+    // --- where the windows sit -------------------------------------------
+
+    use crate::commands::workspace_window_bounds::DisplayRef;
+
+    fn laptop() -> Display {
+        Display {
+            name: Some("Built-in Retina Display".into()),
+            frame: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 1728.0,
+                height: 1117.0,
+            },
+            work_area: Rect {
+                x: 0.0,
+                y: 37.0,
+                width: 1728.0,
+                height: 1080.0,
+            },
+            scale: 2.0,
+            primary: true,
+        }
+    }
+
+    fn at(x: f64, y: f64, width: f64, height: f64) -> WindowBounds {
+        WindowBounds {
+            x,
+            y,
+            width,
+            height,
+            maximized: false,
+            fullscreen: false,
+            display: Some(laptop().to_ref()),
+        }
+    }
+
+    fn legacy(x: i32, y: i32, width: u32, height: u32) -> LegacyWindowState {
+        LegacyWindowState {
+            width,
+            height,
+            x,
+            y,
+            prev_x: x,
+            prev_y: y,
+            ..LegacyWindowState::default()
+        }
+    }
+
+    fn observed(x: f64, y: f64, width: f64, height: f64) -> Observed {
+        Observed {
+            frame: Some(Rect {
+                x,
+                y,
+                width,
+                height,
+            }),
+            maximized: false,
+            fullscreen: false,
+        }
+    }
+
+    #[test]
+    fn the_stored_list_keeps_where_each_window_sits() {
+        let windows = [LOCAL, remote(1), remote_extra(1, 9)];
+        let bounds: HashMap<WorkspaceWindow, WindowBounds> = [
+            (LOCAL, at(100.0, 60.0, 1200.0, 800.0)),
+            (remote(1), at(300.0, 80.0, 1400.0, 900.0)),
+            (
+                remote_extra(1, 9),
+                WindowBounds {
+                    maximized: true,
+                    ..at(10.0, 40.0, 1000.0, 700.0)
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let raw = encode_session(&windows, &bounds).unwrap();
+        assert!(raw.starts_with(r#"{"version":2,"#), "{raw}");
+        assert!(
+            raw.contains(r#""remote-workspace-1-9":{"x":10.0,"y":40.0,"width":1000.0,"height":700.0,"maximized":true"#),
+            "{raw}"
+        );
+        assert_eq!(
+            decode_session(&raw),
+            Remembered {
+                windows: windows.to_vec(),
+                bounds,
+            }
+        );
+    }
+
+    /// The list a build before this one wrote: the windows, no bounds.
+    #[test]
+    fn a_version_1_list_reads_as_windows_without_bounds() {
+        let raw =
+            r#"{"version":1,"windows":[{"kind":"local"},{"kind":"remote","connection_id":1}]}"#;
+        assert_eq!(
+            decode_session(raw),
+            Remembered {
+                windows: vec![LOCAL, remote(1)],
+                bounds: HashMap::new(),
+            }
+        );
+    }
+
+    /// What a build that only knows version 1 does with a version 2 entry:
+    /// it reads the window by its kind and ids, and ignores the label.
+    #[test]
+    fn a_version_2_entry_still_reads_as_a_window_for_an_older_build() {
+        let raw = encode_session(&[remote_extra(3, 7)], &HashMap::new()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let entry = value["windows"][0].clone();
+        assert_eq!(
+            serde_json::from_value::<WorkspaceWindow>(entry).unwrap(),
+            remote_extra(3, 7)
+        );
+    }
+
+    #[test]
+    fn bounds_that_cannot_be_read_or_built_with_are_skipped() {
+        let raw = r#"{"version":2,"windows":[{"kind":"local","label":"main"}],"bounds":{
+            "main":{"x":1,"y":2,"width":300,"height":400},
+            "settings":{"x":1,"y":2,"width":300,"height":400},
+            "remote-workspace-2":{"x":"left"},
+            "workspace-5":{"x":1,"y":2,"width":0,"height":400}
+        }}"#;
+        let remembered = decode_session(raw);
+        assert_eq!(remembered.windows, vec![LOCAL]);
+        assert_eq!(remembered.bounds.len(), 1);
+        assert_eq!(remembered.bounds[&LOCAL].width, 300.0);
+
+        let empty: HashMap<WorkspaceWindow, WindowBounds> =
+            [(LOCAL, at(0.0, 0.0, 0.0, 0.0))].into_iter().collect();
+        let raw = encode_session(&[LOCAL], &empty).unwrap();
+        assert!(raw.ends_with(r#""bounds":{}}"#), "{raw}");
+    }
+
+    /// The first launch of this build: the windows come from the version 1
+    /// list, where they sat from the window-state plugin's file.
+    #[tokio::test]
+    async fn a_version_1_list_takes_its_bounds_from_the_window_state_plugin() {
+        let db = fresh_in_memory_db().await;
+        let box_ = remote_workspace_connection_service::create(
+            &db.conn,
+            "box",
+            "http://box.example:3080",
+            "t",
+            &[],
+        )
+        .await
+        .unwrap();
+        let raw = format!(
+            r#"{{"version":1,"windows":[{{"kind":"local"}},{{"kind":"remote","connection_id":{id}}},{{"kind":"remote_extra","connection_id":{id},"window_id":9}}]}}"#,
+            id = box_.id
+        );
+        app_metadata_service::upsert_value(&db.conn, SESSION_KEY, &raw)
+            .await
+            .unwrap();
+        let plugin: HashMap<String, LegacyWindowState> = [
+            ("main".to_string(), legacy(436, 100, 2584, 2100)),
+            (remote(box_.id).label(), legacy(16, 66, 3424, 2168)),
+            (
+                remote_extra(box_.id, 9).label(),
+                legacy(200, 200, 2000, 1400),
+            ),
+            // Closed before the quit: never comes back, so takes nothing.
+            ("workspace-44".to_string(), legacy(0, 0, 2000, 1400)),
+            // Not a workspace window.
+            ("settings".to_string(), legacy(648, 450, 2160, 1400)),
+            // A connection deleted since.
+            ("remote-workspace-999".to_string(), legacy(0, 0, 2000, 1400)),
+        ]
+        .into_iter()
+        .collect();
+
+        let restore = load_restore(&db.conn, false, true, &plugin, &[laptop()]).await;
+        assert_eq!(restore.plan.remotes, vec![box_.id]);
+        assert_eq!(restore.plan.extras, vec![remote_extra(box_.id, 9)]);
+        let mut labels: Vec<String> = restore.bounds.keys().map(|w| w.label()).collect();
+        labels.sort();
+        assert_eq!(
+            labels,
+            vec![
+                "main".to_string(),
+                remote(box_.id).label(),
+                remote_extra(box_.id, 9).label()
+            ]
+        );
+        let main = &restore.bounds[&LOCAL];
+        assert_eq!(
+            (main.x, main.y, main.width, main.height),
+            (218.0, 50.0, 1292.0, 1050.0)
+        );
+        assert_eq!(restore.bounds[&remote(box_.id)].width, 1712.0);
+    }
+
+    /// Once the list has bounds of its own, the plugin's are not read over
+    /// them.
+    #[test]
+    fn the_lists_own_bounds_win_over_the_plugins() {
+        let remembered = Remembered {
+            windows: vec![LOCAL],
+            bounds: [(LOCAL, at(100.0, 60.0, 1200.0, 800.0))]
+                .into_iter()
+                .collect(),
+        };
+        let plugin: HashMap<String, LegacyWindowState> =
+            [("main".to_string(), legacy(0, 0, 3000, 2000))]
+                .into_iter()
+                .collect();
+        let merged = merge_bounds(&remembered, &plugin, &[laptop()], |_| true);
+        assert_eq!(merged[&LOCAL], at(100.0, 60.0, 1200.0, 800.0));
+    }
+
+    /// A primary window keeps its place while closed (`main` hidden to the
+    /// tray, a remote window closed), so it comes back there when opened
+    /// again; an extra window never comes back, so its place goes.
+    #[test]
+    fn a_closed_primary_window_keeps_its_place_and_an_extra_one_does_not() {
+        let mut state = SessionState::default();
+        for window in [LOCAL, remote(1), local_extra(5)] {
+            state.mark_open(window);
+            state.note_bounds(window, observed(100.0, 60.0, 1200.0, 800.0), &[laptop()]);
+        }
+        state.mark_closed(LOCAL);
+        state.mark_closed(remote(1));
+        state.mark_closed(local_extra(5));
+        assert!(state.bounds.contains_key(&LOCAL));
+        assert!(state.bounds.contains_key(&remote(1)));
+        assert!(!state.bounds.contains_key(&local_extra(5)));
+
+        // A late read of a window closed meanwhile does not bring it back.
+        state.note_bounds(
+            local_extra(5),
+            observed(1.0, 2.0, 500.0, 600.0),
+            &[laptop()],
+        );
+        assert!(!state.bounds.contains_key(&local_extra(5)));
+    }
+
+    #[test]
+    fn a_maximized_window_keeps_its_normal_frame_and_display() {
+        let mut state = SessionState::default();
+        state.mark_open(local_extra(5));
+        state.note_bounds(
+            local_extra(5),
+            observed(100.0, 60.0, 1200.0, 800.0),
+            &[laptop()],
+        );
+        let maximized = Observed {
+            frame: None,
+            maximized: true,
+            fullscreen: false,
+        };
+        state.note_bounds(local_extra(5), maximized, &[laptop()]);
+        assert_eq!(
+            state.bounds[&local_extra(5)],
+            WindowBounds {
+                maximized: true,
+                ..at(100.0, 60.0, 1200.0, 800.0)
+            }
+        );
+        assert_eq!(
+            state.bounds[&local_extra(5)].display,
+            Some(DisplayRef {
+                name: Some("Built-in Retina Display".into()),
+                x: 0.0,
+                y: 0.0,
+                width: 1728.0,
+                height: 1117.0,
+                scale: 2.0,
+            })
+        );
+    }
+
+    /// A crash or a force quit keeps what was last written: membership at
+    /// once, focus and frames once they settle.
+    #[test]
+    fn focus_and_moves_are_written_once_they_settle() {
+        let session = WorkspaceWindowSession::new();
+        assert_eq!(
+            session.apply_change(|state| state.mark_open(LOCAL)),
+            Change::Membership
+        );
+        assert_eq!(
+            session.apply_change(|state| state.mark_open(remote(1))),
+            Change::Membership
+        );
+        // Focus back on `main`: written once it settles, not dropped.
+        assert_eq!(
+            session.apply_change(|state| state.mark_open(LOCAL)),
+            Change::Order
+        );
+        // While restoring, even a window opening waits for the restore's end.
+        session.lock().restoring = true;
+        assert_eq!(
+            session.apply_change(|state| state.mark_open(remote(2))),
+            Change::Order
+        );
+        session.lock().restoring = false;
+        // Once quitting, nothing is recorded.
+        session.freeze();
+        assert_eq!(
+            session.apply_change(|state| state.mark_closed(remote(1))),
+            Change::None
+        );
+    }
+
+    #[test]
+    fn the_settled_write_waits_for_the_last_change() {
+        let session = WorkspaceWindowSession::new();
+        let start = Instant::now();
+        assert!(
+            session.defer_settled_write(start),
+            "the first change starts a timer"
+        );
+        assert!(!session.defer_settled_write(start + Duration::from_millis(400)));
+        // Due a full settle after the last change, not the first.
+        assert_eq!(
+            session.settle_wait(start + Duration::from_millis(1000)),
+            Some(Duration::from_millis(400))
+        );
+        assert_eq!(
+            session.settle_wait(start + Duration::from_millis(1400)),
+            None
+        );
+        // The timer is done: the next change starts another.
+        assert!(session.defer_settled_write(start + Duration::from_millis(2000)));
+    }
+
+    #[tokio::test]
+    async fn moving_a_window_rewrites_the_list() {
+        let db = fresh_in_memory_db().await;
+        let session = WorkspaceWindowSession::new();
+        session.apply(|state| state.mark_open(LOCAL));
+        session
+            .lock()
+            .note_bounds(LOCAL, observed(100.0, 60.0, 1200.0, 800.0), &[laptop()]);
+        session.write_latest(&db.conn).await;
+        session
+            .lock()
+            .note_bounds(LOCAL, observed(400.0, 90.0, 1200.0, 800.0), &[laptop()]);
+        session.write_latest(&db.conn).await;
+
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[laptop()]).await;
+        assert!(restore.show_local());
+        assert_eq!(restore.bounds[&LOCAL].x, 400.0);
+    }
+
+    /// An extra window of a remote server comes back by itself: its server's
+    /// primary window had been closed before the quit.
+    #[tokio::test]
+    async fn an_extra_remote_window_comes_back_without_its_primary() {
+        let db = fresh_in_memory_db().await;
+        let box_ = remote_workspace_connection_service::create(
+            &db.conn,
+            "box",
+            "http://box.example:3080",
+            "t",
+            &[],
+        )
+        .await
+        .unwrap();
+        let session = WorkspaceWindowSession::new();
+        session.apply(|state| state.mark_open(LOCAL));
+        session.apply(|state| state.mark_open(remote(box_.id)));
+        session.apply(|state| state.mark_open(remote_extra(box_.id, 9)));
+        session.apply(|state| state.mark_closed(remote(box_.id)));
+        session.freeze();
+        session.write_latest(&db.conn).await;
+
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
+        assert!(restore.show_local());
+        assert!(restore.plan.remotes.is_empty());
+        assert_eq!(restore.plan.extras, vec![remote_extra(box_.id, 9)]);
+        assert_eq!(restore.plan.front, remote_extra(box_.id, 9));
+        assert!(restore.extra_connections.contains_key(&box_.id));
+    }
+
+    /// The launch preference's connection joins the connections to reopen in
+    /// the plan's order, once.
+    #[tokio::test]
+    async fn the_startup_workspace_is_reopened_once_in_the_plans_order() {
+        let db = fresh_in_memory_db().await;
+        let one = remote_workspace_connection_service::create(
+            &db.conn,
+            "one",
+            "http://one.example:3080",
+            "t1",
+            &[],
+        )
+        .await
+        .unwrap();
+        let two = remote_workspace_connection_service::create(
+            &db.conn,
+            "two",
+            "http://two.example:3080",
+            "t2",
+            &[],
+        )
+        .await
+        .unwrap();
+        let session = WorkspaceWindowSession::new();
+        session.apply(|state| state.mark_open(remote(one.id)));
+        session.apply(|state| state.mark_open(LOCAL));
+        session.apply(|state| state.mark_open(remote(two.id)));
+        session.write_latest(&db.conn).await;
+
+        // Open at the quit: the remembered order stands, `main` shows.
+        let mut restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
+        restore.lead_with_remote(one.clone(), false, true);
+        let ids: Vec<i32> = restore.connections.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![one.id, two.id]);
+        assert!(restore.show_local());
+        assert_eq!(restore.plan.front, remote(two.id));
+
+        // Closed before the quit: it opens, last, in front.
+        session.apply(|state| state.mark_closed(remote(one.id)));
+        session.write_latest(&db.conn).await;
+        let mut restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
+        restore.lead_with_remote(one.clone(), false, true);
+        let ids: Vec<i32> = restore.connections.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![two.id, one.id]);
+        assert_eq!(restore.plan.front, remote(one.id));
+        assert!(restore.show_local());
     }
 }

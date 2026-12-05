@@ -3231,7 +3231,11 @@
       "moveTabToWindow": "将标签页移至窗口",
       "moveSplitTabToWindow": "将分屏标签页移至窗口",
       "moveTabFailed": "无法将标签页移到另一个窗口",
-      "moveTabOtherServer": "该窗口连接的是另一台服务器，标签页保留在此处"
+      "moveTabOtherServer": "该窗口连接的是另一台服务器，标签页保留在此处",
+      "closeWindowUnsentTitle": "关闭此窗口？",
+      "closeWindowUnsentMessage": "新标签页中有尚未发送的消息。此窗口关闭后不会再恢复，这条消息将会丢失。",
+      "closeWindowUnsentConfirm": "关闭窗口",
+      "closeWindowUnsentCancel": "取消"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> 的子代理 · {type} · 只读",

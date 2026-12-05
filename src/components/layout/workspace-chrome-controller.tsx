@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useTranslations } from "next-intl"
 import { openSettingsWindow } from "@/lib/api"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
@@ -44,6 +45,10 @@ import {
 import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { closeCurrentWindow } from "@/lib/platform"
 import { getShellTransport, isDesktop } from "@/lib/transport"
+import {
+  askToCloseWindow,
+  currentEmptyWindowClose,
+} from "@/lib/empty-window-close"
 import { SearchCommandDialog } from "@/components/conversations/search-command-dialog"
 import {
   splitTabFocusTarget,
@@ -112,7 +117,9 @@ export function WorkspaceChromeController() {
   // owns them too (see the keydown handler below).
   const { mode, activePane, filesMaximized, conversationMaximized } =
     useWorkspaceView()
-  const { activeFileTabId, fileTabs } = useWorkspaceFileTabs()
+  const { activeFileTabId, fileTabs, allFileTabs } = useWorkspaceFileTabs()
+  // Every folder's, not just the strip's: they are all in this window.
+  const windowFileTabCount = (allFileTabs ?? fileTabs).length
   const {
     closeFileTab,
     closeAllFileTabs,
@@ -142,10 +149,37 @@ export function WorkspaceChromeController() {
     })
   }, [])
 
+  // With nothing left in the window but a New tab (or no tab at all), ⌘W
+  // closes the window, as a browser's does — through the window's own close,
+  // so `main` follows its close preference and the window leaves the set the
+  // next launch reopens. Unsent text in an extra window's New tab, which goes
+  // with the window, is asked about first (see `empty-window-close`). False
+  // when the window holds more, or cannot close itself (a browser tab).
+  const tabsT = useTranslations("Folder.tabs")
+  const closeWindowIfEmpty = useCallback((): boolean => {
+    if (!isDesktop()) return false
+    const decision = currentEmptyWindowClose(windowFileTabCount)
+    if (decision == null) return false
+    if (decision === "close") {
+      void closeCurrentWindow()
+      return true
+    }
+    void askToCloseWindow({
+      title: tabsT("closeWindowUnsentTitle"),
+      message: tabsT("closeWindowUnsentMessage"),
+      confirm: tabsT("closeWindowUnsentConfirm"),
+      cancel: tabsT("closeWindowUnsentCancel"),
+    }).then((confirmed) => {
+      if (confirmed) void closeCurrentWindow()
+    })
+    return true
+  }, [tabsT, windowFileTabCount])
+
   // Close the current tab of the strip that belongs to `pane`: a conversation
   // (or new-chat) tab, or a file / built-in browser tab in the file pane.
-  // False when there is none. Closing the last tab leaves whatever closing it
-  // with the mouse leaves; the window stays.
+  // False when there is none. Closing the last session leaves the New tab
+  // closing it with the mouse leaves; ⌘W on that New tab, with nothing else
+  // in the window, closes the window (`closeWindowIfEmpty`).
   const closeCurrentTab = useCallback(
     (pane: WorkspacePane): boolean => {
       const target = tabShortcutTarget(
@@ -155,12 +189,13 @@ export function WorkspaceChromeController() {
         conversationMaximized
       )
       if (target.conversation) {
+        if (closeWindowIfEmpty()) return true
         if (!activeTabId) return false
         closeTab(activeTabId)
         return true
       }
       if (target.files) {
-        if (!activeFileTabId) return false
+        if (!activeFileTabId) return closeWindowIfEmpty()
         closeFileTab(activeFileTabId)
         return true
       }
@@ -171,6 +206,7 @@ export function WorkspaceChromeController() {
       activeTabId,
       closeFileTab,
       closeTab,
+      closeWindowIfEmpty,
       conversationMaximized,
       filesMaximized,
       mode,
@@ -181,9 +217,10 @@ export function WorkspaceChromeController() {
   // the listener below cannot hear it — inside an iframe, a browser page, an
   // HTML document view — or let through by it (close-tab bound elsewhere).
   // The first kind is routed as if it had been pressed at the element that
-  // stands for that spot, the rest to the active pane. ⌘W closes one tab and
-  // never the window: with no tab there, nothing happens (closing the window
-  // is the close_window shortcut, Shift+⌘W by default).
+  // stands for that spot, the rest to the active pane. ⌘W closes one tab, and
+  // the window only once it holds nothing but a New tab; with no tab there and
+  // more in the window, nothing happens (closing the window outright is the
+  // close_window shortcut, Shift+⌘W by default).
   const handleMenuClose = useCallback(
     (payload: CloseShortcutPayload) => {
       const origin = closeShortcutOrigin(payload.surfaceTabId)
@@ -451,7 +488,8 @@ export function WorkspaceChromeController() {
       if (matchShortcutEvent(e, shortcuts.close_current_tab)) {
         // Always claimed, even with no tab to close: a key the page leaves
         // alone goes on to the native menu, and closing a tab must never
-        // become closing the window.
+        // become closing the window behind this handler's back — the window
+        // closes only when this handler finds nothing in it but a New tab.
         e.preventDefault()
         closeCurrentTab(activePane)
         return

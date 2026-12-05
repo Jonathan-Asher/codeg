@@ -3231,7 +3231,11 @@
       "moveTabToWindow": "Mover pestaña a la ventana",
       "moveSplitTabToWindow": "Mover pestaña dividida a la ventana",
       "moveTabFailed": "No se pudo mover la pestaña a la otra ventana",
-      "moveTabOtherServer": "Esa ventana muestra otro servidor, así que la pestaña se quedó aquí"
+      "moveTabOtherServer": "Esa ventana muestra otro servidor, así que la pestaña se quedó aquí",
+      "closeWindowUnsentTitle": "¿Cerrar esta ventana?",
+      "closeWindowUnsentMessage": "La pestaña nueva tiene un mensaje sin enviar. Esta ventana no vuelve una vez cerrada, así que el mensaje se perderá.",
+      "closeWindowUnsentConfirm": "Cerrar ventana",
+      "closeWindowUnsentCancel": "Cancelar"
     },
     "subagentTab": {
       "bar": "Subagente de <link>{parent}</link> · {type} · solo lectura",
