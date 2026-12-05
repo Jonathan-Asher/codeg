@@ -18,6 +18,10 @@ export interface WindowPresence {
   key: string
   serverKey: string
   scope: string
+  /** The tab set it shows (`tabSetKey`), null from a build without spaces. */
+  tabSet: string | null
+  /** The space it shows (see the presence message), null when unknown. */
+  spaceId: number | null
   title: string
   conversations: ReadonlySet<string>
 }
@@ -41,6 +45,8 @@ export function notePresence(presence: {
   from: string
   serverKey: string
   scope: string
+  tabSet?: string
+  spaceId?: number | null
   title: string
   conversations: PresenceConversation[]
 }): void {
@@ -48,6 +54,8 @@ export function notePresence(presence: {
     key: presence.from,
     serverKey: presence.serverKey,
     scope: presence.scope,
+    tabSet: typeof presence.tabSet === "string" ? presence.tabSet : null,
+    spaceId: typeof presence.spaceId === "number" ? presence.spaceId : null,
     title: presence.title,
     conversations: new Set(
       presence.conversations.map(([id, agent]) => conversationKey(id, agent))
@@ -59,6 +67,8 @@ export function notePresence(presence: {
     prev.title === next.title &&
     prev.serverKey === next.serverKey &&
     prev.scope === next.scope &&
+    prev.tabSet === next.tabSet &&
+    prev.spaceId === next.spaceId &&
     prev.conversations.size === next.conversations.size &&
     [...next.conversations].every((c) => prev.conversations.has(c))
   ) {
@@ -81,6 +91,20 @@ export function windowShowingConversation(
   const key = conversationKey(conversationId, agentType)
   for (const presence of windows.values()) {
     if (presence.serverKey === serverKey && presence.conversations.has(key)) {
+      return presence
+    }
+  }
+  return null
+}
+
+/** Another window of `serverKey` that shows the tab set `tabSet`
+ *  (`tabSetKey`), if one does. */
+export function windowShowingTabSet(
+  serverKey: string,
+  tabSet: string
+): WindowPresence | null {
+  for (const presence of windows.values()) {
+    if (presence.serverKey === serverKey && presence.tabSet === tabSet) {
       return presence
     }
   }

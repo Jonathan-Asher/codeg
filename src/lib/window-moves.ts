@@ -16,8 +16,8 @@ import {
 import { parkWebHandoff, type TabTransfer } from "@/lib/window-handoff"
 import {
   currentRemoteConnectionId,
+  currentTabSet,
   drawWindowId,
-  isExtraWorkspaceWindow,
   WINDOW_ID_PARAM,
 } from "@/lib/workspace-window"
 import { isDraftTab } from "@/stores/tab-store"
@@ -81,8 +81,9 @@ export function canMoveTabToWindow(tabId: string): boolean {
 
 /**
  * Whether moving `transfer` leaves this window with nothing in it — no other
- * tab, or only drafts holding nothing. Such an EXTRA window closes once the
- * move lands, as a browser window does when its last tab is dragged out.
+ * tab, or only drafts holding nothing. An extra window on its own untitled
+ * set closes once the move lands, as a browser window does when its last tab
+ * is dragged out.
  */
 function leavesWindowEmpty(transfer: TabTransfer): boolean {
   const moving = new Set(
@@ -131,7 +132,9 @@ export function handleTransferAck(transferId: string, accepted: boolean) {
     return
   }
   const { transfer } = entry
-  if (isExtraWorkspaceWindow() && leavesWindowEmpty(transfer)) {
+  // A window holding only its own untitled set closes once that is empty, as
+  // a browser window does; a space stays, empty, in its window.
+  if (currentTabSet().kind === "loose" && leavesWindowEmpty(transfer)) {
     void closeThisWindow().then((closed) => {
       if (!closed) useTabStore.getState().releaseTransferredTabs(transfer)
     })

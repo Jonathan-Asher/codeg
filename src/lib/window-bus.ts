@@ -40,6 +40,12 @@ export type WindowBusMessage =
       from: string
       serverKey: string
       scope: string
+      /** The tab set on screen (`tabSetKey`: `default`, `s{id}`, `w{n}`).
+       *  Absent from a build that predates spaces. */
+      tabSet?: string
+      /** The space on screen: a named space's id, the Default space's id once
+       *  this window knows it, null for a loose set. */
+      spaceId?: number | null
       title: string
       conversations: PresenceConversation[]
     }

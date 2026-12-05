@@ -74,6 +74,7 @@ import {
   type CustomThemeToken,
 } from "@/lib/custom-style"
 import { readableAccent } from "@/lib/readable-accent"
+import { applyThemeColor, readGlobalThemeColor } from "@/lib/window-theme"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import {
   isShortcutRecorderArmed,
@@ -446,14 +447,11 @@ export function AppearanceProvider({
 }) {
   // 初始值从 DOM 读取（appearance-script.ts 在 hydration 前已经写好），
   // 而不是从 localStorage 读 —— 避免 SSR 与 CSR 不一致导致的双闪烁。
+  // The GLOBAL color: a window showing a colored space paints with the
+  // space's (window-theme.ts), and the script records the global one beside.
   const [themeColor, setThemeColorState] = useState<ThemeColor>(() => {
     if (typeof document === "undefined") return DEFAULT_THEME_COLOR
-    const attr = document.documentElement.getAttribute(
-      "data-theme"
-    ) as ThemeColor | null
-    return attr && (THEME_COLORS as readonly string[]).includes(attr)
-      ? attr
-      : DEFAULT_THEME_COLOR
+    return readGlobalThemeColor() ?? DEFAULT_THEME_COLOR
   })
 
   const [zoomLevel, setZoomLevelState] = useState<ZoomLevel>(() => {
@@ -608,7 +606,7 @@ export function AppearanceProvider({
 
   const setThemeColor = useCallback((color: ThemeColor) => {
     setThemeColorState(color)
-    document.documentElement.setAttribute("data-theme", color)
+    applyThemeColor(color)
     persist(STORAGE_KEY_THEME_COLOR, color)
   }, [])
 
@@ -1036,7 +1034,7 @@ export function AppearanceProvider({
   // reload helper。
   useEffect(() => {
     if (!workspaceBgEnabled) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- async load from disk (external system)
+
     void reloadWorkspaceBackgroundImage()
   }, [workspaceBgEnabled, reloadWorkspaceBackgroundImage])
 
@@ -1254,7 +1252,7 @@ export function AppearanceProvider({
         const color = e.newValue as ThemeColor
         if ((THEME_COLORS as readonly string[]).includes(color)) {
           setThemeColorState(color)
-          document.documentElement.setAttribute("data-theme", color)
+          applyThemeColor(color)
         }
       }
       if (e.key === STORAGE_KEY_ZOOM_LEVEL && e.newValue) {
