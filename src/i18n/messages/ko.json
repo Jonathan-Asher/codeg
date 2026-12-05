@@ -707,6 +707,14 @@
         "title": "9번 스페이스로 전환",
         "description": "9번째 스페이스로 이동"
       },
+      "next_space": {
+        "title": "다음 스페이스",
+        "description": "창을 다음 스페이스로 전환"
+      },
+      "prev_space": {
+        "title": "이전 스페이스",
+        "description": "창을 이전 스페이스로 전환"
+      },
       "send_message": {
         "title": "메시지 보내기",
         "description": "입력창에서 현재 메시지를 전송"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "고객 작업",
     "colorLabel": "색상",
     "noColor": "색상 없음",
+    "customColor": "사용자 지정 색상",
+    "hue": "색조",
+    "pickColor": "색상 선택…",
+    "hexLabel": "16진수 코드",
+    "intensityLabel": "강도",
+    "intensity": {
+      "subtle": "은은하게",
+      "medium": "보통",
+      "vivid": "선명하게"
+    },
+    "colors": {
+      "red": "빨강",
+      "orange": "주황",
+      "amber": "호박색",
+      "yellow": "노랑",
+      "lime": "라임",
+      "green": "초록",
+      "teal": "청록",
+      "cyan": "시안",
+      "sky": "하늘색",
+      "blue": "파랑",
+      "indigo": "남색",
+      "violet": "바이올렛",
+      "purple": "보라",
+      "magenta": "마젠타",
+      "pink": "분홍",
+      "brown": "갈색",
+      "slate": "슬레이트",
+      "graphite": "그래파이트"
+    },
     "iconLabel": "이모지",
     "iconPlaceholder": "🙂",
     "noIcon": "없음",

@@ -62,6 +62,9 @@ import { isDesktop } from "@/lib/platform"
 import { leftChromeReserve } from "@/lib/window-chrome"
 import { PendingItemsIndicator } from "@/components/layout/pending-items-indicator"
 import { SpaceBar } from "@/components/spaces/space-bar"
+import { useSpaceSwipe } from "@/components/spaces/use-space-swipe"
+import { stepWindowSpace } from "@/lib/space-switch"
+import { useSpacesStore } from "@/stores/spaces-store"
 import {
   folderSessionLimitValue,
   isNavItemVisible,
@@ -198,6 +201,13 @@ export function Sidebar() {
   const { shortcuts } = useShortcutSettings()
   const isMobile = useIsMobile()
   const listRef = useRef<SidebarConversationListHandle>(null)
+  // A two-finger sideways swipe over the sidebar steps through the spaces.
+  const asideRef = useRef<HTMLElement>(null)
+  const spacesSupported = useSpacesStore((s) => s.supported === true)
+  const onSpaceSwipe = useCallback((delta: 1 | -1) => {
+    stepWindowSpace(delta, { wrap: false })
+  }, [])
+  useSpaceSwipe(asideRef, onSpaceSwipe, spacesSupported && !isMobile && isOpen)
   // On desktop the header's top-left is owned by the fixed window-chrome overlay
   // (sidebar toggle + remote); reserve exactly its width so the view controls
   // and drag region clear it. The reserve scales with the app zoom to track the
@@ -365,7 +375,10 @@ export function Sidebar() {
   if (!isOpen) return null
 
   return (
-    <aside className="@container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none">
+    <aside
+      ref={asideRef}
+      className="@container/sidebar flex h-full min-h-0 flex-col overflow-hidden text-sidebar-foreground select-none"
+    >
       <div
         className={cn(
           "flex h-10 shrink-0 items-center gap-2 pr-2",

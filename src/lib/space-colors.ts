@@ -32,9 +32,29 @@ export interface SpaceColor extends Oklch {
   intensity: SpaceIntensity
 }
 
+export type SpacePaletteId =
+  | "red"
+  | "orange"
+  | "amber"
+  | "yellow"
+  | "lime"
+  | "green"
+  | "teal"
+  | "cyan"
+  | "sky"
+  | "blue"
+  | "indigo"
+  | "violet"
+  | "purple"
+  | "magenta"
+  | "pink"
+  | "brown"
+  | "slate"
+  | "graphite"
+
 export interface SpacePaletteEntry extends Oklch {
   /** Stable id: names the color in the UI (translations) and in tests. */
-  id: string
+  id: SpacePaletteId
 }
 
 /**
@@ -65,7 +85,7 @@ export const SPACE_PALETTE: readonly SpacePaletteEntry[] = [
 
 /** The theme preset names the first release of spaces stored, read as the
  *  palette color nearest each. */
-const LEGACY_PRESETS: Record<string, string> = {
+const LEGACY_PRESETS: Record<string, SpacePaletteId> = {
   neutral: "graphite",
   zinc: "graphite",
   stone: "graphite",

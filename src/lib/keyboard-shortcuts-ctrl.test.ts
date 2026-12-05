@@ -353,3 +353,45 @@ describe("Ctrl in the terminal", () => {
     expect(shortcutHoldsCtrl("mod+tab")).toBe(false)
   })
 })
+
+describe("the next / previous space keys", () => {
+  it("are ⌘⌥→ / ⌘⌥← on macOS and step nothing else", () => {
+    setShortcutPlatformForTests(true)
+    const defaults = defaultShortcutsFor(true)
+    const right = keyEvent("ArrowRight", { metaKey: true, altKey: true })
+    const left = keyEvent("ArrowLeft", { metaKey: true, altKey: true })
+    expect(matchShortcutEvent(right, defaults.next_space)).toBe(true)
+    expect(matchShortcutEvent(left, defaults.prev_space)).toBe(true)
+    expect(matchShortcutEvent(left, defaults.next_space)).toBe(false)
+    // ⌘← / ⌥← stay the text field's (line and word jumps) and the
+    // terminal's; ⌃⌥← is not the chord either.
+    for (const press of [
+      keyEvent("ArrowLeft", { metaKey: true }),
+      keyEvent("ArrowLeft", { altKey: true }),
+      keyEvent("ArrowLeft", { ctrlKey: true, altKey: true }),
+      keyEvent("ArrowLeft", { metaKey: true, altKey: true, shiftKey: true }),
+    ]) {
+      expect(matchShortcutEvent(press, defaults.prev_space)).toBe(false)
+    }
+    expect(formatShortcutLabel(defaults.next_space, true)).toContain("⌘")
+  })
+
+  it("share their chord with no other default", () => {
+    for (const mac of [true, false]) {
+      const defaults = defaultShortcutsFor(mac)
+      for (const id of ["next_space", "prev_space"] as const) {
+        expect(shortcutContextOf(id)).toBe("workspace")
+        const { clashes, shadows } = analyzeShortcutAssignment(
+          id,
+          defaults[id],
+          defaults
+        )
+        expect(clashes, `${id} mac=${mac}`).toEqual([])
+        expect(shadows, `${id} mac=${mac}`).toEqual([])
+      }
+    }
+    expect(SHORTCUT_DEFINITIONS.map((d) => d.id)).toEqual(
+      expect.arrayContaining(["next_space", "prev_space"])
+    )
+  })
+})

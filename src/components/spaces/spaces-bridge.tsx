@@ -4,7 +4,8 @@
  * The workspace window's side of the server's spaces: reads the list and
  * keeps it current (`spaces://changed`, and again after a reconnect), claims
  * the space the window opened on, leaves a space that was deleted, paints the
- * window with the space's color, and answers ⌃1–9. Renders nothing.
+ * window with the space's color, and answers ⌃1–9 and ⌘⌥← / ⌘⌥→. Renders
+ * nothing.
  *
  * Against a server without spaces the list never arrives (`supported` false)
  * and none of the rest happens: the window is what it always was.
@@ -20,17 +21,16 @@ import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
 import {
   claimTabSetOnStartup,
   leaveDeletedSpace,
+  stepWindowSpace,
   switchSpaceAtIndex,
   switchWindowToTabSet,
 } from "@/lib/space-switch"
-import { setSpaceIndexSwitchHandler } from "@/lib/space-switch-registry"
-import { forgetSpaceRecords } from "@/lib/tab-set-backend"
 import {
-  cacheSpaceThemes,
-  isThemeColor,
-  setWindowThemeOverride,
-} from "@/lib/window-theme"
-import type { ThemeColor } from "@/lib/theme-presets"
+  setSpaceIndexSwitchHandler,
+  setSpaceStepHandler,
+} from "@/lib/space-switch-registry"
+import { forgetSpaceRecords } from "@/lib/tab-set-backend"
+import { cacheSpaceThemes, setWindowSpaceColor } from "@/lib/window-theme"
 import { currentServerKey } from "@/lib/workspace-window"
 
 export function SpacesBridge() {
@@ -98,17 +98,16 @@ export function SpacesBridge() {
 
   // ── The window's color ───────────────────────────────────────────────────
   const shown = supported === true ? spaceOfTabSet(spaces, tabSet) : null
-  const shownColor = shown?.color
-  const color: ThemeColor | null = isThemeColor(shownColor) ? shownColor : null
+  const color = shown?.color ?? null
   useEffect(() => {
-    setWindowThemeOverride(color)
+    setWindowSpaceColor(color)
   }, [color])
-  useEffect(() => () => setWindowThemeOverride(null), [])
+  useEffect(() => () => setWindowSpaceColor(null), [])
   useEffect(() => {
     if (supported == null) return
-    const colors: Record<string, ThemeColor> = {}
+    const colors: Record<string, string> = {}
     for (const space of spaces) {
-      if (!isThemeColor(space.color)) continue
+      if (!space.color) continue
       colors[space.isDefault ? "default" : `s${space.id}`] = space.color
     }
     cacheSpaceThemes(currentServerKey(), colors)
@@ -124,6 +123,13 @@ export function SpacesBridge() {
     )
     return () => setSpaceIndexSwitchHandler(null)
   }, [supported, t])
+
+  // ── ⌘⌥← / ⌘⌥→ ───────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (supported !== true) return
+    setSpaceStepHandler((delta) => stepWindowSpace(delta, { wrap: true }))
+    return () => setSpaceStepHandler(null)
+  }, [supported])
 
   return null
 }

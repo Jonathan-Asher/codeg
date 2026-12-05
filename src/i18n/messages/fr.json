@@ -707,6 +707,14 @@
         "title": "Aller à l'espace 9",
         "description": "Ouvrir l'espace 9"
       },
+      "next_space": {
+        "title": "Espace suivant",
+        "description": "Passer la fenêtre à l'espace suivant"
+      },
+      "prev_space": {
+        "title": "Espace précédent",
+        "description": "Passer la fenêtre à l'espace précédent"
+      },
       "send_message": {
         "title": "Envoyer le message",
         "description": "Envoyer le message actuel dans la zone de saisie"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "Projets clients",
     "colorLabel": "Couleur",
     "noColor": "Aucune couleur",
+    "customColor": "Couleur personnalisée",
+    "hue": "Teinte",
+    "pickColor": "Choisir une couleur…",
+    "hexLabel": "Code hexadécimal",
+    "intensityLabel": "Intensité",
+    "intensity": {
+      "subtle": "Discrète",
+      "medium": "Moyenne",
+      "vivid": "Vive"
+    },
+    "colors": {
+      "red": "Rouge",
+      "orange": "Orange",
+      "amber": "Ambre",
+      "yellow": "Jaune",
+      "lime": "Citron vert",
+      "green": "Vert",
+      "teal": "Sarcelle",
+      "cyan": "Cyan",
+      "sky": "Bleu ciel",
+      "blue": "Bleu",
+      "indigo": "Indigo",
+      "violet": "Violet",
+      "purple": "Pourpre",
+      "magenta": "Magenta",
+      "pink": "Rose",
+      "brown": "Marron",
+      "slate": "Ardoise",
+      "graphite": "Graphite"
+    },
     "iconLabel": "Emoji",
     "iconPlaceholder": "🙂",
     "noIcon": "Aucun",

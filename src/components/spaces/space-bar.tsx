@@ -8,7 +8,7 @@
  * Hidden against a server without spaces.
  */
 
-import { useMemo } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
@@ -27,38 +27,26 @@ import {
   formatShortcutLabel,
   type ShortcutActionId,
 } from "@/lib/keyboard-shortcuts"
-import { THEME_COLOR_PREVIEW } from "@/lib/theme-presets"
-import { isThemeColor } from "@/lib/window-theme"
+import { spaceSwatchHex } from "@/lib/space-colors"
 import type { Space } from "@/lib/spaces-api"
 import { useSpacesStore, spaceOfTabSet } from "@/stores/spaces-store"
 import { useTabStore } from "@/stores/tab-store"
-import { switchWindowToSpace, switchWindowToTabSet } from "@/lib/space-switch"
-import { currentWindowId, windowHomeScope } from "@/lib/workspace-window"
+import {
+  looseSetHasTabs,
+  switchWindowToSpace,
+  switchWindowToTabSet,
+} from "@/lib/space-switch"
+import { currentWindowId } from "@/lib/workspace-window"
 import {
   confirmDeleteSpace,
   openSpaceEditor,
 } from "@/components/spaces/space-dialogs"
-import { windowTabsKey } from "@/lib/tab-set-backend"
-
-/** Whether this window's untitled set holds tabs (stored on this device). */
-function looseSetHasTabs(): boolean {
-  try {
-    const raw = localStorage.getItem(windowTabsKey(windowHomeScope()))
-    if (!raw) return false
-    const parsed = JSON.parse(raw) as { items?: unknown }
-    return Array.isArray(parsed?.items) && parsed.items.length > 0
-  } catch {
-    return false
-  }
-}
 
 const DOT =
   "relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[0.8125rem] leading-none outline-none transition-[transform,box-shadow] duration-100 hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring"
 
 function SpaceGlyph({ space }: { space: Space }) {
-  const color = isThemeColor(space.color)
-    ? THEME_COLOR_PREVIEW[space.color]
-    : null
+  const color = spaceSwatchHex(space.color)
   if (space.icon) {
     return (
       <span
@@ -89,6 +77,46 @@ function SpaceGlyph({ space }: { space: Space }) {
   )
 }
 
+interface SpaceFlash {
+  /** Bumped per switch: a new flash restarts the animation. */
+  serial: number
+  label: string
+  icon: string | null
+  /** 1: arrived from the left (a later space), -1: from the right. */
+  direction: 1 | -1
+}
+
+/** A short-lived pill naming the space the window just moved to, sliding in
+ *  from the side it came from (a swipe, ⌘⌥← / ⌘⌥→, ⌃1–9, a click). */
+function SpaceFlashPill({
+  flash,
+  onDone,
+}: {
+  flash: SpaceFlash
+  onDone: () => void
+}) {
+  useEffect(() => {
+    const timer = window.setTimeout(onDone, 1200)
+    return () => window.clearTimeout(timer)
+  }, [flash.serial, onDone])
+  return (
+    <div
+      key={flash.serial}
+      aria-hidden="true"
+      data-space-flash
+      className="space-flash pointer-events-none absolute bottom-full left-2 z-10 mb-1.5 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full bg-sidebar-primary px-2.5 py-1 text-xs font-medium text-sidebar-primary-foreground shadow-md"
+      style={
+        {
+          "--space-flash-from": `${flash.direction * 14}px`,
+        } as React.CSSProperties
+      }
+    >
+      {flash.icon && <span>{flash.icon}</span>}
+      <span className="truncate">{flash.label}</span>
+    </div>
+  )
+}
+
 export function SpaceBar() {
   const t = useTranslations("Spaces")
   const supported = useSpacesStore((s) => s.supported)
@@ -105,6 +133,38 @@ export function SpaceBar() {
       (tabSet.kind === "loose" || (rawTabs != null && looseSetHasTabs())),
     [windowId, tabSet, rawTabs]
   )
+
+  // Where the window is in the bar's order, to slide the flash in from the
+  // side it came from.
+  const shownKey: number | "loose" | null =
+    supported !== true
+      ? null
+      : tabSet.kind === "loose"
+        ? "loose"
+        : (spaceOfTabSet(spaces, tabSet)?.id ?? null)
+  const order = useMemo(
+    () => [
+      ...(showLoose ? ["loose" as const] : []),
+      ...spaces.map((s) => s.id),
+    ],
+    [showLoose, spaces]
+  )
+  const [lastKey, setLastKey] = useState(shownKey)
+  const [flash, setFlash] = useState<SpaceFlash | null>(null)
+  if (shownKey !== lastKey) {
+    setLastKey(shownKey)
+    if (lastKey != null && shownKey != null) {
+      const space =
+        shownKey === "loose" ? null : spaces.find((s) => s.id === shownKey)
+      setFlash({
+        serial: (flash?.serial ?? 0) + 1,
+        label: space ? space.name : t("untitledWindow"),
+        icon: space?.icon ?? null,
+        direction: order.indexOf(shownKey) >= order.indexOf(lastKey) ? 1 : -1,
+      })
+    }
+  }
+  const clearFlash = useMemo(() => () => setFlash(null), [])
 
   if (supported !== true) return null
   const shown = spaceOfTabSet(spaces, tabSet)
@@ -130,121 +190,124 @@ export function SpaceBar() {
   }
 
   return (
-    <div
-      data-space-bar
-      role="toolbar"
-      aria-label={t("barLabel")}
-      className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-sidebar-border px-2 py-1.5 [scrollbar-width:none]"
-    >
-      {showLoose && windowId != null && (
-        <ContextMenu>
-          <ContextMenuTrigger asChild>
-            <button
-              type="button"
-              data-space-dot="loose"
-              data-active={tabSet.kind === "loose" || undefined}
-              aria-pressed={tabSet.kind === "loose"}
-              title={t("untitledWindow")}
-              aria-label={t("untitledWindow")}
-              onClick={() =>
-                void switchWindowToTabSet({ kind: "loose", windowId })
-              }
-              className={cn(
-                DOT,
-                "border border-dashed border-muted-foreground/60",
-                tabSet.kind === "loose" &&
-                  "ring-2 ring-primary ring-offset-1 ring-offset-sidebar"
-              )}
-            />
-          </ContextMenuTrigger>
-          <ContextMenuContent>
-            <ContextMenuItem
-              data-space-save-window
-              disabled={tabSet.kind !== "loose"}
-              onSelect={() => openSpaceEditor({ mode: "saveWindow" })}
-            >
-              {t("saveWindowAsSpace")}
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
-      )}
-      {spaces.map((space, index) => {
-        const active = shown?.id === space.id
-        const shortcutId = `switch_space_${index + 1}` as ShortcutActionId
-        const binding = index < 9 ? shortcuts[shortcutId] : undefined
-        const label = binding
-          ? `${space.name} (${formatShortcutLabel(binding, isMac)})`
-          : space.name
-        return (
-          <ContextMenu key={space.id}>
+    <div className="relative shrink-0">
+      {flash && <SpaceFlashPill flash={flash} onDone={clearFlash} />}
+      <div
+        data-space-bar
+        role="toolbar"
+        aria-label={t("barLabel")}
+        className="flex items-center gap-1 overflow-x-auto border-t border-sidebar-border px-2 py-1.5 [scrollbar-width:none]"
+      >
+        {showLoose && windowId != null && (
+          <ContextMenu>
             <ContextMenuTrigger asChild>
               <button
                 type="button"
-                data-space-dot={space.id}
-                data-active={active || undefined}
-                aria-pressed={active}
-                title={label}
-                aria-label={label}
+                data-space-dot="loose"
+                data-active={tabSet.kind === "loose" || undefined}
+                aria-pressed={tabSet.kind === "loose"}
+                title={t("untitledWindow")}
+                aria-label={t("untitledWindow")}
                 onClick={() =>
-                  void switchWindowToSpace(space).then(onElsewhere(space))
+                  void switchWindowToTabSet({ kind: "loose", windowId })
                 }
                 className={cn(
                   DOT,
-                  active &&
+                  "border border-dashed border-muted-foreground/60",
+                  tabSet.kind === "loose" &&
                     "ring-2 ring-primary ring-offset-1 ring-offset-sidebar"
                 )}
-              >
-                <SpaceGlyph space={space} />
-              </button>
+              />
             </ContextMenuTrigger>
             <ContextMenuContent>
               <ContextMenuItem
-                data-space-edit
-                onSelect={() => openSpaceEditor({ mode: "edit", space })}
+                data-space-save-window
+                disabled={tabSet.kind !== "loose"}
+                onSelect={() => openSpaceEditor({ mode: "saveWindow" })}
               >
-                {t("editSpace")}
+                {t("saveWindowAsSpace")}
               </ContextMenuItem>
-              <ContextMenuItem
-                disabled={index === 0}
-                onSelect={() => move(space, -1)}
-              >
-                {t("moveLeft")}
-              </ContextMenuItem>
-              <ContextMenuItem
-                disabled={index === spaces.length - 1}
-                onSelect={() => move(space, 1)}
-              >
-                {t("moveRight")}
-              </ContextMenuItem>
-              {!space.isDefault && (
-                <>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem
-                    data-space-delete-item
-                    variant="destructive"
-                    onSelect={() => confirmDeleteSpace(space)}
-                  >
-                    {t("deleteSpace")}
-                  </ContextMenuItem>
-                </>
-              )}
             </ContextMenuContent>
           </ContextMenu>
-        )
-      })}
-      <button
-        type="button"
-        data-space-new
-        title={t("newSpace")}
-        aria-label={t("newSpace")}
-        onClick={() => openSpaceEditor({ mode: "create" })}
-        className={cn(
-          DOT,
-          "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
         )}
-      >
-        <Plus className="size-3.5" aria-hidden="true" />
-      </button>
+        {spaces.map((space, index) => {
+          const active = shown?.id === space.id
+          const shortcutId = `switch_space_${index + 1}` as ShortcutActionId
+          const binding = index < 9 ? shortcuts[shortcutId] : undefined
+          const label = binding
+            ? `${space.name} (${formatShortcutLabel(binding, isMac)})`
+            : space.name
+          return (
+            <ContextMenu key={space.id}>
+              <ContextMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-space-dot={space.id}
+                  data-active={active || undefined}
+                  aria-pressed={active}
+                  title={label}
+                  aria-label={label}
+                  onClick={() =>
+                    void switchWindowToSpace(space).then(onElsewhere(space))
+                  }
+                  className={cn(
+                    DOT,
+                    active &&
+                      "ring-2 ring-primary ring-offset-1 ring-offset-sidebar"
+                  )}
+                >
+                  <SpaceGlyph space={space} />
+                </button>
+              </ContextMenuTrigger>
+              <ContextMenuContent>
+                <ContextMenuItem
+                  data-space-edit
+                  onSelect={() => openSpaceEditor({ mode: "edit", space })}
+                >
+                  {t("editSpace")}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  disabled={index === 0}
+                  onSelect={() => move(space, -1)}
+                >
+                  {t("moveLeft")}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  disabled={index === spaces.length - 1}
+                  onSelect={() => move(space, 1)}
+                >
+                  {t("moveRight")}
+                </ContextMenuItem>
+                {!space.isDefault && (
+                  <>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem
+                      data-space-delete-item
+                      variant="destructive"
+                      onSelect={() => confirmDeleteSpace(space)}
+                    >
+                      {t("deleteSpace")}
+                    </ContextMenuItem>
+                  </>
+                )}
+              </ContextMenuContent>
+            </ContextMenu>
+          )
+        })}
+        <button
+          type="button"
+          data-space-new
+          title={t("newSpace")}
+          aria-label={t("newSpace")}
+          onClick={() => openSpaceEditor({ mode: "create" })}
+          className={cn(
+            DOT,
+            "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground"
+          )}
+        >
+          <Plus className="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
     </div>
   )
 }

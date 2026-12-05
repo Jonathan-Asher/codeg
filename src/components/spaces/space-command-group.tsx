@@ -12,8 +12,7 @@ import { Layers } from "lucide-react"
 import { CommandGroup, CommandItem } from "@/components/ui/command"
 import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
 import { spaceOfTabSet, useSpacesStore } from "@/stores/spaces-store"
-import { THEME_COLOR_PREVIEW } from "@/lib/theme-presets"
-import { isThemeColor } from "@/lib/window-theme"
+import { spaceSwatchHex } from "@/lib/space-colors"
 import type { Space } from "@/lib/spaces-api"
 
 /** The spaces a palette query asks for: by name, or all of them when it names
@@ -74,8 +73,8 @@ export function SpaceCommandGroup({
             <Layers
               className="size-4 shrink-0"
               style={
-                isThemeColor(space.color)
-                  ? { color: THEME_COLOR_PREVIEW[space.color] }
+                space.color
+                  ? { color: spaceSwatchHex(space.color) ?? undefined }
                   : undefined
               }
             />

@@ -377,7 +377,7 @@ export function AuxPanel() {
                 draws a hairline bottom border to separate it from the tab
                 content — both are `[data-workspace-bg="on"]`-gated, so
                 off-image is unchanged. */}
-            <div className="flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3">
+            <div className="space-chrome flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3">
               <h2
                 data-tauri-drag-region
                 className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold"

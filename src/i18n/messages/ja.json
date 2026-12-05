@@ -707,6 +707,14 @@
         "title": "スペース 9 に切り替え",
         "description": "9 番目のスペースに移動"
       },
+      "next_space": {
+        "title": "次のスペース",
+        "description": "ウィンドウを次のスペースに切り替え"
+      },
+      "prev_space": {
+        "title": "前のスペース",
+        "description": "ウィンドウを前のスペースに切り替え"
+      },
       "send_message": {
         "title": "メッセージを送信",
         "description": "入力欄のメッセージを送信する"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "クライアント案件",
     "colorLabel": "カラー",
     "noColor": "カラーなし",
+    "customColor": "カスタムカラー",
+    "hue": "色相",
+    "pickColor": "色を選択…",
+    "hexLabel": "16 進コード",
+    "intensityLabel": "強さ",
+    "intensity": {
+      "subtle": "控えめ",
+      "medium": "標準",
+      "vivid": "鮮やか"
+    },
+    "colors": {
+      "red": "レッド",
+      "orange": "オレンジ",
+      "amber": "アンバー",
+      "yellow": "イエロー",
+      "lime": "ライム",
+      "green": "グリーン",
+      "teal": "ティール",
+      "cyan": "シアン",
+      "sky": "スカイ",
+      "blue": "ブルー",
+      "indigo": "インディゴ",
+      "violet": "バイオレット",
+      "purple": "パープル",
+      "magenta": "マゼンタ",
+      "pink": "ピンク",
+      "brown": "ブラウン",
+      "slate": "スレート",
+      "graphite": "グラファイト"
+    },
     "iconLabel": "絵文字",
     "iconPlaceholder": "🙂",
     "noIcon": "なし",

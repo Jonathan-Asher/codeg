@@ -1291,6 +1291,9 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         )
         return
       }
+      // A chord is a shortcut (⌘⌥← / ⌘⌥→ step through spaces), not a move
+      // along the strip.
+      if (event.metaKey || event.ctrlKey || event.altKey) return
       switch (event.key) {
         case "ArrowRight":
           go(at + 1)

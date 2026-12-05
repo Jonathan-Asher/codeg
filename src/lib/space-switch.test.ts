@@ -96,6 +96,8 @@ import {
   leaveDeletedSpace,
   moveTabsToSpace,
   saveWindowAsSpace,
+  spaceBarTabSets,
+  stepWindowSpace,
   switchSpaceAtIndex,
   switchWindowToSpace,
   switchWindowToTabSet,
@@ -327,6 +329,81 @@ describe("switching a window to a space", () => {
     await vi.waitFor(() =>
       expect(currentTabSet()).toEqual({ kind: "space", spaceId: 7 })
     )
+  })
+})
+
+describe("stepping through the space bar (⌘⌥← / ⌘⌥→, the swipe)", () => {
+  const three = () =>
+    useSpacesStore
+      .getState()
+      .applyList([
+        spaceRow(1, { isDefault: true, sortOrder: 0 }),
+        spaceRow(7, { sortOrder: 1 }),
+        spaceRow(9, { sortOrder: 2 }),
+      ])
+
+  it("goes to the next and the previous space, in bar order", async () => {
+    await hydrate()
+    expect(stepWindowSpace(1, { wrap: true })).toBe(false)
+    three()
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 7 })
+    )
+    expect(stepWindowSpace(-1, { wrap: false })).toBe(true)
+    await vi.waitFor(() => expect(currentTabSet()).toEqual({ kind: "default" }))
+  })
+
+  it("goes round from either end only when asked to (the keys, not the swipe)", async () => {
+    await hydrate()
+    three()
+    expect(stepWindowSpace(-1, { wrap: false })).toBe(false)
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(stepWindowSpace(-1, { wrap: true })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 9 })
+    )
+    expect(stepWindowSpace(1, { wrap: false })).toBe(false)
+  })
+
+  it("walks on from where a step is heading when pressed again quickly", async () => {
+    await hydrate()
+    three()
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 9 })
+    )
+  })
+
+  it("passes over a space another window shows", async () => {
+    presence("workspace-4", "s7")
+    await hydrate()
+    three()
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 9 })
+    )
+    // Nothing free that way.
+    presence("workspace-5", "default")
+    expect(stepWindowSpace(-1, { wrap: false })).toBe(false)
+  })
+
+  it("puts an extra window's untitled set first, as the bar does", async () => {
+    asWindow("/workspace?win=12", 12)
+    await hydrate()
+    three()
+    expect(spaceBarTabSets()).toEqual([
+      { kind: "loose", windowId: 12 },
+      { kind: "default" },
+      { kind: "space", spaceId: 7 },
+      { kind: "space", spaceId: 9 },
+    ])
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() => expect(currentTabSet()).toEqual({ kind: "default" }))
+    // Back: the untitled set is still in the bar while the window is away,
+    // as long as it holds tabs; an empty one drops out.
+    expect(spaceBarTabSets()[0]).toEqual({ kind: "default" })
   })
 })
 

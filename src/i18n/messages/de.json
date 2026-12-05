@@ -707,6 +707,14 @@
         "title": "Zu Space 9 wechseln",
         "description": "Zum 9. Space springen"
       },
+      "next_space": {
+        "title": "Nächster Space",
+        "description": "Das Fenster zum nächsten Space wechseln"
+      },
+      "prev_space": {
+        "title": "Vorheriger Space",
+        "description": "Das Fenster zum vorherigen Space wechseln"
+      },
       "send_message": {
         "title": "Nachricht senden",
         "description": "Die aktuelle Nachricht im Eingabefeld senden"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "Kundenprojekte",
     "colorLabel": "Farbe",
     "noColor": "Keine Farbe",
+    "customColor": "Eigene Farbe",
+    "hue": "Farbton",
+    "pickColor": "Farbe wählen…",
+    "hexLabel": "Hex-Code",
+    "intensityLabel": "Intensität",
+    "intensity": {
+      "subtle": "Dezent",
+      "medium": "Mittel",
+      "vivid": "Kräftig"
+    },
+    "colors": {
+      "red": "Rot",
+      "orange": "Orange",
+      "amber": "Bernstein",
+      "yellow": "Gelb",
+      "lime": "Limette",
+      "green": "Grün",
+      "teal": "Petrol",
+      "cyan": "Cyan",
+      "sky": "Himmelblau",
+      "blue": "Blau",
+      "indigo": "Indigo",
+      "violet": "Violett",
+      "purple": "Lila",
+      "magenta": "Magenta",
+      "pink": "Rosa",
+      "brown": "Braun",
+      "slate": "Schiefer",
+      "graphite": "Graphit"
+    },
     "iconLabel": "Emoji",
     "iconPlaceholder": "🙂",
     "noIcon": "Keins",

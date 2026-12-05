@@ -707,6 +707,14 @@
         "title": "Ir para o espaço 9",
         "description": "Saltar para o espaço 9"
       },
+      "next_space": {
+        "title": "Próximo espaço",
+        "description": "Mudar a janela para o próximo espaço"
+      },
+      "prev_space": {
+        "title": "Espaço anterior",
+        "description": "Mudar a janela para o espaço anterior"
+      },
       "send_message": {
         "title": "Enviar mensagem",
         "description": "Enviar a mensagem atual na caixa de entrada"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "Trabalho de clientes",
     "colorLabel": "Cor",
     "noColor": "Sem cor",
+    "customColor": "Cor personalizada",
+    "hue": "Matiz",
+    "pickColor": "Escolher uma cor…",
+    "hexLabel": "Código hex",
+    "intensityLabel": "Intensidade",
+    "intensity": {
+      "subtle": "Suave",
+      "medium": "Média",
+      "vivid": "Vibrante"
+    },
+    "colors": {
+      "red": "Vermelho",
+      "orange": "Laranja",
+      "amber": "Âmbar",
+      "yellow": "Amarelo",
+      "lime": "Lima",
+      "green": "Verde",
+      "teal": "Verde-azulado",
+      "cyan": "Ciano",
+      "sky": "Azul-celeste",
+      "blue": "Azul",
+      "indigo": "Índigo",
+      "violet": "Violeta",
+      "purple": "Roxo",
+      "magenta": "Magenta",
+      "pink": "Rosa",
+      "brown": "Marrom",
+      "slate": "Ardósia",
+      "graphite": "Grafite"
+    },
     "iconLabel": "Emoji",
     "iconPlaceholder": "🙂",
     "noIcon": "Nenhum",

@@ -32,12 +32,8 @@ import {
 import { Input } from "@/components/ui/input"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { cn } from "@/lib/utils"
-import {
-  THEME_COLOR_PREVIEW,
-  THEME_COLORS,
-  type ThemeColor,
-} from "@/lib/theme-presets"
-import { isThemeColor } from "@/lib/window-theme"
+import { previewWindowSpaceColor } from "@/lib/window-theme"
+import { SpaceColorPicker } from "@/components/spaces/space-color-picker"
 import { listSpaceTabs, type Space } from "@/lib/spaces-api"
 import { useSpacesStore } from "@/stores/spaces-store"
 import { useTabStore } from "@/stores/tab-store"
@@ -147,13 +143,25 @@ function SpaceEditorForm({
   const ime = useImeGuard()
   const editing = request.mode === "edit" ? request.space : null
   const [name, setName] = useState(editing?.name ?? "")
-  const editingColor = editing?.color
-  const [color, setColor] = useState<ThemeColor | null>(
-    isThemeColor(editingColor) ? editingColor : null
-  )
+  const [color, setColor] = useState<string | null>(editing?.color ?? null)
   const [icon, setIcon] = useState(editing?.icon ?? "")
   const [busy, setBusy] = useState(false)
   const trimmed = name.trim()
+
+  // The window wears the color being picked when it will show this space:
+  // a new space (the window moves to it), this window saved as one, or the
+  // space on screen. Closing the editor puts the space's own color back.
+  const tabSet = useCurrentTabSet()
+  const previewHere =
+    request.mode !== "edit" ||
+    (request.space.isDefault
+      ? tabSet.kind === "default"
+      : tabSet.kind === "space" && tabSet.spaceId === request.space.id)
+  useEffect(() => {
+    if (!previewHere) return
+    previewWindowSpaceColor(color)
+  }, [previewHere, color])
+  useEffect(() => () => previewWindowSpaceColor(undefined), [])
 
   const submit = async () => {
     if (!trimmed || busy) return
@@ -220,39 +228,7 @@ function SpaceEditorForm({
         </label>
         <div className="flex flex-col gap-1.5 text-sm">
           <span className="text-muted-foreground">{t("colorLabel")}</span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              aria-label={t("noColor")}
-              title={t("noColor")}
-              aria-pressed={color == null}
-              onClick={() => setColor(null)}
-              className={cn(
-                "flex size-6 items-center justify-center rounded-full border border-dashed border-muted-foreground/50 text-[0.625rem] text-muted-foreground",
-                "outline-none ring-offset-2 ring-offset-background",
-                color == null && "ring-2 ring-foreground/60"
-              )}
-            >
-              ∅
-            </button>
-            {THEME_COLORS.map((option) => (
-              <button
-                key={option}
-                type="button"
-                aria-label={option}
-                title={option}
-                aria-pressed={color === option}
-                data-space-color={option}
-                onClick={() => setColor(option)}
-                className={cn(
-                  "size-6 rounded-full outline-none ring-offset-2 ring-offset-background",
-                  "transition-transform duration-100 hover:scale-110",
-                  color === option && "ring-2 ring-foreground/60"
-                )}
-                style={{ backgroundColor: THEME_COLOR_PREVIEW[option] }}
-              />
-            ))}
-          </div>
+          <SpaceColorPicker value={color} onChange={setColor} />
         </div>
         <div className="flex flex-col gap-1.5 text-sm">
           <span className="text-muted-foreground">{t("iconLabel")}</span>

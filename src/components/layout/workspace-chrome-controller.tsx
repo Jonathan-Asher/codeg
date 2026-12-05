@@ -38,7 +38,7 @@ import {
   pickNumberedTabId,
   withoutCtrlBindings,
 } from "@/lib/keyboard-shortcuts"
-import { switchSpaceByIndex } from "@/lib/space-switch-registry"
+import { stepSpace, switchSpaceByIndex } from "@/lib/space-switch-registry"
 import {
   CLOSE_SHORTCUT_EVENT,
   closeShortcutOrigin,
@@ -441,6 +441,14 @@ export function WorkspaceChromeController() {
       // installed, or does not switch, the key goes on as if unbound.
       const spaceIndex = numberedSpaceIndexFromEvent(e, shortcuts)
       if (spaceIndex !== null && switchSpaceByIndex(spaceIndex)) {
+        e.preventDefault()
+        return
+      }
+      const isNextSpace = matchShortcutEvent(e, shortcuts.next_space)
+      if (
+        (isNextSpace || matchShortcutEvent(e, shortcuts.prev_space)) &&
+        stepSpace(isNextSpace ? 1 : -1)
+      ) {
         e.preventDefault()
         return
       }
