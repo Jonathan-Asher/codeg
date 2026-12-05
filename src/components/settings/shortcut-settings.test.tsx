@@ -116,4 +116,21 @@ describe("ShortcutSettings conflicts", () => {
     expect(readShortcutSettings().toggle_search).toBe("mod+f")
     expect(readShortcutSettings().search_settings).toBe("mod+f")
   })
+
+  it("says in the desktop app that shortcuts are this app's, in every window", () => {
+    const { unmount } = renderPage()
+    // A browser on a server has no other windows to speak of.
+    expect(screen.queryByTestId("shortcuts-local-note")).toBeNull()
+    unmount()
+
+    Reflect.set(window, "__TAURI_INTERNALS__", {})
+    try {
+      renderPage()
+      expect(screen.getByTestId("shortcuts-local-note")).toHaveTextContent(
+        /^Shortcuts belong to the app on this (Mac|computer), not to a server/
+      )
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__")
+    }
+  })
 })
