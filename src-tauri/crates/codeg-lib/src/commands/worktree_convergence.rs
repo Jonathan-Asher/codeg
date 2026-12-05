@@ -18,8 +18,7 @@ use crate::db::service::{conversation_service, folder_service, tab_service};
 use crate::db::AppDatabase;
 use crate::web::event_bridge::EventEmitter;
 use crate::web::event_bridge::{
-    emit_event, ConversationsBulkChanged, TabsChanged, CONVERSATIONS_BULK_CHANGED_EVENT,
-    TABS_CHANGED_EVENT,
+    emit_event, ConversationsBulkChanged, CONVERSATIONS_BULK_CHANGED_EVENT,
 };
 
 /// What [`converge_db`] did, for the caller's bookkeeping and [`announce`].
@@ -62,19 +61,7 @@ pub(crate) async fn converge_db(
     });
 
     match tab_service::delete_folder_tabs_and_bump(&db.conn, wt_id).await {
-        Ok(inv) => {
-            if let Some(tabs) = inv.emit {
-                emit_event(
-                    emitter,
-                    TABS_CHANGED_EVENT,
-                    TabsChanged {
-                        version: inv.version,
-                        origin: "server".to_string(),
-                        tabs,
-                    },
-                );
-            }
-        }
+        Ok(inv) => crate::commands::conversations::emit_tab_invalidation(emitter, inv),
         Err(e) => tracing::warn!("[worktree] tab cleanup failed for folder {wt_id}: {e}"),
     }
 

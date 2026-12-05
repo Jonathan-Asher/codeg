@@ -711,16 +711,7 @@ async fn wait_until_unregistered(env: &MoveEnv, session_id: &str) -> bool {
 async fn follow_up(db: &AppDatabase, emitter: &EventEmitter, ids: &[i32], folder_id: i32) {
     let conn = &db.conn;
     match tab_service::move_conversation_tabs_and_bump(conn, ids, folder_id).await {
-        Ok(moved) => {
-            if let Some(tabs) = moved.emit {
-                crate::commands::conversations::emit_tabs_changed(
-                    emitter,
-                    moved.version,
-                    tabs,
-                    "server".to_string(),
-                );
-            }
-        }
+        Ok(moved) => crate::commands::conversations::emit_tab_invalidation(emitter, moved),
         Err(e) => tracing::error!("[session-move] tabs not re-filed: {e}"),
     }
     if let Err(e) =

@@ -852,26 +852,16 @@ pub async fn remove_folder_from_workspace_core(
         .await
         .map_err(AppCommandError::from)?;
 
-    // Atomically drop this folder's open tabs + bump the version (always, as a
-    // barrier so a concurrent stale save can't resurrect them) + snapshot, in one
-    // transaction. Broadcast the new set only when a persisted tab actually
-    // changed (sentinel origin "server" so every client applies it); a zero-row
-    // removal just advances the barrier — an in-flight saver reconciles via its
-    // rejected CAS.
+    // Atomically drop this folder's open tabs in every space + bump every
+    // space's version (always, as a barrier so a concurrent stale save can't
+    // resurrect them) + snapshot, in one transaction. Broadcast a space's new
+    // set only when one of its persisted tabs actually changed (sentinel origin
+    // "server" so every client applies it); a zero-row removal just advances
+    // the barrier — an in-flight saver reconciles via its rejected CAS.
     let inv = tab_service::delete_folder_tabs_and_bump(&db.conn, folder_id)
         .await
         .map_err(AppCommandError::from)?;
-    if let Some(tabs) = inv.emit {
-        crate::web::event_bridge::emit_event(
-            emitter,
-            crate::web::event_bridge::TABS_CHANGED_EVENT,
-            crate::web::event_bridge::TabsChanged {
-                version: inv.version,
-                origin: "server".to_string(),
-                tabs,
-            },
-        );
-    }
+    crate::commands::conversations::emit_tab_invalidation(emitter, inv);
 
     if let Some(path) = folder_path {
         crate::office_watch::stop_office_watches_under_root(&path);

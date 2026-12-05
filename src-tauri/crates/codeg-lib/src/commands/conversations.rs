@@ -3109,6 +3109,26 @@ pub(crate) fn emit_tabs_changed(
     );
 }
 
+/// Broadcast what a server-side tab invalidation changed, with the sentinel
+/// origin `"server"` so every client applies it: the Default space's set on
+/// `tabs://changed` (the only tab channel clients predating spaces read), and
+/// each other space whose rows changed on `space-tabs://changed`. A space with
+/// no changed row gets nothing; its version still moved as a barrier.
+pub(crate) fn emit_tab_invalidation(emitter: &EventEmitter, inv: tab_service::TabInvalidation) {
+    if let Some(tabs) = inv.emit {
+        emit_tabs_changed(emitter, inv.version, tabs, "server".to_string());
+    }
+    for space in inv.spaces {
+        crate::commands::spaces::emit_space_tabs_changed(
+            emitter,
+            space.space_id,
+            space.version,
+            space.tabs,
+            "server".to_string(),
+        );
+    }
+}
+
 /// Invalidate any open tabs pointing at a just-deleted conversation. Conversation
 /// deletion is a SOFT delete, so the FK CASCADE never removes the tab row — we do
 /// it explicitly. The tab version is ALWAYS advanced as a barrier (so a
@@ -3123,11 +3143,7 @@ pub(crate) async fn cleanup_tabs_for_deleted_conversation(
     conversation_id: i32,
 ) {
     match tab_service::delete_conversation_tabs_and_bump(conn, conversation_id).await {
-        Ok(inv) => {
-            if let Some(tabs) = inv.emit {
-                emit_tabs_changed(emitter, inv.version, tabs, "server".to_string());
-            }
-        }
+        Ok(inv) => emit_tab_invalidation(emitter, inv),
         Err(e) => tracing::error!(
             "[conversations] tab cleanup failed (delete tabs for conversation {conversation_id}): {e}"
         ),
@@ -4028,11 +4044,7 @@ pub async fn move_conversations_core(
     }
     if !moved_rows.is_empty() {
         match tab_service::retarget_conversation_tabs_and_bump(conn, &moved_rows).await {
-            Ok(inv) => {
-                if let Some(tabs) = inv.emit {
-                    emit_tabs_changed(emitter, inv.version, tabs, "server".to_string());
-                }
-            }
+            Ok(inv) => emit_tab_invalidation(emitter, inv),
             Err(e) => tracing::error!("[conversations] tab retarget after move failed: {e}"),
         }
     }

@@ -448,6 +448,18 @@ pub fn build_router_with_srn(
             "/save_opened_tabs",
             post(handlers::conversations::save_opened_tabs),
         )
+        // ─── Spaces (named tab sets; the Default space is the opened-tabs set) ───
+        .route("/list_spaces", post(handlers::spaces::list_spaces))
+        .route("/create_space", post(handlers::spaces::create_space))
+        .route("/update_space", post(handlers::spaces::update_space))
+        .route("/reorder_spaces", post(handlers::spaces::reorder_spaces))
+        .route("/delete_space", post(handlers::spaces::delete_space))
+        .route("/list_space_tabs", post(handlers::spaces::list_space_tabs))
+        .route("/save_space_tabs", post(handlers::spaces::save_space_tabs))
+        .route(
+            "/append_space_tabs",
+            post(handlers::spaces::append_space_tabs),
+        )
         .route(
             "/import_local_conversations",
             post(handlers::conversations::import_local_conversations),
