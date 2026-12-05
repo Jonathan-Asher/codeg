@@ -1158,6 +1158,111 @@
   --activity-accent: oklch(0.8 0.111 293.009);
 }
 
+/* ===========================================================================
+   Space tint: a window showing a space with a color (src/lib/window-theme.ts,
+   colors from src/lib/space-colors.ts). The page writes the tint on <html> as
+   `--space-l-*` (light mode) and `--space-d-*` (dark), and sets
+   `data-space-tint`. Here they become the window's frame — sidebar, tab
+   strips and status bar, the `space-chrome` rows — and its accent: buttons,
+   focus rings, the sidebar's selected row, menus' hover, selection, the
+   timeline's accent. The content keeps the global theme's background, so
+   folder colors and tab-group colors read as they always do.
+
+   `[data-theme]` lifts these over every preset's `.dark` rule (0,2,0). A
+   custom theme's tokens (inline on <html>) still win, as they do over the
+   presets.
+   ========================================================================= */
+:root[data-space-tint][data-theme] {
+  --space-frame: var(--space-l-frame);
+  --space-frame-accent: var(--space-l-frame-accent);
+  --space-frame-border: var(--space-l-frame-border);
+  --space-primary: var(--space-l-primary);
+  --space-primary-foreground: var(--space-l-primary-foreground);
+  --space-ring: var(--space-l-ring);
+  --space-accent: var(--space-l-accent);
+  --space-activity: var(--space-l-activity);
+  --space-selection: var(--space-l-selection);
+
+  --primary: var(--space-primary);
+  --primary-foreground: var(--space-primary-foreground);
+  --ring: var(--space-ring);
+  --accent: var(--space-accent);
+  --activity-accent: var(--space-activity);
+  --sidebar: var(--space-frame);
+  --sidebar-accent: var(--space-frame-accent);
+  --sidebar-border: var(--space-frame-border);
+  --sidebar-primary: var(--space-primary);
+  --sidebar-primary-foreground: var(--space-primary-foreground);
+  --sidebar-ring: var(--space-ring);
+}
+:root.dark[data-space-tint][data-theme] {
+  --space-frame: var(--space-d-frame);
+  --space-frame-accent: var(--space-d-frame-accent);
+  --space-frame-border: var(--space-d-frame-border);
+  --space-primary: var(--space-d-primary);
+  --space-primary-foreground: var(--space-d-primary-foreground);
+  --space-ring: var(--space-d-ring);
+  --space-accent: var(--space-d-accent);
+  --space-activity: var(--space-d-activity);
+  --space-selection: var(--space-d-selection);
+}
+/* The strips' `bg-muted` (and whatever inside them matches the strip) is the
+   frame. */
+:root[data-space-tint] .space-chrome {
+  --muted: var(--space-frame);
+}
+/* Before the composer's inactive-selection rule further down, which must keep
+   winning inside its decoration. */
+:root[data-space-tint] ::selection {
+  background-color: var(--space-selection);
+}
+
+/* The space bar's pill naming the space just switched to (space-bar.tsx):
+   slides in from the side the window came from, then fades. */
+@keyframes space-flash {
+  0% {
+    opacity: 0;
+    transform: translateX(var(--space-flash-from, 0));
+  }
+  14% {
+    opacity: 1;
+    transform: none;
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.space-flash {
+  animation: space-flash 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .space-flash {
+    --space-flash-from: 0;
+  }
+}
+
+/* The hue slider of the space editor's custom color (space-color-picker.tsx). */
+.space-hue-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 9999px;
+  background: white;
+  border: 2px solid oklch(0.3 0 0 / 0.45);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.3);
+}
+.space-hue-slider::-moz-range-thumb {
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 9999px;
+  background: white;
+  border: 2px solid oklch(0.3 0 0 / 0.45);
+}
+
 @theme inline {
   --font-sans: var(--font-sans);
   --color-activity-rail: var(--activity-rail);
@@ -3649,6 +3754,11 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 }
 .codeg-composer .codeg-inactive-selection::selection {
   background-color: transparent;
+}
+/* A tinted window paints the kept selection in its own selection color. */
+:root[data-space-tint] .codeg-composer .codeg-inactive-selection {
+  background-color: var(--space-selection);
+  color: inherit;
 }
 
 /* A line-leading `> ` blockquote marker, decorated by composer/quote-decoration.ts

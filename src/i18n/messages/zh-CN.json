@@ -707,6 +707,14 @@
         "title": "切换到第 9 个空间",
         "description": "跳转到第 9 个空间"
       },
+      "next_space": {
+        "title": "下一个空间",
+        "description": "将窗口切换到下一个空间"
+      },
+      "prev_space": {
+        "title": "上一个空间",
+        "description": "将窗口切换到上一个空间"
+      },
       "send_message": {
         "title": "发送消息",
         "description": "在输入框中发送当前消息"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "客户项目",
     "colorLabel": "颜色",
     "noColor": "无颜色",
+    "customColor": "自定义颜色",
+    "hue": "色相",
+    "pickColor": "选取颜色…",
+    "hexLabel": "十六进制代码",
+    "intensityLabel": "强度",
+    "intensity": {
+      "subtle": "柔和",
+      "medium": "适中",
+      "vivid": "鲜艳"
+    },
+    "colors": {
+      "red": "红色",
+      "orange": "橙色",
+      "amber": "琥珀色",
+      "yellow": "黄色",
+      "lime": "青柠色",
+      "green": "绿色",
+      "teal": "蓝绿色",
+      "cyan": "青色",
+      "sky": "天蓝色",
+      "blue": "蓝色",
+      "indigo": "靛蓝色",
+      "violet": "紫罗兰色",
+      "purple": "紫色",
+      "magenta": "品红色",
+      "pink": "粉色",
+      "brown": "棕色",
+      "slate": "石板灰",
+      "graphite": "石墨灰"
+    },
     "iconLabel": "表情",
     "iconPlaceholder": "🙂",
     "noIcon": "无",

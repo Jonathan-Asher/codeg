@@ -26,7 +26,9 @@
 //! any other window.
 //!
 //! The Window menu opens a new window of the key window's workspace (⇧⌘N),
-//! with tabs of its own; macOS lists every window there by its title.
+//! with tabs of its own; macOS lists every window there by its title. A
+//! window showing a colored space gets a dot of that color on its entry
+//! ([`paint_window_marks`]); the space's name already leads the title.
 //!
 //! The Window menu also opens the local workspace (`main`), which a launch
 //! that brings back only remote workspaces leaves hidden. The menu bar is
@@ -36,11 +38,14 @@
 //! Windows and Linux have no application menu, so nothing there turns an
 //! unclaimed Ctrl+W into closing the window.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 
 use objc2::rc::Retained;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSWindow};
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{NSApplication, NSImage, NSWindow};
+use objc2_foundation::{NSData, NSSize};
 use serde::Serialize;
 use tauri::menu::{
     AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
@@ -199,6 +204,83 @@ fn key_window() -> Option<Retained<NSWindow>> {
     NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()
 }
 
+/// Put a dot of its space's color on each workspace window's entry in the
+/// Window menu, and take it off the others. macOS keeps that list itself —
+/// one entry per window, by its title, targeting the window — so the entries
+/// are found by their target. Main thread only (menu events and
+/// `run_on_main_thread` are).
+pub(crate) fn paint_window_marks(app: &AppHandle) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(menu) = NSApplication::sharedApplication(mtm).windowsMenu() else {
+        return;
+    };
+    let dots = crate::commands::workspace_windows::window_dot_colors();
+    let workspace: Vec<(*mut c_void, Option<[u8; 3]>)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| is_workspace_window(label))
+        .filter_map(|(label, window)| {
+            let ptr = window.ns_window().ok()?;
+            Some((ptr, dots.get(&label).copied()))
+        })
+        .collect();
+    for index in 0..menu.numberOfItems() {
+        let Some(item) = menu.itemAtIndex(index) else {
+            continue;
+        };
+        let Some(target) = item.target() else {
+            continue;
+        };
+        let target_ptr = Retained::as_ptr(&target) as *mut c_void;
+        let Some((_, rgb)) = workspace.iter().find(|(ptr, _)| *ptr == target_ptr) else {
+            continue;
+        };
+        let dot = rgb.and_then(color_dot);
+        item.setImage(dot.as_deref());
+    }
+}
+
+thread_local! {
+    /// The dot images, by color: made once, on the main thread.
+    static DOTS: RefCell<HashMap<[u8; 3], Retained<NSImage>>> = RefCell::new(HashMap::new());
+}
+
+/// Side of a dot, in points, and the pixels it is drawn at (Retina).
+const DOT_POINTS: f64 = 10.0;
+const DOT_PIXELS: u32 = 20;
+
+fn color_dot(rgb: [u8; 3]) -> Option<Retained<NSImage>> {
+    if let Some(known) = DOTS.with(|dots| dots.borrow().get(&rgb).cloned()) {
+        return Some(known);
+    }
+    let png = dot_png(rgb)?;
+    let data = NSData::with_bytes(&png);
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    image.setSize(NSSize::new(DOT_POINTS, DOT_POINTS));
+    DOTS.with(|dots| dots.borrow_mut().insert(rgb, image.clone()));
+    Some(image)
+}
+
+/// A filled circle of `rgb`, edges smoothed, on a transparent square: PNG.
+fn dot_png(rgb: [u8; 3]) -> Option<Vec<u8>> {
+    let size = DOT_PIXELS;
+    let center = size as f64 / 2.0;
+    let radius = center - 1.0;
+    let image = image::RgbaImage::from_fn(size, size, |x, y| {
+        let dx = x as f64 + 0.5 - center;
+        let dy = y as f64 + 0.5 - center;
+        let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+        image::Rgba([rgb[0], rgb[1], rgb[2], (coverage * 255.0).round() as u8])
+    });
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
+}
+
 fn close_shortcut(app: &AppHandle) {
     let Some(key) = key_window() else {
         return;
@@ -241,6 +323,19 @@ fn focused_surface(_window: &NSWindow) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_dot_is_a_solid_circle_of_its_color() {
+        for rgb in [[0x42, 0x85, 0xf4], [0, 0, 0], [0xff, 0xff, 0xff]] {
+            let png = dot_png(rgb).expect("encoded");
+            let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), (DOT_PIXELS, DOT_PIXELS));
+            // Solid in the middle, clear in the corners.
+            let middle = decoded.get_pixel(DOT_PIXELS / 2, DOT_PIXELS / 2);
+            assert_eq!(middle.0, [rgb[0], rgb[1], rgb[2], 255], "{rgb:?}");
+            assert_eq!(decoded.get_pixel(0, 0)[3], 0, "{rgb:?}");
+        }
+    }
 
     #[test]
     fn workspace_windows_are_main_and_remote_workspaces() {

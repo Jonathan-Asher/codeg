@@ -707,6 +707,14 @@
         "title": "Switch to Space 9",
         "description": "Jump to space 9"
       },
+      "next_space": {
+        "title": "Next Space",
+        "description": "Switch the window to the next space"
+      },
+      "prev_space": {
+        "title": "Previous Space",
+        "description": "Switch the window to the previous space"
+      },
       "send_message": {
         "title": "Send Message",
         "description": "Send the current message in the input box"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "Client work",
     "colorLabel": "Color",
     "noColor": "No color",
+    "customColor": "Custom color",
+    "hue": "Hue",
+    "pickColor": "Pick a color…",
+    "hexLabel": "Hex code",
+    "intensityLabel": "Intensity",
+    "intensity": {
+      "subtle": "Subtle",
+      "medium": "Medium",
+      "vivid": "Vivid"
+    },
+    "colors": {
+      "red": "Red",
+      "orange": "Orange",
+      "amber": "Amber",
+      "yellow": "Yellow",
+      "lime": "Lime",
+      "green": "Green",
+      "teal": "Teal",
+      "cyan": "Cyan",
+      "sky": "Sky",
+      "blue": "Blue",
+      "indigo": "Indigo",
+      "violet": "Violet",
+      "purple": "Purple",
+      "magenta": "Magenta",
+      "pink": "Pink",
+      "brown": "Brown",
+      "slate": "Slate",
+      "graphite": "Graphite"
+    },
     "iconLabel": "Emoji",
     "iconPlaceholder": "🙂",
     "noIcon": "None",

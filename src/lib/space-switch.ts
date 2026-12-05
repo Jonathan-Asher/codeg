@@ -18,13 +18,18 @@ import {
   useTabStore,
 } from "@/stores/tab-store"
 import { folderScope, useFolderTabsStore } from "@/stores/folder-tabs-store"
-import { tabSetOfSpace, useSpacesStore } from "@/stores/spaces-store"
+import {
+  tabSetOfSpace,
+  useSpacesStore,
+  wasSpaceListed,
+} from "@/stores/spaces-store"
 import { appendSpaceTabs, saveSpaceTabs, type Space } from "@/lib/spaces-api"
 import {
   forgetSpaceRecords,
   forgetWindowRecords,
   loadTabSet,
   windowRecordKeys,
+  windowTabsKey,
 } from "@/lib/tab-set-backend"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import { windowShowingTabSet } from "@/lib/window-registry"
@@ -39,6 +44,7 @@ import {
   spaceScope,
   tabSetKey,
   tabSetScope,
+  windowHomeScope,
   type TabSetRef,
 } from "@/lib/workspace-window"
 import type { OpenedTab } from "@/lib/types"
@@ -214,11 +220,25 @@ export async function claimTabSetOnStartup(): Promise<void> {
  * Default space when no other window shows it, else to this window's loose
  * set (an extra window), else to the Default space anyway (a primary window
  * has no set of its own). This device's records of the space go too.
+ *
+ * A space that was never in a list this window had is one the window opened
+ * on although it was gone already: restored onto it after a quit, or named
+ * by a link. The window then goes back to its own set — the Default space for
+ * a primary window, its loose set for an extra one — as if it had never
+ * been on a space.
  */
 export async function leaveDeletedSpace(spaceId: number): Promise<void> {
   forgetSpaceRecords(currentServerKey(), spaceId)
   const ref = currentTabSet()
   if (ref.kind !== "space" || ref.spaceId !== spaceId) return
+  if (!wasSpaceListed(spaceId)) {
+    const windowId = currentWindowId()
+    await switchWindowToTabSet(
+      windowId != null ? { kind: "loose", windowId } : { kind: "default" },
+      { flush: false, focusOwner: false, force: true }
+    )
+    return
+  }
   const outcome = await switchWindowToTabSet(
     { kind: "default" },
     { flush: false, focusOwner: false }
@@ -344,7 +364,98 @@ export function switchSpaceAtIndex(
   return true
 }
 
+/** Whether this window's untitled set holds tabs (stored on this device). */
+export function looseSetHasTabs(): boolean {
+  try {
+    const raw = localStorage.getItem(windowTabsKey(windowHomeScope()))
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as { items?: unknown }
+    return Array.isArray(parsed?.items) && parsed.items.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** The sets the space bar shows, in its order: this window's untitled set
+ *  when it is on screen or holds tabs (an extra window), then the server's
+ *  spaces. Empty against a server without spaces. */
+export function spaceBarTabSets(): TabSetRef[] {
+  const { supported, spaces } = useSpacesStore.getState()
+  if (!supported) return []
+  const refs: TabSetRef[] = []
+  const windowId = currentWindowId()
+  if (
+    windowId != null &&
+    (currentTabSet().kind === "loose" || looseSetHasTabs())
+  ) {
+    refs.push({ kind: "loose", windowId })
+  }
+  for (const space of spaces) refs.push(tabSetOfSpace(space))
+  return refs
+}
+
+/** Where the last step is heading while its switch is under way, so steps
+ *  pressed in quick succession walk on from there. */
+let stepping: TabSetRef | null = null
+/** The last step's switch, settled once it is done (or gave up). */
+let lastStep: Promise<void> = Promise.resolve()
+
+/** Settles once the switch of the last step is done. */
+export function spaceStepSettled(): Promise<void> {
+  return lastStep
+}
+
+/**
+ * Show the next (1) or previous (-1) set of the space bar: ⌘⌥→ / ⌘⌥← (which
+ * go round from the last to the first, `wrap`) and the sidebar swipe (which
+ * stops at either end). A space another window shows is passed over: a step
+ * never moves you to another window. False when there is nowhere to go.
+ */
+export function stepWindowSpace(
+  delta: 1 | -1,
+  { wrap }: { wrap: boolean }
+): boolean {
+  const refs = spaceBarTabSets()
+  const n = refs.length
+  if (n < 2) return false
+  const from = stepping ?? currentTabSet()
+  const at = refs.findIndex((ref) => sameTabSet(ref, from))
+  if (at < 0) return false
+  const serverKey = currentServerKey()
+  const candidates: TabSetRef[] = []
+  for (let i = 1; i < n; i++) {
+    let index = at + delta * i
+    if (wrap) index = ((index % n) + n) % n
+    else if (index < 0 || index >= n) break
+    const ref = refs[index]
+    if (
+      ref.kind === "loose" ||
+      !windowShowingTabSet(serverKey, tabSetKey(ref))
+    ) {
+      candidates.push(ref)
+    }
+  }
+  if (candidates.length === 0) return false
+  const target = candidates[0]
+  stepping = target
+  lastStep = (async () => {
+    // The desktop's claims can know of a window the bus has not heard from
+    // yet: then on to the next one.
+    for (const ref of candidates) {
+      const outcome = await switchWindowToTabSet(ref, { focusOwner: false })
+      if (outcome.kind !== "elsewhere" && outcome.kind !== "unavailable") break
+    }
+  })()
+    .catch(() => {})
+    .finally(() => {
+      if (stepping === target) stepping = null
+    })
+  return true
+}
+
 /** Test-only. */
 export function __resetSpaceSwitchForTests(): void {
   queue = Promise.resolve()
+  stepping = null
+  lastStep = Promise.resolve()
 }

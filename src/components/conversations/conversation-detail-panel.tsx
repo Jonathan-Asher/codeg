@@ -5234,7 +5234,7 @@ export function ConversationDetailPanel() {
             takes over the unsplit strip's maximize/restore button — the
             column has one, so only one strip may carry it. */}
         {isSplit && (
-          <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+          <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg space-chrome">
             {touchesLeft && <SplitStripCornerReserve side="left" />}
             <TabBar groupId={groupId} maximizeControl={touchesRight} />
             {touchesRight && <SplitStripCornerReserve side="right" />}

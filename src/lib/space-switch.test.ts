@@ -96,6 +96,8 @@ import {
   leaveDeletedSpace,
   moveTabsToSpace,
   saveWindowAsSpace,
+  spaceBarTabSets,
+  stepWindowSpace,
   switchSpaceAtIndex,
   switchWindowToSpace,
   switchWindowToTabSet,
@@ -330,6 +332,81 @@ describe("switching a window to a space", () => {
   })
 })
 
+describe("stepping through the space bar (⌘⌥← / ⌘⌥→, the swipe)", () => {
+  const three = () =>
+    useSpacesStore
+      .getState()
+      .applyList([
+        spaceRow(1, { isDefault: true, sortOrder: 0 }),
+        spaceRow(7, { sortOrder: 1 }),
+        spaceRow(9, { sortOrder: 2 }),
+      ])
+
+  it("goes to the next and the previous space, in bar order", async () => {
+    await hydrate()
+    expect(stepWindowSpace(1, { wrap: true })).toBe(false)
+    three()
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 7 })
+    )
+    expect(stepWindowSpace(-1, { wrap: false })).toBe(true)
+    await vi.waitFor(() => expect(currentTabSet()).toEqual({ kind: "default" }))
+  })
+
+  it("goes round from either end only when asked to (the keys, not the swipe)", async () => {
+    await hydrate()
+    three()
+    expect(stepWindowSpace(-1, { wrap: false })).toBe(false)
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(stepWindowSpace(-1, { wrap: true })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 9 })
+    )
+    expect(stepWindowSpace(1, { wrap: false })).toBe(false)
+  })
+
+  it("walks on from where a step is heading when pressed again quickly", async () => {
+    await hydrate()
+    three()
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 9 })
+    )
+  })
+
+  it("passes over a space another window shows", async () => {
+    presence("workspace-4", "s7")
+    await hydrate()
+    three()
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 9 })
+    )
+    // Nothing free that way.
+    presence("workspace-5", "default")
+    expect(stepWindowSpace(-1, { wrap: false })).toBe(false)
+  })
+
+  it("puts an extra window's untitled set first, as the bar does", async () => {
+    asWindow("/workspace?win=12", 12)
+    await hydrate()
+    three()
+    expect(spaceBarTabSets()).toEqual([
+      { kind: "loose", windowId: 12 },
+      { kind: "default" },
+      { kind: "space", spaceId: 7 },
+      { kind: "space", spaceId: 9 },
+    ])
+    expect(stepWindowSpace(1, { wrap: false })).toBe(true)
+    await vi.waitFor(() => expect(currentTabSet()).toEqual({ kind: "default" }))
+    // Back: the untitled set is still in the bar while the window is away,
+    // as long as it holds tabs; an empty one drops out.
+    expect(spaceBarTabSets()[0]).toEqual({ kind: "default" })
+  })
+})
+
 describe("moving tabs to a space", () => {
   beforeEach(async () => {
     await hydrate()
@@ -390,6 +467,13 @@ describe("moving tabs to a space", () => {
 })
 
 describe("a deleted space", () => {
+  // The window had the space in its list: it was deleted while shown.
+  beforeEach(() => {
+    useSpacesStore
+      .getState()
+      .applyList([spaceRow(1, { isDefault: true }), spaceRow(3), spaceRow(4)])
+  })
+
   it("sends the window showing it to the Default space, and drops its records", async () => {
     asWindow("/workspace?space=3", null)
     localStorage.setItem(tabGroupsKey("local:s3"), "{}")
@@ -416,11 +500,53 @@ describe("a deleted space", () => {
     ).toBe(false)
   })
 
+  it("sends an extra window to the Default space when no other window shows it", async () => {
+    platform.desktop = true
+    asWindow("/workspace?win=41&space=3", 41)
+    await hydrate()
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "default" })
+  })
+
   it("leaves other windows alone", async () => {
     asWindow("/workspace?space=4", null)
     await hydrate()
     await leaveDeletedSpace(3)
     expect(currentTabSet()).toEqual({ kind: "space", spaceId: 4 })
+  })
+})
+
+describe("a space gone before the window opened on it (a restore, a link)", () => {
+  // The first list the window has does not have it.
+  beforeEach(() => {
+    useSpacesStore
+      .getState()
+      .applyList([spaceRow(1, { isDefault: true }), spaceRow(4)])
+  })
+
+  it("sends an extra window back to its own set, even with the Default space free", async () => {
+    platform.desktop = true
+    asWindow("/workspace?win=41&space=3", 41)
+    localStorage.setItem(tabGroupsKey("local:s3"), "{}")
+    await hydrate()
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "loose", windowId: 41 })
+    expect(localStorage.getItem(tabGroupsKey("local:s3"))).toBeNull()
+    expect(spacesApi.saveSpaceTabs).not.toHaveBeenCalled()
+  })
+
+  it("sends a primary window to the Default space, even while another shows it", async () => {
+    platform.desktop = true
+    asWindow("/workspace?space=3", null)
+    await hydrate()
+    platform.claim = { granted: false, owner: "workspace-7" }
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(
+      platform.shellCalls.some(
+        ([command]) => command === "focus_workspace_window"
+      )
+    ).toBe(false)
   })
 })
 

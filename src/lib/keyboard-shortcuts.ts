@@ -73,6 +73,8 @@ export type ShortcutActionId =
   | "switch_space_7"
   | "switch_space_8"
   | "switch_space_9"
+  | "next_space"
+  | "prev_space"
   | "send_message"
   | "newline_in_message"
   | "save_to_prompts"
@@ -196,6 +198,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: "switch_space_7" },
   { id: "switch_space_8" },
   { id: "switch_space_9" },
+  { id: "next_space" },
+  { id: "prev_space" },
   {
     id: "send_message",
   },
@@ -277,6 +281,8 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   switch_space_7: "workspace",
   switch_space_8: "workspace",
   switch_space_9: "workspace",
+  next_space: "workspace",
+  prev_space: "workspace",
   send_message: "composer",
   newline_in_message: "composer",
   save_to_prompts: "composer",
@@ -525,6 +531,13 @@ const SHARED_DEFAULT_SHORTCUTS: SharedDefaults = {
   switch_tab_7: "mod+7",
   switch_tab_8: "mod+8",
   switch_tab_9: "mod+9",
+  // The next / previous space of the space bar, as ⌘⌥→ / ⌘⌥← step through a
+  // browser's tabs. Nothing in a text field, the message box, the code editor
+  // or the terminal does anything with ⌘⌥ + an arrow (the terminal sends no
+  // byte for a ⌘ arrow), so the chord is free wherever focus is. Elsewhere it
+  // is Ctrl+Alt + an arrow, which some Linux desktops keep for themselves.
+  next_space: "mod+alt+arrowright",
+  prev_space: "mod+alt+arrowleft",
   send_message: "enter",
   newline_in_message: "shift+enter",
   // Put what the message box holds into the session's Prompts tab for later

@@ -22,7 +22,11 @@ import {
   setSessionLinkNotifier,
 } from "@/lib/session-link"
 import { isDesktop } from "@/lib/transport"
-import { WINDOW_ID_PARAM } from "@/lib/workspace-window"
+import { SPACE_PARAM, WINDOW_ID_PARAM } from "@/lib/workspace-window"
+import {
+  openSessionInItsSpace,
+  SPACES_LIST_WAIT_MS,
+} from "@/lib/open-session-in-space"
 import type { AgentType } from "@/lib/types"
 
 /**
@@ -49,6 +53,7 @@ export function DeepLinkBootstrap() {
     (s) => s.conversationsLoading
   )
   const { openTab } = useTabActions()
+  const tSpaces = useTranslations("Spaces")
   const ranRef = useRef(false)
 
   useEffect(() => {
@@ -67,13 +72,21 @@ export function DeepLinkBootstrap() {
 
     const clearUrl = () => {
       try {
-        // An extra window keeps the parameter that names it: a reload must
-        // come back as the same window, with its own tabs.
+        // An extra window keeps the parameter that names it, and any window
+        // the one naming the space it shows: a reload must come back as the
+        // same window, on the same tab set.
+        const kept = new URLSearchParams()
         const win = params.get(WINDOW_ID_PARAM)
+        if (win) kept.set(WINDOW_ID_PARAM, win)
+        const space = new URLSearchParams(window.location.search).get(
+          SPACE_PARAM
+        )
+        if (space) kept.set(SPACE_PARAM, space)
+        const query = kept.toString()
         window.history.replaceState(
           {},
           "",
-          win ? `/workspace?${WINDOW_ID_PARAM}=${win}` : "/workspace"
+          query ? `/workspace?${query}` : "/workspace"
         )
       } catch {
         /* ignore */
@@ -122,12 +135,22 @@ export function DeepLinkBootstrap() {
           return
         }
 
-        openTab(folderId, conversationId, rawAgent, true)
+        // In its space: the window goes there, or the window showing it
+        // brings it forward.
+        await openSessionInItsSpace(
+          { folderId, conversationId, agentType: rawAgent },
+          () => openTab(folderId, conversationId, rawAgent, true),
+          {
+            waitForSpacesMs: SPACES_LIST_WAIT_MS,
+            onElsewhere: (space) =>
+              toast(tSpaces("openElsewhere", { name: space.name })),
+          }
+        )
       } finally {
         clearUrl()
       }
     })()
-  }, [foldersHydrated, tabsHydrated, conversationsLoading, openTab])
+  }, [foldersHydrated, tabsHydrated, conversationsLoading, openTab, tSpaces])
 
   return null
 }
@@ -136,6 +159,10 @@ type FocusRequest = {
   folderId: number
   conversationId: number
   agent: AgentType
+  /** A `codeg://` link: the session opens in its space
+   *  (`open-session-in-space.ts`). The other requests open in the set on
+   *  screen, as they always have. */
+  inItsSpace?: boolean
 }
 
 /**
@@ -183,11 +210,14 @@ export function PetFocusBridge() {
   const tabsHydrated = useTabStore((s) => s.tabsHydrated)
   const { openTab } = useTabActions()
   const t = useTranslations("DeepLink")
+  const tSpaces = useTranslations("Spaces")
   // Read when a link is handled, without re-subscribing on a locale change.
   const tRef = useRef(t)
+  const tSpacesRef = useRef(tSpaces)
   useEffect(() => {
     tRef.current = t
-  }, [t])
+    tSpacesRef.current = tSpaces
+  }, [t, tSpaces])
 
   // Workspace state is read via getState() at attempt time; only the tab
   // half still needs a ref mirror (it lives in a context, not a store).
@@ -239,11 +269,31 @@ export function PetFocusBridge() {
           // open the tab directly and let its title/content hydrate. We do NOT
           // gate on the conversations list — it loads independently of folders,
           // and waiting on it (without a ready flag) would drop the request.
-          stateRef.current.openTab(
-            req.folderId,
-            req.conversationId,
-            req.agent,
-            true
+          const open = () =>
+            stateRef.current.openTab(
+              req.folderId,
+              req.conversationId,
+              req.agent,
+              true
+            )
+          if (!req.inItsSpace) {
+            open()
+            continue
+          }
+          await openSessionInItsSpace(
+            {
+              folderId: req.folderId,
+              conversationId: req.conversationId,
+              agentType: req.agent,
+            },
+            open,
+            {
+              waitForSpacesMs: SPACES_LIST_WAIT_MS,
+              onElsewhere: (space) =>
+                toast(
+                  tSpacesRef.current("openElsewhere", { name: space.name })
+                ),
+            }
           )
         }
       })
@@ -309,7 +359,7 @@ export function PetFocusBridge() {
       if (cancelled || !parked) return
       const target = await openableTarget(parked, tRef.current)
       if (cancelled || !target) return
-      pendingRef.current.push(target)
+      pendingRef.current.push({ ...target, inItsSpace: true })
       attempt()
     }
 

@@ -21,7 +21,13 @@ import {
   TOKEN_VALUE_PATTERN_SOURCE,
 } from "./custom-style"
 import { THEME_COLOR_DARK, THEME_COLOR_LIGHT } from "./theme-color"
-import { GLOBAL_THEME_ATTRIBUTE, SPACE_THEME_CACHE_KEY } from "./window-theme"
+import {
+  GLOBAL_THEME_ATTRIBUTE,
+  SPACE_THEME_CACHE_KEY,
+  SPACE_TINT_ATTRIBUTE,
+  SPACE_TINT_NAME_SOURCE,
+  SPACE_TINT_VALUE_SOURCE,
+} from "./window-theme"
 
 /**
  * Storage keys for appearance preferences.
@@ -123,9 +129,10 @@ const SCRIPT = `
 
     var storedColor = localStorage.getItem("${STORAGE_KEY_THEME_COLOR}");
     var color = VALID_COLORS.indexOf(storedColor) >= 0 ? storedColor : "neutral";
-    // A workspace window showing a space with a color paints with that one
-    // (window-theme.ts); the global color is kept beside it for the provider.
-    var spaceColor = null;
+    // A workspace window showing a space with a color wears its tint
+    // (window-theme.ts): CSS variables on <html>, over the global color.
+    document.documentElement.setAttribute("${GLOBAL_THEME_ATTRIBUTE}", color);
+    document.documentElement.setAttribute("data-theme", color);
     try {
       if (window.location.pathname.indexOf("/workspace") === 0) {
         var params = new URLSearchParams(window.location.search);
@@ -139,13 +146,24 @@ const SCRIPT = `
             : params.get("win") ? null : "default";
         if (tabSet) {
           var themes = JSON.parse(localStorage.getItem("${SPACE_THEME_CACHE_KEY}") || "{}") || {};
-          var cached = themes[serverKey + ":" + tabSet];
-          if (VALID_COLORS.indexOf(cached) >= 0) spaceColor = cached;
+          var tint = themes[serverKey + ":" + tabSet];
+          if (tint && typeof tint === "object") {
+            var TINT_NAME = new RegExp(${JSON.stringify(SPACE_TINT_NAME_SOURCE)});
+            var TINT_VALUE = new RegExp(${JSON.stringify(SPACE_TINT_VALUE_SOURCE)});
+            var tinted = false;
+            for (var tintName in tint) {
+              if (!Object.prototype.hasOwnProperty.call(tint, tintName)) continue;
+              var tintValue = tint[tintName];
+              if (TINT_NAME.test(tintName) && typeof tintValue === "string" && TINT_VALUE.test(tintValue)) {
+                document.documentElement.style.setProperty(tintName, tintValue);
+                tinted = true;
+              }
+            }
+            if (tinted) document.documentElement.setAttribute("${SPACE_TINT_ATTRIBUTE}", "");
+          }
         }
       }
     } catch (e) {}
-    document.documentElement.setAttribute("${GLOBAL_THEME_ATTRIBUTE}", color);
-    document.documentElement.setAttribute("data-theme", spaceColor || color);
 
     var storedZoom = parseInt(localStorage.getItem("${STORAGE_KEY_ZOOM_LEVEL}") || "", 10);
     var zoom = VALID_ZOOMS.indexOf(storedZoom) >= 0 ? storedZoom : 100;

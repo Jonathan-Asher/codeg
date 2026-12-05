@@ -7,7 +7,10 @@ import {
   writeShortcutSettings,
   type ShortcutSettings,
 } from "@/lib/keyboard-shortcuts"
-import { setSpaceIndexSwitchHandler } from "@/lib/space-switch-registry"
+import {
+  setSpaceIndexSwitchHandler,
+  setSpaceStepHandler,
+} from "@/lib/space-switch-registry"
 
 /**
  * The workspace's real dispatch of ⌃1–9 / Alt+1–9 to the Spaces UI, fed by
@@ -251,6 +254,57 @@ describe("WorkspaceChromeController — spaces on Windows and Linux", () => {
     const event = pressDigit(1, { ctrlKey: true }, xterm())
     expect(handler).not.toHaveBeenCalled()
     expect(spies.switchTab).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+})
+
+describe("WorkspaceChromeController — next / previous space", () => {
+  const step = vi.fn<(delta: 1 | -1) => boolean>()
+
+  beforeEach(() => {
+    step.mockReset()
+    step.mockReturnValue(true)
+    setSpaceStepHandler(step)
+  })
+  afterEach(() => setSpaceStepHandler(null))
+
+  function pressArrow(
+    key: "ArrowLeft" | "ArrowRight",
+    modifiers: { metaKey?: boolean; altKey?: boolean; ctrlKey?: boolean },
+    target: Element | Document = document
+  ): Event {
+    const event = createEvent.keyDown(target, { key, code: key, ...modifiers })
+    act(() => {
+      fireEvent(target, event)
+    })
+    return event
+  }
+
+  it("steps with ⌘⌥→ / ⌘⌥←, over a text field and the terminal too", () => {
+    setup(true)
+    expect(
+      pressArrow("ArrowRight", { metaKey: true, altKey: true }).defaultPrevented
+    ).toBe(true)
+    expect(step).toHaveBeenLastCalledWith(1)
+    pressArrow("ArrowLeft", { metaKey: true, altKey: true }, xterm())
+    expect(step).toHaveBeenLastCalledWith(-1)
+    expect(step).toHaveBeenCalledTimes(2)
+  })
+
+  it("leaves ⌘← and ⌥← to the text field", () => {
+    setup(true)
+    const line = pressArrow("ArrowLeft", { metaKey: true })
+    const word = pressArrow("ArrowLeft", { altKey: true })
+    expect(step).not.toHaveBeenCalled()
+    expect(line.defaultPrevented).toBe(false)
+    expect(word.defaultPrevented).toBe(false)
+  })
+
+  it("lets the key go on when there is no space to step to", () => {
+    setup(true)
+    step.mockReturnValue(false)
+    const event = pressArrow("ArrowRight", { metaKey: true, altKey: true })
+    expect(step).toHaveBeenCalledWith(1)
     expect(event.defaultPrevented).toBe(false)
   })
 })

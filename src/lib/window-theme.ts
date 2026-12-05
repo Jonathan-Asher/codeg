@@ -1,28 +1,56 @@
 /**
- * The theme color THIS window paints with: the user's global choice
- * (Settings › Appearance, kept in `codeg-theme-color` and followed by every
- * window), unless the window shows a space with a color of its own, which
- * then wins in this window only (`<html data-theme>`).
+ * How THIS window is colored: the user's global theme color (Settings ›
+ * Appearance, kept in `codeg-theme-color` and followed by every window), and
+ * on top of it the tint of the space the window shows, when that space has a
+ * color — in this window only.
  *
- * `AppearanceProvider` applies the global color through `applyThemeColor`,
- * so a change to it never paints over a space's color; the space bar sets the
- * override as the window moves between spaces. The boot script
- * (`appearance-script.ts`) applies a remembered override before the first
- * paint (`SPACE_THEME_CACHE_KEY`) and records the global color in
- * `data-theme-global`, so the provider starts from the right one.
+ * The global color is the `<html data-theme>` preset. A space's tint is a set
+ * of CSS variables on `<html>` (`--space-l-*` for light mode, `--space-d-*`
+ * for dark, from `space-colors.ts`) switched on by `data-space-tint`;
+ * globals.css maps them onto the frame (sidebar, tab strip, status bar) and
+ * the accent (buttons, focus rings, selection). The global color stays
+ * underneath, so a window leaving a colored space is back on it at once.
+ *
+ * `AppearanceProvider` applies the global color through `applyThemeColor`;
+ * `SpacesBridge` sets the tint as the window moves between spaces; the space
+ * editor previews a color while it is being picked. The boot script
+ * (`appearance-script.ts`) paints a remembered tint before the first frame
+ * (`SPACE_THEME_CACHE_KEY`).
  */
 
 import { THEME_COLORS, type ThemeColor } from "@/lib/theme-presets"
+import {
+  parseSpaceColor,
+  spaceTint,
+  spaceTintVariables,
+} from "@/lib/space-colors"
 
-/** `{ "<serverKey>:<tabSetKey>": "<color>" }` for every space with a color,
- *  so a window opening on one paints with it from the first frame. */
-export const SPACE_THEME_CACHE_KEY = "codeg-space-theme:v1"
+/** `{ "<serverKey>:<tabSetKey>": { "--space-l-frame": "oklch(…)", … } }` for
+ *  every space with a color, so a window opening on one paints with it from
+ *  the first frame. */
+export const SPACE_THEME_CACHE_KEY = "codeg-space-theme:v2"
+/** The first release's cache (preset names); dropped on the next write. */
+const LEGACY_SPACE_THEME_CACHE_KEY = "codeg-space-theme:v1"
 
-/** Where the boot script leaves the global color when it paints a space's. */
+/** Where the boot script records the global color. */
 export const GLOBAL_THEME_ATTRIBUTE = "data-theme-global"
 
+/** Set on `<html>` while the window wears a space's tint. */
+export const SPACE_TINT_ATTRIBUTE = "data-space-tint"
+
+/** What a cached tint may hold — checked again by the boot script before it
+ *  writes anything (the cache is plain local storage). */
+export const SPACE_TINT_NAME_SOURCE = "^--space-[ld]-[a-z-]{1,24}$"
+export const SPACE_TINT_VALUE_SOURCE =
+  "^oklch\\([0-9. ]{5,40}(?:/ [0-9.]{1,5})?\\)$"
+
+type TintVariables = Record<string, string>
+
 let globalColor: ThemeColor | null = null
-let override: ThemeColor | null = null
+/** The tint of the space on screen (SpacesBridge). */
+let windowTint: TintVariables | null = null
+/** A color being picked in the space editor: wins while set. */
+let previewTint: TintVariables | null | undefined = undefined
 
 export function isThemeColor(value: unknown): value is ThemeColor {
   return (
@@ -35,13 +63,40 @@ function root(): HTMLElement | null {
   return typeof document === "undefined" ? null : document.documentElement
 }
 
+function tintOf(color: string | null | undefined): TintVariables | null {
+  const parsed = parseSpaceColor(color)
+  return parsed ? spaceTintVariables(spaceTint(parsed)) : null
+}
+
 function paint() {
   const el = root()
   if (!el) return
   const base = globalColor ?? readGlobalThemeColor()
-  const color = override ?? base
-  if (color) el.setAttribute("data-theme", color)
-  if (base) el.setAttribute(GLOBAL_THEME_ATTRIBUTE, base)
+  if (base) {
+    el.setAttribute("data-theme", base)
+    el.setAttribute(GLOBAL_THEME_ATTRIBUTE, base)
+  }
+  const vars = previewTint !== undefined ? previewTint : windowTint
+  // Whatever tint is written (this module's or the boot script's) and not
+  // wanted now goes.
+  const stale: string[] = []
+  for (let i = 0; i < el.style.length; i++) {
+    const name = el.style.item(i)
+    if (name.startsWith("--space-") && !(vars && name in vars)) {
+      stale.push(name)
+    }
+  }
+  for (const name of stale) el.style.removeProperty(name)
+  if (vars) {
+    for (const [name, value] of Object.entries(vars)) {
+      if (el.style.getPropertyValue(name) !== value) {
+        el.style.setProperty(name, value)
+      }
+    }
+    el.setAttribute(SPACE_TINT_ATTRIBUTE, "")
+  } else {
+    el.removeAttribute(SPACE_TINT_ATTRIBUTE)
+  }
 }
 
 /** The global color as the page started with it (before any provider ran). */
@@ -60,44 +115,57 @@ export function applyThemeColor(color: ThemeColor): void {
   paint()
 }
 
-/** This window shows a space colored `color`, or none (null): its own color
- *  goes, the global one is back. */
-export function setWindowThemeOverride(color: ThemeColor | null): void {
-  if (override === color) return
-  override = color
+/** This window shows a space colored `color` (its stored text), or one
+ *  without a color / no space (null): the tint follows. */
+export function setWindowSpaceColor(color: string | null | undefined): void {
+  windowTint = tintOf(color)
   paint()
 }
 
-export function windowThemeOverride(): ThemeColor | null {
-  return override
+/** Show `color` on this window while it is being picked (null: no color);
+ *  `undefined` ends the preview, back to the space's own. */
+export function previewWindowSpaceColor(
+  color: string | null | undefined
+): void {
+  previewTint = color === undefined ? undefined : tintOf(color)
+  paint()
+}
+
+/** Whether this window wears a space's tint now. */
+export function windowHasSpaceTint(): boolean {
+  return root()?.hasAttribute(SPACE_TINT_ATTRIBUTE) ?? false
 }
 
 /** Remember every colored space of `serverKey` for the boot script, by tab-set
- *  key (`default`, `s{id}`); entries of that server not listed go. */
+ *  key (`default`, `s{id}`) and stored color text; entries of that server not
+ *  listed go. */
 export function cacheSpaceThemes(
   serverKey: string,
-  colors: Record<string, ThemeColor>
+  colors: Record<string, string>
 ): void {
   try {
     const raw = localStorage.getItem(SPACE_THEME_CACHE_KEY)
     const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-    const next: Record<string, string> = {}
+    const next: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(parsed ?? {})) {
       if (key.startsWith(`${serverKey}:`)) continue
-      if (isThemeColor(value)) next[key] = value
+      if (value && typeof value === "object") next[key] = value
     }
     for (const [tabSet, color] of Object.entries(colors)) {
-      next[`${serverKey}:${tabSet}`] = color
+      const vars = tintOf(color)
+      if (vars) next[`${serverKey}:${tabSet}`] = vars
     }
     const blob = JSON.stringify(next)
     if (blob !== raw) localStorage.setItem(SPACE_THEME_CACHE_KEY, blob)
+    localStorage.removeItem(LEGACY_SPACE_THEME_CACHE_KEY)
   } catch {
-    /* storage unavailable: the color arrives with the list instead */
+    /* storage unavailable: the tint arrives with the list instead */
   }
 }
 
 /** Test-only. */
 export function __resetWindowThemeForTests(): void {
   globalColor = null
-  override = null
+  windowTint = null
+  previewTint = undefined
 }

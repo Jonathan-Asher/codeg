@@ -707,6 +707,14 @@
         "title": "التبديل إلى المساحة 9",
         "description": "الانتقال إلى المساحة رقم 9"
       },
+      "next_space": {
+        "title": "المساحة التالية",
+        "description": "تبديل النافذة إلى المساحة التالية"
+      },
+      "prev_space": {
+        "title": "المساحة السابقة",
+        "description": "تبديل النافذة إلى المساحة السابقة"
+      },
       "send_message": {
         "title": "إرسال الرسالة",
         "description": "إرسال الرسالة الحالية في مربع الإدخال"
@@ -11952,6 +11960,36 @@
     "namePlaceholder": "أعمال العملاء",
     "colorLabel": "اللون",
     "noColor": "بلا لون",
+    "customColor": "لون مخصص",
+    "hue": "درجة اللون",
+    "pickColor": "اختيار لون…",
+    "hexLabel": "رمز سداسي عشري",
+    "intensityLabel": "الشدة",
+    "intensity": {
+      "subtle": "خفيفة",
+      "medium": "متوسطة",
+      "vivid": "زاهية"
+    },
+    "colors": {
+      "red": "أحمر",
+      "orange": "برتقالي",
+      "amber": "كهرماني",
+      "yellow": "أصفر",
+      "lime": "ليموني",
+      "green": "أخضر",
+      "teal": "أزرق مخضر",
+      "cyan": "سماوي",
+      "sky": "أزرق سماوي",
+      "blue": "أزرق",
+      "indigo": "نيلي",
+      "violet": "بنفسجي",
+      "purple": "أرجواني",
+      "magenta": "ماجنتا",
+      "pink": "وردي",
+      "brown": "بني",
+      "slate": "رمادي أردوازي",
+      "graphite": "رمادي غرافيتي"
+    },
     "iconLabel": "رمز تعبيري",
     "iconPlaceholder": "🙂",
     "noIcon": "لا شيء",
