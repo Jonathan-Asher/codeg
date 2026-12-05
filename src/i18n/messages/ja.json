@@ -641,6 +641,42 @@
         "title": "タブ 9 に切り替え",
         "description": "9 番目の会話またはファイルタブに移動"
       },
+      "switch_space_1": {
+        "title": "スペース 1 に切り替え",
+        "description": "1 番目のスペースに移動"
+      },
+      "switch_space_2": {
+        "title": "スペース 2 に切り替え",
+        "description": "2 番目のスペースに移動"
+      },
+      "switch_space_3": {
+        "title": "スペース 3 に切り替え",
+        "description": "3 番目のスペースに移動"
+      },
+      "switch_space_4": {
+        "title": "スペース 4 に切り替え",
+        "description": "4 番目のスペースに移動"
+      },
+      "switch_space_5": {
+        "title": "スペース 5 に切り替え",
+        "description": "5 番目のスペースに移動"
+      },
+      "switch_space_6": {
+        "title": "スペース 6 に切り替え",
+        "description": "6 番目のスペースに移動"
+      },
+      "switch_space_7": {
+        "title": "スペース 7 に切り替え",
+        "description": "7 番目のスペースに移動"
+      },
+      "switch_space_8": {
+        "title": "スペース 8 に切り替え",
+        "description": "8 番目のスペースに移動"
+      },
+      "switch_space_9": {
+        "title": "スペース 9 に切り替え",
+        "description": "9 番目のスペースに移動"
+      },
       "send_message": {
         "title": "メッセージを送信",
         "description": "入力欄のメッセージを送信する"
@@ -11869,5 +11905,42 @@
       "system_data": "バックアップ, 同期, エクスポート, インポート, 復元",
       "general_draft_sync": "下書き, 同期, デバイス, iPhone, スマホ, 入力欄"
     }
+  },
+  "Spaces": {
+    "barLabel": "スペース",
+    "untitledWindow": "名称未設定のウインドウ",
+    "newSpace": "新規スペース",
+    "saveWindowAsSpace": "ウインドウをスペースとして保存…",
+    "editSpace": "スペースを編集…",
+    "deleteSpace": "スペースを削除…",
+    "moveLeft": "左へ移動",
+    "moveRight": "右へ移動",
+    "createTitle": "新規スペース",
+    "editTitle": "スペースを編集",
+    "saveWindowTitle": "ウインドウをスペースとして保存",
+    "nameLabel": "名前",
+    "namePlaceholder": "クライアント案件",
+    "colorLabel": "カラー",
+    "noColor": "カラーなし",
+    "iconLabel": "絵文字",
+    "iconPlaceholder": "🙂",
+    "noIcon": "なし",
+    "cancel": "キャンセル",
+    "save": "保存",
+    "create": "作成",
+    "saveFailed": "スペースを保存できませんでした",
+    "deleteTitle": "「{name}」を削除しますか？",
+    "deleteDescription": "{count, plural, =0 {開いているタブはありません。} other {# 個のタブが閉じられます。}}セッションはサイドバーに残ります。",
+    "deleteDescriptionUnknown": "タブが閉じられます。セッションはサイドバーに残ります。",
+    "delete": "削除",
+    "deleteFailed": "スペースを削除できませんでした",
+    "openElsewhere": "「{name}」は別のウインドウで開いています",
+    "moveTabToSpace": "タブをスペースに移動",
+    "moveSplitTabToSpace": "分割タブをスペースに移動",
+    "movedToSpace": "「{name}」に移動しました",
+    "moveFailed": "タブをスペースに移動できませんでした",
+    "paletteHeading": "スペース",
+    "switchToSpace": "スペースに切り替え：{name}",
+    "keyword": "スペース"
   }
 }

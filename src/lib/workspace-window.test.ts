@@ -10,6 +10,7 @@ import {
   __resetWorkspaceWindowForTests,
   currentScope,
   currentServerKey,
+  currentTabSet,
   currentWindowId,
   drawWindowId,
   isExtraWorkspaceWindow,
@@ -17,6 +18,12 @@ import {
   parseWindowId,
   parseWorkspaceWindowLabel,
   scopeFor,
+  setCurrentTabSet,
+  spaceScope,
+  subscribeTabSet,
+  tabSetKey,
+  tabSetScope,
+  windowHomeScope,
   workspaceWindowLabel,
 } from "./workspace-window"
 import { workspaceWindowTitle } from "./workspace-window-title"
@@ -73,9 +80,22 @@ describe("which workspace window this is", () => {
     expect(parseScope("remote-3:w9")).toEqual({
       serverKey: "remote-3",
       windowId: 9,
+      spaceId: null,
     })
-    expect(parseScope("local")).toEqual({ serverKey: "local", windowId: null })
+    expect(parseScope("local")).toEqual({
+      serverKey: "local",
+      windowId: null,
+      spaceId: null,
+    })
+    expect(spaceScope("local", 4)).toBe("local:s4")
+    expect(parseScope("local:s4")).toEqual({
+      serverKey: "local",
+      windowId: null,
+      spaceId: 4,
+    })
     expect(parseScope("local:w0")).toBeNull()
+    expect(parseScope("local:s0")).toBeNull()
+    expect(parseScope("local:s4:w2")).toBeNull()
     expect(parseScope("elsewhere")).toBeNull()
 
     expect(workspaceWindowLabel(null, null)).toBe("main")
@@ -100,7 +120,74 @@ describe("which workspace window this is", () => {
   })
 })
 
+describe("the tab set a window shows", () => {
+  it("starts on its natural set: Default for a primary window, its own for an extra one", () => {
+    at("/workspace")
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    at("/workspace?win=12")
+    expect(currentTabSet()).toEqual({ kind: "loose", windowId: 12 })
+    expect(currentScope()).toBe("local:w12")
+  })
+
+  it("starts on the space its URL names", () => {
+    at("/workspace?space=7")
+    expect(currentTabSet()).toEqual({ kind: "space", spaceId: 7 })
+    expect(currentScope()).toBe("local:s7")
+    at("/workspace?win=12&space=default")
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(currentScope()).toBe("local")
+    // Its own set is still where it can go back to.
+    expect(windowHomeScope()).toBe("local:w12")
+    at("/workspace?remoteConnectionId=3&space=2")
+    expect(currentScope()).toBe("remote-3:s2")
+    at("/workspace?space=0")
+    expect(currentTabSet()).toEqual({ kind: "default" })
+  })
+
+  it("moves in place, telling whoever listens, and only when it changes", () => {
+    at("/workspace?win=12")
+    const heard = vi.fn()
+    const off = subscribeTabSet(heard)
+    expect(setCurrentTabSet({ kind: "space", spaceId: 5 })).toBe(true)
+    expect(currentScope()).toBe("local:s5")
+    expect(setCurrentTabSet({ kind: "space", spaceId: 5 })).toBe(false)
+    expect(heard).toHaveBeenCalledTimes(1)
+    off()
+    setCurrentTabSet({ kind: "loose", windowId: 12 })
+    expect(heard).toHaveBeenCalledTimes(1)
+    expect(currentScope()).toBe("local:w12")
+  })
+
+  it("names each kind of set", () => {
+    expect(tabSetKey({ kind: "default" })).toBe("default")
+    expect(tabSetKey({ kind: "space", spaceId: 3 })).toBe("s3")
+    expect(tabSetKey({ kind: "loose", windowId: 9 })).toBe("w9")
+    expect(tabSetScope({ kind: "default" }, "remote-1")).toBe("remote-1")
+    expect(tabSetScope({ kind: "space", spaceId: 3 }, "remote-1")).toBe(
+      "remote-1:s3"
+    )
+    expect(tabSetScope({ kind: "loose", windowId: 9 }, "local")).toBe(
+      "local:w9"
+    )
+  })
+})
+
 describe("a workspace window's title", () => {
+  it("leads with the space the window shows", () => {
+    expect(
+      workspaceWindowTitle({
+        spaceName: "Clients",
+        tabTitle: "Fix login",
+        folderName: "app",
+        serverName: "Box",
+      })
+    ).toBe("Clients — Fix login — app · Box")
+    expect(workspaceWindowTitle({ spaceName: "Clients" })).toBe("Clients")
+    expect(workspaceWindowTitle({ spaceName: " ", folderName: "app" })).toBe(
+      "app"
+    )
+  })
+
   it("names the tab in front, its folder and a remote server", () => {
     expect(
       workspaceWindowTitle({

@@ -1,0 +1,129 @@
+"use client"
+
+/**
+ * The workspace window's side of the server's spaces: reads the list and
+ * keeps it current (`spaces://changed`, and again after a reconnect), claims
+ * the space the window opened on, leaves a space that was deleted, paints the
+ * window with the space's color, and answers ⌃1–9. Renders nothing.
+ *
+ * Against a server without spaces the list never arrives (`supported` false)
+ * and none of the rest happens: the window is what it always was.
+ */
+
+import { useEffect, useRef } from "react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
+import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { SPACES_CHANGED_EVENT, type SpacesChanged } from "@/lib/spaces-api"
+import { spaceOfTabSet, useSpacesStore } from "@/stores/spaces-store"
+import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
+import {
+  claimTabSetOnStartup,
+  leaveDeletedSpace,
+  switchSpaceAtIndex,
+  switchWindowToTabSet,
+} from "@/lib/space-switch"
+import { setSpaceIndexSwitchHandler } from "@/lib/space-switch-registry"
+import { forgetSpaceRecords } from "@/lib/tab-set-backend"
+import {
+  cacheSpaceThemes,
+  isThemeColor,
+  setWindowThemeOverride,
+} from "@/lib/window-theme"
+import type { ThemeColor } from "@/lib/theme-presets"
+import { currentServerKey } from "@/lib/workspace-window"
+
+export function SpacesBridge() {
+  const t = useTranslations("Spaces")
+  const supported = useSpacesStore((s) => s.supported)
+  const spaces = useSpacesStore((s) => s.spaces)
+  const tabSet = useCurrentTabSet()
+
+  // ── The list ─────────────────────────────────────────────────────────────
+  useEffect(() => {
+    let disposed = false
+    let off: (() => void) | null = null
+    void useSpacesStore.getState().load()
+    void subscribe<SpacesChanged>(SPACES_CHANGED_EVENT, (payload) => {
+      if (Array.isArray(payload?.spaces)) {
+        useSpacesStore.getState().applyList(payload.spaces)
+      }
+    })
+      .then((dispose) => {
+        if (disposed) dispose()
+        else off = dispose
+      })
+      .catch(() => {})
+    const offReconnect = onTransportReconnect(
+      () => useSpacesStore.getState().load(),
+      { key: "spaces" }
+    )
+    return () => {
+      disposed = true
+      off?.()
+      offReconnect?.()
+    }
+  }, [])
+
+  // ── The space this window opened on is its own (desktop) ─────────────────
+  useEffect(() => {
+    void claimTabSetOnStartup()
+  }, [])
+
+  // ── A space gone from the list: this device's records of it go, and a
+  //    window showing it moves on ───────────────────────────────────────────
+  const knownIds = useRef<Set<number> | null>(null)
+  useEffect(() => {
+    if (supported !== true) return
+    const ids = new Set(spaces.map((s) => s.id))
+    const previous = knownIds.current
+    knownIds.current = ids
+    if (previous) {
+      for (const id of previous) {
+        if (!ids.has(id)) forgetSpaceRecords(currentServerKey(), id)
+      }
+    }
+  }, [supported, spaces])
+  useEffect(() => {
+    if (supported !== true || tabSet.kind !== "space") return
+    const shown = spaces.find((s) => s.id === tabSet.spaceId)
+    if (!shown) {
+      void leaveDeletedSpace(tabSet.spaceId)
+      return
+    }
+    // Named by its id (a link, a restore) but it is the Default space: show
+    // it the way the Default space is shown.
+    if (shown.isDefault) void switchWindowToTabSet({ kind: "default" })
+  }, [supported, spaces, tabSet])
+
+  // ── The window's color ───────────────────────────────────────────────────
+  const shown = supported === true ? spaceOfTabSet(spaces, tabSet) : null
+  const shownColor = shown?.color
+  const color: ThemeColor | null = isThemeColor(shownColor) ? shownColor : null
+  useEffect(() => {
+    setWindowThemeOverride(color)
+  }, [color])
+  useEffect(() => () => setWindowThemeOverride(null), [])
+  useEffect(() => {
+    if (supported == null) return
+    const colors: Record<string, ThemeColor> = {}
+    for (const space of spaces) {
+      if (!isThemeColor(space.color)) continue
+      colors[space.isDefault ? "default" : `s${space.id}`] = space.color
+    }
+    cacheSpaceThemes(currentServerKey(), colors)
+  }, [supported, spaces])
+
+  // ── ⌃1–9 ─────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (supported !== true) return
+    setSpaceIndexSwitchHandler((index) =>
+      switchSpaceAtIndex(index, (space) =>
+        toast(t("openElsewhere", { name: space.name }))
+      )
+    )
+    return () => setSpaceIndexSwitchHandler(null)
+  }, [supported, t])
+
+  return null
+}

@@ -28,6 +28,12 @@ import {
   type ConversationChange,
   type TabsChanged,
 } from "@/lib/types"
+import {
+  SPACE_TABS_CHANGED_EVENT,
+  type SpaceTabsChanged,
+} from "@/lib/spaces-api"
+import { tabSetKey } from "@/lib/workspace-window"
+import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
 
 export type { OpenedDraftTarget, TabItem }
 export { useTabStore, useTabActions } from "@/stores/tab-store"
@@ -37,15 +43,33 @@ interface TabProviderProps {
 }
 
 /**
- * Thin lifecycle glue for `useTabStore`: injects the React-land dependencies
- * (i18n labels, `activateConversationPane`, `acpDisconnect`, agent availability)
- * and drives the effects that need a React lifecycle — the persisted-tab
- * hydration, the debounced CAS save, the cross-client `tabs://changed` and
- * sub-session `conversation://changed` subscriptions, the provisional-agent
- * correction gate, and post-hydration recovery. All state and logic live in the
- * store; this component renders nothing but `children`.
+ * Thin lifecycle glue for `useTabStore`: renders `children` beside the tab
+ * runtime effects, remounted whenever the window moves to another tab set (a
+ * space switched in place, `reloadTabSet`): hydration and the set's
+ * subscriptions belong to one set.
  */
 export function TabProvider({ children }: TabProviderProps) {
+  const tabSet = useCurrentTabSet()
+  return (
+    <>
+      <TabRuntimeEffects key={tabSetKey(tabSet)} />
+      {children}
+    </>
+  )
+}
+
+/**
+ * Injects the React-land dependencies (i18n labels,
+ * `activateConversationPane`, `acpDisconnect`, agent availability) and drives
+ * the effects that need a React lifecycle — the persisted-tab hydration, the
+ * debounced CAS save, the cross-client `tabs://changed` (or, for a named
+ * space, `space-tabs://changed`) and sub-session `conversation://changed`
+ * subscriptions, the provisional-agent correction gate, and post-hydration
+ * recovery. All state and logic live in the store; renders nothing.
+ */
+function TabRuntimeEffects() {
+  const tabSet = useCurrentTabSet()
+  const tabSetKind = tabSet.kind
   const t = useTranslations("Folder.tabContext")
   const { activateConversationPane } = useWorkspaceActions()
   const { disconnect } = useAcpActions()
@@ -173,15 +197,23 @@ export function TabProvider({ children }: TabProviderProps) {
     }
   }, [])
 
-  // Subscribe to the global `tabs://changed` side-channel.
+  // Subscribe to the set's side-channel: the global `tabs://changed` for the
+  // Default space, `space-tabs://changed` for a named one. A loose set is this
+  // window's own: nobody else changes it.
   useEffect(() => {
+    if (tabSetKind === "loose") return
     let disposed = false
     let unlisten: (() => void) | undefined
     void (async () => {
-      const dispose = await subscribe<TabsChanged>(
-        TABS_CHANGED_EVENT,
-        (change) => useTabStore.getState().handleTabsChanged(change)
-      )
+      const dispose =
+        tabSetKind === "space"
+          ? await subscribe<SpaceTabsChanged>(
+              SPACE_TABS_CHANGED_EVENT,
+              (change) => useTabStore.getState().handleSpaceTabsChanged(change)
+            )
+          : await subscribe<TabsChanged>(TABS_CHANGED_EVENT, (change) =>
+              useTabStore.getState().handleTabsChanged(change)
+            )
       if (disposed) {
         dispose()
         return
@@ -201,7 +233,7 @@ export function TabProvider({ children }: TabProviderProps) {
       unlisten?.()
       offReconnect?.()
     }
-  }, [])
+  }, [tabSetKind])
 
   // Correction must wait for the fresh agent list, hydrated tabs, and hydrated
   // folders (so folder defaults resolve). One-shot per session via the store.
@@ -235,7 +267,7 @@ export function TabProvider({ children }: TabProviderProps) {
     useTabStore.getState().persistLastActiveContext()
   }, [rawTabs, activeTabId, tabsHydrated])
 
-  return <>{children}</>
+  return null
 }
 
 export interface TabContextValue {

@@ -24,6 +24,7 @@ pub use super::model_provider::Entity as ModelProvider;
 pub use super::opened_tab::Entity as OpenedTab;
 pub use super::prepared_prompt::Entity as PreparedPrompt;
 pub use super::quick_message::Entity as QuickMessage;
+pub use super::space::Entity as Space;
 pub use super::token_usage_call::Entity as TokenUsageCall;
 pub use super::token_usage_sync::Entity as TokenUsageSync;
 pub use super::token_usage_thread::Entity as TokenUsageThread;

@@ -973,6 +973,62 @@ export interface SaveTabsOutcome {
   tabs: OpenedTab[]
 }
 
+/**
+ * A space: a named, optionally colored set of open tabs. A window shows one
+ * space at a time. Spaces belong to a server; `list_spaces` lists them in bar
+ * order. Exactly one has `isDefault`: the tab set that existed before spaces,
+ * which `list/save_opened_tabs` and `tabs://changed` keep serving to older
+ * clients. Mirrors the Rust `SpaceInfo`.
+ */
+export interface Space {
+  id: number
+  name: string
+  /** A THEME_COLORS preset name, or null for the app theme. Stored as text,
+   *  so a preset this build doesn't know may arrive. */
+  color: string | null
+  /** An emoji or a short string, or null. */
+  icon: string | null
+  sortOrder: number
+  isDefault: boolean
+  /** The space's tab-set version (for Default, the `opened_tabs_version`). */
+  tabsVersion: number
+}
+
+/** Response of `list_space_tabs` and `append_space_tabs`: a space's persisted
+ *  tab set and its version (seed compare-and-set and echo logic from it). */
+export interface SpaceTabsSnapshot {
+  version: number
+  tabs: OpenedTab[]
+}
+
+/** Response of `delete_space`: how many of its tabs were closed with it. */
+export interface DeleteSpaceResult {
+  closedTabs: number
+}
+
+/** Payload for the global `spaces://changed` side-channel: every space, in bar
+ *  order, after any create, edit, reorder or delete. A snapshot: the last one
+ *  received is the truth. */
+export interface SpacesChanged {
+  spaces: Space[]
+}
+
+export const SPACES_CHANGED_EVENT = "spaces://changed"
+
+/** Payload for the global `space-tabs://changed` side-channel: like
+ *  {@link TabsChanged}, for the spaces OTHER than Default (whose set stays on
+ *  `tabs://changed`). `version` is that space's own clock; `origin` is the
+ *  saving client's id, or `"server"` for changes every client applies
+ *  (invalidations, `append_space_tabs`). */
+export interface SpaceTabsChanged {
+  spaceId: number
+  version: number
+  origin: string
+  tabs: OpenedTab[]
+}
+
+export const SPACE_TABS_CHANGED_EVENT = "space-tabs://changed"
+
 export interface ImportResult {
   imported: number
   updated: number

@@ -45,13 +45,16 @@ import {
   pruneClosedWindowRecords,
 } from "@/lib/tab-set-backend"
 import {
-  currentScope,
   currentServerKey,
-  isExtraWorkspaceWindow,
   parseWorkspaceWindowLabel,
   scopeFor,
   serverKeyFor,
+  tabSetKey,
+  tabSetScope,
+  type TabSetRef,
 } from "@/lib/workspace-window"
+import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
+import { spaceOfTabSet, useSpacesStore } from "@/stores/spaces-store"
 import { dropIndexFromMidpoints } from "@/lib/tab-drag-drop"
 import { splitTabHostOf } from "@/lib/split-tabs"
 
@@ -133,12 +136,23 @@ export function dropTargetAt(point: DropPoint | null): {
   return { index: Math.max(last, partnerSlot) + 1, groupId }
 }
 
+/** The space a window shows, for its presence: a named space's id, the
+ *  Default space's once the list is in, null for a loose set. */
+function presenceSpaceId(ref: TabSetRef): number | null {
+  if (ref.kind === "space") return ref.spaceId
+  return spaceOfTabSet(useSpacesStore.getState().spaces, ref)?.id ?? null
+}
+
 export function WorkspaceWindowBridge() {
   const t = useTranslations("Folder.tabs")
   const self = windowBusKey()
   const serverKey = currentServerKey()
-  const scope = currentScope()
-  const extra = isExtraWorkspaceWindow()
+  // The tab set on screen, which a space switch changes in place: presence
+  // follows it, and so does who cleans up after the server (below).
+  const tabSet = useCurrentTabSet()
+  const scope = tabSetScope(tabSet, serverKey)
+  const tabSetName = tabSetKey(tabSet)
+  const loose = tabSet.kind === "loose"
 
   useEffect(() => {
     setMoveMessages({ failed: t("moveTabFailed") })
@@ -152,7 +166,8 @@ export function WorkspaceWindowBridge() {
     const publish = (force = false) => {
       const conversations = presenceConversations()
       const title = document.title
-      const signature = JSON.stringify([title, conversations])
+      const spaceId = presenceSpaceId(tabSet)
+      const signature = JSON.stringify([title, conversations, spaceId])
       if (!force && signature === lastPresence.current) return
       lastPresence.current = signature
       void postWindowMessage({
@@ -160,6 +175,8 @@ export function WorkspaceWindowBridge() {
         from: self,
         serverKey,
         scope,
+        tabSet: tabSetName,
+        spaceId,
         title,
         conversations,
       })
@@ -178,6 +195,10 @@ export function WorkspaceWindowBridge() {
       ) {
         schedule()
       }
+    })
+    // The Default space's id arrives with the list.
+    const offSpaces = useSpacesStore.subscribe((state, prev) => {
+      if (state.spaces !== prev.spaces) schedule()
     })
     // The title follows the active tab (`WorkspaceDocumentTitle`); watched
     // on the head, which also sees a <title> element being created.
@@ -251,11 +272,12 @@ export function WorkspaceWindowBridge() {
       disposed = true
       if (timer) clearTimeout(timer)
       offTabs()
+      offSpaces()
       titleObserver?.disconnect()
       offBus?.()
       window.removeEventListener("pagehide", onPageHide)
     }
-  }, [self, serverKey, scope])
+  }, [self, serverKey, scope, tabSet, tabSetName])
 
   // ── A tab (or a tab group) dragged out of the window moves to another ────
   useEffect(() => {
@@ -332,9 +354,9 @@ export function WorkspaceWindowBridge() {
     }
   }, [])
 
-  // ── An extra window does what the server does to a primary's tab set ─────
+  // ── A loose set does what the server does to a space's tab set ──────────
   useEffect(() => {
-    if (!extra) return
+    if (!loose) return
     let disposed = false
     let off: (() => void) | null = null
     void subscribe<ConversationChange>(CONVERSATION_CHANGED_EVENT, (change) => {
@@ -361,7 +383,7 @@ export function WorkspaceWindowBridge() {
       off?.()
       offFolders()
     }
-  }, [extra])
+  }, [loose])
 
   return null
 }

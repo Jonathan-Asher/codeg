@@ -5,6 +5,7 @@ import {
   notePresence,
   subscribeWindowRegistry,
   windowShowingConversation,
+  windowShowingTabSet,
   windowsOfServer,
 } from "./window-registry"
 
@@ -52,5 +53,36 @@ describe("what the other windows show", () => {
     expect(listener).toHaveBeenCalledTimes(3)
     notePresence(presence("w-a", "local", [], "Alpha"))
     expect(listener).toHaveBeenCalledTimes(3)
+  })
+
+  it("finds the window of the same server that shows a space", () => {
+    notePresence({ ...presence("main", "local", []), tabSet: "default" })
+    notePresence({
+      ...presence("workspace-5", "local", []),
+      tabSet: "s3",
+      spaceId: 3,
+    })
+    notePresence({
+      ...presence("remote-workspace-2", "remote-2", []),
+      tabSet: "s4",
+    })
+    // A build without spaces says nothing about it.
+    notePresence(presence("workspace-6", "local", []))
+    expect(windowShowingTabSet("local", "s3")?.key).toBe("workspace-5")
+    expect(windowShowingTabSet("local", "s3")?.spaceId).toBe(3)
+    expect(windowShowingTabSet("local", "default")?.key).toBe("main")
+    expect(windowShowingTabSet("local", "s4")).toBeNull()
+    expect(windowShowingTabSet("remote-2", "s4")?.key).toBe(
+      "remote-workspace-2"
+    )
+  })
+
+  it("notices a window moving to another space", () => {
+    const listener = vi.fn()
+    subscribeWindowRegistry(listener)
+    notePresence({ ...presence("main", "local", []), tabSet: "default" })
+    notePresence({ ...presence("main", "local", []), tabSet: "s3", spaceId: 3 })
+    expect(listener).toHaveBeenCalledTimes(2)
+    expect(windowShowingTabSet("local", "default")).toBeNull()
   })
 })

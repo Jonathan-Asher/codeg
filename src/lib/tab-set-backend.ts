@@ -13,11 +13,18 @@
  * an extra window works against any server version — an older server would
  * ignore a set name and hand back (and accept saves over) the primary set.
  *
+ * A NAMED SPACE's tab set (see `workspace-window.ts`) is the server's too, as
+ * its own set: `list/save_space_tabs`, mirrored on `space-tabs://changed`. Old
+ * clients never see it; they keep reading and saving the Default space's set
+ * through the old commands, which is what a primary window shows by default.
+ *
  * Every per-window device-local record is named here, so closing a window can
- * drop them all (`forgetWindowRecords`).
+ * drop them all (`forgetWindowRecords`), and deleting a space can drop its own
+ * (`forgetSpaceRecords`).
  */
 
 import { listOpenedTabs, saveOpenedTabs } from "@/lib/api"
+import { listSpaceTabs, saveSpaceTabs } from "@/lib/spaces-api"
 import type {
   OpenedTab,
   OpenedTabsSnapshot,
@@ -25,10 +32,12 @@ import type {
 } from "@/lib/types"
 import {
   currentScope,
-  currentServerKey,
-  currentWindowId,
-  isExtraWorkspaceWindow,
+  currentTabSet,
   parseScope,
+  spaceScope,
+  tabSetScope,
+  windowHomeScope,
+  type TabSetRef,
 } from "@/lib/workspace-window"
 
 /** An extra window's tab set. */
@@ -71,9 +80,18 @@ export function manualGroupsKey(scope: string = currentScope()): string {
   return `${MANUAL_GROUPS_KEY_PREFIX}:${scope}`
 }
 
-/** True when this window's tab set is the server's (synced across clients). */
-export function isServerSyncedTabSet(): boolean {
-  return !isExtraWorkspaceWindow()
+/** True when the tab set is the server's (synced across clients): the Default
+ *  space or a named one, not a window's loose set. */
+export function isServerSyncedTabSet(
+  ref: TabSetRef = currentTabSet()
+): boolean {
+  return ref.kind !== "loose"
+}
+
+/** True when the tab set is the Default space's: the one `tabs://changed`
+ *  carries. */
+export function isDefaultTabSet(ref: TabSetRef = currentTabSet()): boolean {
+  return ref.kind === "default"
 }
 
 interface StoredWindowTabs {
@@ -151,29 +169,44 @@ export function writeWindowTabs(
   return next
 }
 
-/** This window's persisted tab set. */
-export async function loadTabSet(): Promise<OpenedTabsSnapshot> {
-  if (isServerSyncedTabSet()) return listOpenedTabs()
-  const stored = readWindowTabs(currentScope())
-  return { version: stored.version, items: normalizeTabSet(stored.items) }
+/** The persisted tab set `ref` (the one on screen by default). */
+export async function loadTabSet(
+  ref: TabSetRef = currentTabSet()
+): Promise<OpenedTabsSnapshot> {
+  switch (ref.kind) {
+    case "default":
+      return listOpenedTabs()
+    case "space":
+      return listSpaceTabs(ref.spaceId)
+    case "loose": {
+      const stored = readWindowTabs(tabSetScope(ref))
+      return { version: stored.version, items: normalizeTabSet(stored.items) }
+    }
+  }
 }
 
 /**
- * Save this window's tab set. The server compares versions for a primary
- * window; an extra window's set has one writer (itself), so its save always
- * lands.
+ * Save the tab set `ref` (the one on screen by default). The server compares
+ * versions for a space's set; a loose set has one writer (its window), so its
+ * save always lands.
  */
 export async function saveTabSet(
   items: OpenedTab[],
   expectedVersion: number,
-  origin: string
+  origin: string,
+  ref: TabSetRef = currentTabSet()
 ): Promise<SaveTabsOutcome> {
-  if (isServerSyncedTabSet()) {
-    return saveOpenedTabs(items, expectedVersion, origin)
+  switch (ref.kind) {
+    case "default":
+      return saveOpenedTabs(items, expectedVersion, origin)
+    case "space":
+      return saveSpaceTabs(ref.spaceId, items, expectedVersion, origin)
+    case "loose": {
+      const tabs = normalizeTabSet(items)
+      const version = writeWindowTabs(tabs, tabSetScope(ref))
+      return { accepted: true, version, tabs }
+    }
   }
-  const tabs = normalizeTabSet(items)
-  const version = writeWindowTabs(tabs)
-  return { accepted: true, version, tabs }
 }
 
 /** Every device-local record of the extra window `scope`. */
@@ -192,6 +225,18 @@ export function forgetWindowRecords(scope: string): void {
   const parsed = parseScope(scope)
   if (!parsed || parsed.windowId == null) return
   for (const key of windowRecordKeys(scope)) {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** Drop this device's records of a deleted space (its layout, drafts, split
+ *  tabs and tab groups). Its tab set itself was on the server. */
+export function forgetSpaceRecords(serverKey: string, spaceId: number): void {
+  for (const key of windowRecordKeys(spaceScope(serverKey, spaceId))) {
     try {
       localStorage.removeItem(key)
     } catch {
@@ -232,11 +277,13 @@ export function storedExtraScopes(serverKey?: string): string[] {
 /**
  * Drop the records of extra windows that no longer exist. `live` lists the
  * extra windows that do (open, or remembered to reopen), as scopes. This
- * window's own scope is always kept.
+ * window's own scopes are always kept: the set on screen and, while it shows
+ * a space, the loose set it can go back to.
  */
 export function pruneClosedWindowRecords(live: Iterable<string>): string[] {
   const keep = new Set(live)
   keep.add(currentScope())
+  keep.add(windowHomeScope())
   const dropped: string[] = []
   for (const scope of storedExtraScopes()) {
     if (keep.has(scope)) continue
@@ -282,17 +329,17 @@ export function draftIdsInStoredRecords(): Set<string> {
 }
 
 /**
- * The stored group record this window starts from: its own, or — for a
- * primary window that has none yet — the record all windows shared before it
- * was split per window, for a day after the first window took it (see
- * `LEGACY_TAB_GROUPS_MIGRATION_WINDOW_MS`). An extra window never reads the
- * legacy record. Returns the raw JSON.
+ * The stored group record this window starts from: its own, or — for the
+ * Default space, when it has none yet — the record all windows shared before
+ * it was split per window, for a day after the first window took it (see
+ * `LEGACY_TAB_GROUPS_MIGRATION_WINDOW_MS`). A loose set or a named space never
+ * reads the legacy record. Returns the raw JSON.
  */
 export function readTabGroupsRecord(now: number = Date.now()): string | null {
   try {
     const own = localStorage.getItem(tabGroupsKey())
     if (own) return own
-    if (currentWindowId() != null) return null
+    if (!isDefaultTabSet()) return null
     const legacy = localStorage.getItem(LEGACY_TAB_GROUPS_KEY)
     if (!legacy) return null
     const stampRaw = localStorage.getItem(LEGACY_TAB_GROUPS_MIGRATED_AT_KEY)
@@ -319,10 +366,9 @@ export function writeTabGroupsRecord(blob: string): void {
   }
 }
 
-/** This window's split-tab record key. A primary window keeps the key it
- *  always had (`{prefix}:{serverKey}`); an extra one adds its window. */
+/** This window's split-tab record key. The Default space keeps the key it
+ *  always had (`{prefix}:{serverKey}`); a loose set adds its window, a named
+ *  space its id. */
 export function currentSplitTabsKey(): string {
-  return currentWindowId() == null
-    ? splitTabsKey(currentServerKey())
-    : splitTabsKey(currentScope())
+  return splitTabsKey(currentScope())
 }

@@ -9,7 +9,13 @@ vi.mock("@/lib/api", () => ({
   })),
 }))
 
+vi.mock("@/lib/spaces-api", () => ({
+  listSpaceTabs: vi.fn(async () => ({ version: 3, items: [] })),
+  saveSpaceTabs: vi.fn(async () => ({ accepted: true, version: 4, tabs: [] })),
+}))
+
 import * as api from "@/lib/api"
+import * as spacesApi from "@/lib/spaces-api"
 import type { OpenedTab } from "@/lib/types"
 import { __resetWorkspaceWindowForTests } from "./workspace-window"
 import {
@@ -17,7 +23,9 @@ import {
   LEGACY_TAB_GROUPS_MIGRATED_AT_KEY,
   LEGACY_TAB_GROUPS_MIGRATION_WINDOW_MS,
   draftIdsInStoredRecords,
+  forgetSpaceRecords,
   forgetWindowRecords,
+  isServerSyncedTabSet,
   loadTabSet,
   normalizeTabSet,
   pruneClosedWindowRecords,
@@ -45,6 +53,8 @@ beforeEach(() => {
   localStorage.clear()
   vi.mocked(api.listOpenedTabs).mockClear()
   vi.mocked(api.saveOpenedTabs).mockClear()
+  vi.mocked(spacesApi.listSpaceTabs).mockClear()
+  vi.mocked(spacesApi.saveSpaceTabs).mockClear()
 })
 
 afterEach(() => __resetWorkspaceWindowForTests())
@@ -56,6 +66,65 @@ describe("the primary window's tab set", () => {
     const outcome = await saveTabSet([tab(1)], 5, "origin")
     expect(api.saveOpenedTabs).toHaveBeenCalledWith([tab(1)], 5, "origin")
     expect(outcome.accepted).toBe(false)
+  })
+})
+
+describe("a named space's tab set", () => {
+  beforeEach(() =>
+    __resetWorkspaceWindowForTests(12, { kind: "space", spaceId: 4 })
+  )
+
+  it("is the server's, through the space commands", async () => {
+    expect(isServerSyncedTabSet()).toBe(true)
+    expect(await loadTabSet()).toEqual({ version: 3, items: [] })
+    expect(spacesApi.listSpaceTabs).toHaveBeenCalledWith(4)
+    await saveTabSet([tab(1)], 3, "origin")
+    expect(spacesApi.saveSpaceTabs).toHaveBeenCalledWith(
+      4,
+      [tab(1)],
+      3,
+      "origin"
+    )
+    expect(api.listOpenedTabs).not.toHaveBeenCalled()
+    expect(api.saveOpenedTabs).not.toHaveBeenCalled()
+  })
+
+  it("loads and saves the set it was asked for, not the one on screen", async () => {
+    await loadTabSet({ kind: "default" })
+    expect(api.listOpenedTabs).toHaveBeenCalledTimes(1)
+    await saveTabSet([tab(1)], 3, "origin", { kind: "space", spaceId: 9 })
+    expect(spacesApi.saveSpaceTabs).toHaveBeenCalledWith(
+      9,
+      [tab(1)],
+      3,
+      "origin"
+    )
+  })
+
+  it("never starts from the old shared group record", () => {
+    localStorage.setItem(LEGACY_TAB_GROUPS_KEY, "legacy")
+    expect(readTabGroupsRecord()).toBeNull()
+    localStorage.setItem(tabGroupsKey("local:s4"), "own")
+    expect(readTabGroupsRecord()).toBe("own")
+  })
+
+  it("has its records dropped when it is deleted, and only its own", () => {
+    for (const scope of ["local:s4", "local:s5", "remote-1:s4"]) {
+      localStorage.setItem(tabGroupsKey(scope), "{}")
+      localStorage.setItem(splitTabsKey(scope), "{}")
+    }
+    forgetSpaceRecords("local", 4)
+    expect(localStorage.getItem(tabGroupsKey("local:s4"))).toBeNull()
+    expect(localStorage.getItem(splitTabsKey("local:s4"))).toBeNull()
+    expect(localStorage.getItem(tabGroupsKey("local:s5"))).toBe("{}")
+    expect(localStorage.getItem(tabGroupsKey("remote-1:s4"))).toBe("{}")
+  })
+
+  it("keeps the window's own loose records from being pruned while it shows a space", () => {
+    localStorage.setItem(windowTabsKey("local:w12"), "{}")
+    localStorage.setItem(windowTabsKey("local:w5"), "{}")
+    expect(pruneClosedWindowRecords([])).toEqual(["local:w5"])
+    expect(storedExtraScopes()).toEqual(["local:w12"])
   })
 })
 

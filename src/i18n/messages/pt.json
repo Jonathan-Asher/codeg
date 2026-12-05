@@ -641,6 +641,42 @@
         "title": "Ir para a aba 9",
         "description": "Saltar para a aba de conversa ou arquivo 9"
       },
+      "switch_space_1": {
+        "title": "Ir para o espaço 1",
+        "description": "Saltar para o espaço 1"
+      },
+      "switch_space_2": {
+        "title": "Ir para o espaço 2",
+        "description": "Saltar para o espaço 2"
+      },
+      "switch_space_3": {
+        "title": "Ir para o espaço 3",
+        "description": "Saltar para o espaço 3"
+      },
+      "switch_space_4": {
+        "title": "Ir para o espaço 4",
+        "description": "Saltar para o espaço 4"
+      },
+      "switch_space_5": {
+        "title": "Ir para o espaço 5",
+        "description": "Saltar para o espaço 5"
+      },
+      "switch_space_6": {
+        "title": "Ir para o espaço 6",
+        "description": "Saltar para o espaço 6"
+      },
+      "switch_space_7": {
+        "title": "Ir para o espaço 7",
+        "description": "Saltar para o espaço 7"
+      },
+      "switch_space_8": {
+        "title": "Ir para o espaço 8",
+        "description": "Saltar para o espaço 8"
+      },
+      "switch_space_9": {
+        "title": "Ir para o espaço 9",
+        "description": "Saltar para o espaço 9"
+      },
       "send_message": {
         "title": "Enviar mensagem",
         "description": "Enviar a mensagem atual na caixa de entrada"
@@ -11869,5 +11905,42 @@
       "system_data": "backup, sincronizar, exportar, importar, restaurar",
       "general_draft_sync": "rascunho, sincronizar, dispositivos, iPhone, celular, caixa de mensagem"
     }
+  },
+  "Spaces": {
+    "barLabel": "Espaços",
+    "untitledWindow": "Janela sem título",
+    "newSpace": "Novo espaço",
+    "saveWindowAsSpace": "Salvar janela como espaço…",
+    "editSpace": "Editar espaço…",
+    "deleteSpace": "Excluir espaço…",
+    "moveLeft": "Mover para a esquerda",
+    "moveRight": "Mover para a direita",
+    "createTitle": "Novo espaço",
+    "editTitle": "Editar espaço",
+    "saveWindowTitle": "Salvar janela como espaço",
+    "nameLabel": "Nome",
+    "namePlaceholder": "Trabalho de clientes",
+    "colorLabel": "Cor",
+    "noColor": "Sem cor",
+    "iconLabel": "Emoji",
+    "iconPlaceholder": "🙂",
+    "noIcon": "Nenhum",
+    "cancel": "Cancelar",
+    "save": "Salvar",
+    "create": "Criar",
+    "saveFailed": "Não foi possível salvar o espaço",
+    "deleteTitle": "Excluir “{name}”?",
+    "deleteDescription": "{count, plural, =0 {Ele não tem guias abertas.} one {Sua # guia será fechada.} other {Suas # guias serão fechadas.}} As sessões continuam na barra lateral.",
+    "deleteDescriptionUnknown": "Suas guias serão fechadas. As sessões continuam na barra lateral.",
+    "delete": "Excluir",
+    "deleteFailed": "Não foi possível excluir o espaço",
+    "openElsewhere": "“{name}” está aberto em outra janela",
+    "moveTabToSpace": "Mover guia para o espaço",
+    "moveSplitTabToSpace": "Mover guia dividida para o espaço",
+    "movedToSpace": "Movida para “{name}”",
+    "moveFailed": "Não foi possível mover a guia para o espaço",
+    "paletteHeading": "Espaços",
+    "switchToSpace": "Ir para o espaço: {name}",
+    "keyword": "espaço"
   }
 }

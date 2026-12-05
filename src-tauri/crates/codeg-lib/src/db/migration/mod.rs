@@ -83,6 +83,7 @@ mod m20261122_000001_opened_tab_anchored;
 mod m20261123_000001_prepared_prompt;
 mod m20261123_000005_token_usage_accounts;
 mod m20261129_000001_conversation_draft;
+mod m20261205_000001_space;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -172,6 +173,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261123_000001_prepared_prompt::Migration),
             Box::new(m20261123_000005_token_usage_accounts::Migration),
             Box::new(m20261129_000001_conversation_draft::Migration),
+            Box::new(m20261205_000001_space::Migration),
         ]
     }
 }

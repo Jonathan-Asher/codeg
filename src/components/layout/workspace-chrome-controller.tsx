@@ -31,10 +31,14 @@ import { shownTabs } from "@/lib/tab-arrangement"
 import { useTabArrangeStore } from "@/stores/tab-arrangement-store"
 import { stepConversationTab, tabStepPreviewId } from "@/stores/tab-step-store"
 import {
+  isTerminalCtrlPress,
   matchShortcutEvent,
+  numberedSpaceIndexFromEvent,
   numberedTabIndexFromEvent,
   pickNumberedTabId,
+  withoutCtrlBindings,
 } from "@/lib/keyboard-shortcuts"
+import { switchSpaceByIndex } from "@/lib/space-switch-registry"
 import {
   CLOSE_SHORTCUT_EVENT,
   closeShortcutOrigin,
@@ -129,7 +133,13 @@ export function WorkspaceChromeController() {
     setActivePane,
   } = useWorkspaceActions()
   const { openConversations } = useWorkbenchRoute()
-  const { shortcuts } = useShortcutSettings()
+  const { shortcuts: allShortcuts } = useShortcutSettings()
+  // What a Ctrl press in the terminal sees: the bindings that hold Ctrl stand
+  // aside, so ^C, ^1 and the rest reach the shell (`isTerminalCtrlPress`).
+  const terminalCtrlShortcuts = useMemo(
+    () => withoutCtrlBindings(allShortcuts),
+    [allShortcuts]
+  )
   // Search open-state is shared (see search-dialog-context): the trigger lives
   // in the sidebar, but this always-mounted controller owns the dialog and the
   // ⌘K shortcut so search works even when the sidebar is collapsed. Only the
@@ -283,6 +293,9 @@ export function WorkspaceChromeController() {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      const shortcuts = isTerminalCtrlPress(e)
+        ? terminalCtrlShortcuts
+        : allShortcuts
       if (matchShortcutEvent(e, shortcuts.toggle_search)) {
         e.preventDefault()
         markQuickSwitchKey()
@@ -421,6 +434,14 @@ export function WorkspaceChromeController() {
             matchShortcutEvent(event, shortcuts.next_tab) ||
             matchShortcutEvent(event, shortcuts.prev_tab)
         )
+        return
+      }
+
+      // Spaces are the Spaces UI's (`space-switch-registry`). Where it is not
+      // installed, or does not switch, the key goes on as if unbound.
+      const spaceIndex = numberedSpaceIndexFromEvent(e, shortcuts)
+      if (spaceIndex !== null && switchSpaceByIndex(spaceIndex)) {
+        e.preventDefault()
         return
       }
 
@@ -580,7 +601,8 @@ export function WorkspaceChromeController() {
     openFilePreview,
     openBrowserTab,
     setSearchOpen,
-    shortcuts,
+    allShortcuts,
+    terminalCtrlShortcuts,
     toggle,
     toggleAuxPanel,
     toggleTerminal,

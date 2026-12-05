@@ -641,6 +641,42 @@
         "title": "Zu Tab 9 wechseln",
         "description": "Zum 9. Konversations- oder Datei-Tab springen"
       },
+      "switch_space_1": {
+        "title": "Zu Space 1 wechseln",
+        "description": "Zum 1. Space springen"
+      },
+      "switch_space_2": {
+        "title": "Zu Space 2 wechseln",
+        "description": "Zum 2. Space springen"
+      },
+      "switch_space_3": {
+        "title": "Zu Space 3 wechseln",
+        "description": "Zum 3. Space springen"
+      },
+      "switch_space_4": {
+        "title": "Zu Space 4 wechseln",
+        "description": "Zum 4. Space springen"
+      },
+      "switch_space_5": {
+        "title": "Zu Space 5 wechseln",
+        "description": "Zum 5. Space springen"
+      },
+      "switch_space_6": {
+        "title": "Zu Space 6 wechseln",
+        "description": "Zum 6. Space springen"
+      },
+      "switch_space_7": {
+        "title": "Zu Space 7 wechseln",
+        "description": "Zum 7. Space springen"
+      },
+      "switch_space_8": {
+        "title": "Zu Space 8 wechseln",
+        "description": "Zum 8. Space springen"
+      },
+      "switch_space_9": {
+        "title": "Zu Space 9 wechseln",
+        "description": "Zum 9. Space springen"
+      },
       "send_message": {
         "title": "Nachricht senden",
         "description": "Die aktuelle Nachricht im Eingabefeld senden"
@@ -11869,5 +11905,42 @@
       "system_data": "Sicherung, Synchronisierung, Export, Import, Wiederherstellen",
       "general_draft_sync": "Entwurf, synchronisieren, Geräte, iPhone, Handy, Nachrichtenfeld"
     }
+  },
+  "Spaces": {
+    "barLabel": "Spaces",
+    "untitledWindow": "Unbenanntes Fenster",
+    "newSpace": "Neuer Space",
+    "saveWindowAsSpace": "Fenster als Space sichern …",
+    "editSpace": "Space bearbeiten …",
+    "deleteSpace": "Space löschen …",
+    "moveLeft": "Nach links",
+    "moveRight": "Nach rechts",
+    "createTitle": "Neuer Space",
+    "editTitle": "Space bearbeiten",
+    "saveWindowTitle": "Fenster als Space sichern",
+    "nameLabel": "Name",
+    "namePlaceholder": "Kundenprojekte",
+    "colorLabel": "Farbe",
+    "noColor": "Keine Farbe",
+    "iconLabel": "Emoji",
+    "iconPlaceholder": "🙂",
+    "noIcon": "Keins",
+    "cancel": "Abbrechen",
+    "save": "Sichern",
+    "create": "Erstellen",
+    "saveFailed": "Der Space konnte nicht gesichert werden",
+    "deleteTitle": "„{name}“ löschen?",
+    "deleteDescription": "{count, plural, =0 {Er hat keine offenen Tabs.} one {Sein # Tab wird geschlossen.} other {Seine # Tabs werden geschlossen.}} Die Sitzungen bleiben in der Seitenleiste.",
+    "deleteDescriptionUnknown": "Seine Tabs werden geschlossen. Die Sitzungen bleiben in der Seitenleiste.",
+    "delete": "Löschen",
+    "deleteFailed": "Der Space konnte nicht gelöscht werden",
+    "openElsewhere": "„{name}“ ist in einem anderen Fenster geöffnet",
+    "moveTabToSpace": "Tab in Space verschieben",
+    "moveSplitTabToSpace": "Geteilten Tab in Space verschieben",
+    "movedToSpace": "Nach „{name}“ verschoben",
+    "moveFailed": "Der Tab konnte nicht in den Space verschoben werden",
+    "paletteHeading": "Spaces",
+    "switchToSpace": "Zu Space wechseln: {name}",
+    "keyword": "space"
   }
 }

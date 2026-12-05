@@ -823,6 +823,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             if workspace.window_id().is_some() {
                 take_handoff(&workspace.label());
             }
+            release_space_claims_of(&workspace.label());
             let payload = WindowClosed {
                 label: workspace.label(),
                 closed_by_user,
@@ -1584,6 +1585,96 @@ fn park_handoff(label: &str, handoff: serde_json::Value) {
 fn take_handoff(label: &str) -> Option<serde_json::Value> {
     let mut parked = HANDOFFS.lock().unwrap_or_else(|e| e.into_inner());
     parked.as_mut().and_then(|map| map.remove(label))
+}
+
+// ---------------------------------------------------------------------------
+// Spaces: each one shown in one window at a time.
+// ---------------------------------------------------------------------------
+
+/// Which workspace window shows each space, by `(server key, space key)`: the
+/// server as the pages name it (`local`, `remote-{id}`) and the space as they
+/// do (`default`, `s{id}`). A window asking for a space another open window
+/// shows is told which one, and brings that one forward instead. A window's
+/// claim goes when it moves to another space or is destroyed. A window's own
+/// untitled ("loose") set is never claimed: only that window can show it.
+static SPACE_CLAIMS: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
+
+/// The answer to [`claim_space_window`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceClaim {
+    /// The caller now holds the space (or, for a release, holds none).
+    pub granted: bool,
+    /// The open window that shows the space, when it is another one.
+    pub owner: Option<String>,
+}
+
+/// `label` asks for `space_key` of `server_key` (`None`: it shows no space
+/// any more). Refused while another window that `is_open` holds it; a claim
+/// left by a window that is gone is taken over. Granted, the caller lets go
+/// of whatever space it held before.
+fn claim_space(
+    claims: &mut HashMap<(String, String), String>,
+    label: &str,
+    server_key: &str,
+    space_key: Option<&str>,
+    is_open: impl Fn(&str) -> bool,
+) -> SpaceClaim {
+    if let Some(space_key) = space_key {
+        let key = (server_key.to_string(), space_key.to_string());
+        if let Some(owner) = claims.get(&key) {
+            if owner != label && is_open(owner) {
+                return SpaceClaim {
+                    granted: false,
+                    owner: Some(owner.clone()),
+                };
+            }
+        }
+    }
+    claims.retain(|_, owner| owner != label);
+    if let Some(space_key) = space_key {
+        claims.insert(
+            (server_key.to_string(), space_key.to_string()),
+            label.to_string(),
+        );
+    }
+    SpaceClaim {
+        granted: true,
+        owner: None,
+    }
+}
+
+fn release_space_claims_of(label: &str) {
+    let mut claims = SPACE_CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = claims.as_mut() {
+        map.retain(|_, owner| owner != label);
+    }
+}
+
+/// The calling workspace window shows `space_key` of `server_key` from now on
+/// (`None`: its own untitled set). See [`SPACE_CLAIMS`].
+#[tauri::command]
+pub fn claim_space_window(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    server_key: String,
+    space_key: Option<String>,
+) -> Result<SpaceClaim, AppCommandError> {
+    let label = window.label().to_string();
+    if WorkspaceWindow::from_label(&label).is_none() {
+        return Err(AppCommandError::invalid_input(format!(
+            "{label} is not a workspace window"
+        )));
+    }
+    let mut claims = SPACE_CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = claims.get_or_insert_with(HashMap::new);
+    Ok(claim_space(
+        map,
+        &label,
+        &server_key,
+        space_key.as_deref(),
+        |owner| app.get_webview_window(owner).is_some(),
+    ))
 }
 
 /// Draw an id for a new extra window: never 0, never one a window or the
@@ -2781,6 +2872,67 @@ mod tests {
                 .get(&box_.id)
                 .map(|c| c.name.as_str()),
             Some("box")
+        );
+    }
+
+    #[test]
+    fn a_space_is_shown_in_one_window_at_a_time() {
+        let mut claims = HashMap::new();
+        let open = |_: &str| true;
+        assert_eq!(
+            claim_space(&mut claims, "main", "local", Some("s3"), open),
+            SpaceClaim {
+                granted: true,
+                owner: None
+            }
+        );
+        // Asked again by the window that has it: still its own.
+        assert!(claim_space(&mut claims, "main", "local", Some("s3"), open).granted);
+        // Another window is pointed at the one that shows it.
+        assert_eq!(
+            claim_space(&mut claims, "workspace-7", "local", Some("s3"), open),
+            SpaceClaim {
+                granted: false,
+                owner: Some("main".to_string())
+            }
+        );
+        // The same space id of another server is another space.
+        assert!(
+            claim_space(
+                &mut claims,
+                "remote-workspace-2",
+                "remote-2",
+                Some("s3"),
+                open
+            )
+            .granted
+        );
+    }
+
+    #[test]
+    fn moving_to_another_space_lets_go_of_the_last_one() {
+        let mut claims = HashMap::new();
+        let open = |_: &str| true;
+        assert!(claim_space(&mut claims, "main", "local", Some("default"), open).granted);
+        assert!(claim_space(&mut claims, "main", "local", Some("s4"), open).granted);
+        assert!(claim_space(&mut claims, "workspace-7", "local", Some("default"), open).granted);
+        // Back to its own untitled set: it holds no space.
+        assert!(claim_space(&mut claims, "workspace-7", "local", None, open).granted);
+        assert!(claim_space(&mut claims, "workspace-9", "local", Some("default"), open).granted);
+        assert_eq!(claims.len(), 2);
+    }
+
+    #[test]
+    fn a_claim_left_by_a_window_that_is_gone_is_taken_over() {
+        let mut claims = HashMap::new();
+        assert!(claim_space(&mut claims, "workspace-7", "local", Some("s3"), |_| true).granted);
+        let granted = claim_space(&mut claims, "main", "local", Some("s3"), |label| {
+            label != "workspace-7"
+        });
+        assert!(granted.granted);
+        assert_eq!(
+            claims.get(&("local".to_string(), "s3".to_string())),
+            Some(&"main".to_string())
         );
     }
 

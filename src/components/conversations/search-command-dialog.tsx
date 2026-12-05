@@ -82,6 +82,7 @@ import {
   CommandItem,
 } from "@/components/ui/command"
 import { InstantCommandDialog } from "@/components/ui/instant-command-dialog"
+import { SpaceCommandGroup } from "@/components/spaces/space-command-group"
 import { cn } from "@/lib/utils"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { isWebLinkDown } from "@/lib/transport/web-connection-store"
@@ -1199,6 +1200,10 @@ export function SearchCommandDialog({
                     : t("noResults")}
             </CommandEmpty>
             {recentGroup}
+            <SpaceCommandGroup
+              query={query}
+              onPicked={() => onOpenChange(false)}
+            />
             {conversationResultGroup(t("sessionsHeading"))}
             {!recentMode && allTabMessageHits.length > 0 && (
               <CommandGroup heading={t("messagesHeading")}>

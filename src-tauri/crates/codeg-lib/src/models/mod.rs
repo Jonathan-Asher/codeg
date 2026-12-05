@@ -13,6 +13,7 @@ pub mod pet;
 pub mod prepared_prompt;
 pub mod quick_message;
 pub mod remote_workspace_connection;
+pub mod space;
 pub mod system;
 pub mod token_usage;
 pub mod work_task;
@@ -53,6 +54,7 @@ pub use quick_message::QuickMessageInfo;
 pub use remote_workspace_connection::{
     RemoteWorkspaceConnectionInfo, RemoteWorkspaceHeader, ToHeaderMap,
 };
+pub use space::{DeleteSpaceResult, SpaceInfo, SpaceTabsSnapshot};
 pub use token_usage::{
     TokenUsageBreakdownItem, TokenUsageBucket, TokenUsageConversationItem, TokenUsageFacets,
     TokenUsageFilter, TokenUsageFolderFacet, TokenUsageHeatCell, TokenUsagePoint,

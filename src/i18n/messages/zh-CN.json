@@ -641,6 +641,42 @@
         "title": "切换到第 9 个标签",
         "description": "跳转到第 9 个会话或文件标签"
       },
+      "switch_space_1": {
+        "title": "切换到第 1 个空间",
+        "description": "跳转到第 1 个空间"
+      },
+      "switch_space_2": {
+        "title": "切换到第 2 个空间",
+        "description": "跳转到第 2 个空间"
+      },
+      "switch_space_3": {
+        "title": "切换到第 3 个空间",
+        "description": "跳转到第 3 个空间"
+      },
+      "switch_space_4": {
+        "title": "切换到第 4 个空间",
+        "description": "跳转到第 4 个空间"
+      },
+      "switch_space_5": {
+        "title": "切换到第 5 个空间",
+        "description": "跳转到第 5 个空间"
+      },
+      "switch_space_6": {
+        "title": "切换到第 6 个空间",
+        "description": "跳转到第 6 个空间"
+      },
+      "switch_space_7": {
+        "title": "切换到第 7 个空间",
+        "description": "跳转到第 7 个空间"
+      },
+      "switch_space_8": {
+        "title": "切换到第 8 个空间",
+        "description": "跳转到第 8 个空间"
+      },
+      "switch_space_9": {
+        "title": "切换到第 9 个空间",
+        "description": "跳转到第 9 个空间"
+      },
       "send_message": {
         "title": "发送消息",
         "description": "在输入框中发送当前消息"
@@ -11869,5 +11905,42 @@
       "system_data": "备份, 同步, 导出, 导入, 恢复",
       "general_draft_sync": "草稿, 同步, 设备, iPhone, 手机, 输入框"
     }
+  },
+  "Spaces": {
+    "barLabel": "空间",
+    "untitledWindow": "未命名窗口",
+    "newSpace": "新建空间",
+    "saveWindowAsSpace": "将窗口保存为空间…",
+    "editSpace": "编辑空间…",
+    "deleteSpace": "删除空间…",
+    "moveLeft": "左移",
+    "moveRight": "右移",
+    "createTitle": "新建空间",
+    "editTitle": "编辑空间",
+    "saveWindowTitle": "将窗口保存为空间",
+    "nameLabel": "名称",
+    "namePlaceholder": "客户项目",
+    "colorLabel": "颜色",
+    "noColor": "无颜色",
+    "iconLabel": "表情",
+    "iconPlaceholder": "🙂",
+    "noIcon": "无",
+    "cancel": "取消",
+    "save": "保存",
+    "create": "创建",
+    "saveFailed": "无法保存空间",
+    "deleteTitle": "删除“{name}”？",
+    "deleteDescription": "{count, plural, =0 {它没有打开的标签页。} other {它的 # 个标签页将被关闭。}}会话仍保留在侧边栏中。",
+    "deleteDescriptionUnknown": "它的标签页将被关闭。会话仍保留在侧边栏中。",
+    "delete": "删除",
+    "deleteFailed": "无法删除空间",
+    "openElsewhere": "“{name}”已在另一个窗口中打开",
+    "moveTabToSpace": "将标签页移至空间",
+    "moveSplitTabToSpace": "将分屏标签页移至空间",
+    "movedToSpace": "已移至“{name}”",
+    "moveFailed": "无法将标签页移至该空间",
+    "paletteHeading": "空间",
+    "switchToSpace": "切换到空间：{name}",
+    "keyword": "空间"
   }
 }

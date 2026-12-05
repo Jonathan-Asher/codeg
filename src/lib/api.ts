@@ -171,6 +171,9 @@ import type {
   OpenedTab,
   OpenedTabsSnapshot,
   SaveTabsOutcome,
+  Space,
+  SpaceTabsSnapshot,
+  DeleteSpaceResult,
   GitBlobBase64,
   GitStatusEntry,
   GitBranchList,
@@ -3023,6 +3026,79 @@ export async function saveOpenedTabs(
     expectedVersion,
     origin,
   })
+}
+
+/** Every space of this server, in bar order, the Default space included. A
+ *  server that predates spaces fails this with an unsupported-command error
+ *  (see `isUnsupportedCommandError`). */
+export async function listSpaces(): Promise<Space[]> {
+  return getTransport().call("list_spaces", {})
+}
+
+/** Create a space at the end of the bar. */
+export async function createSpace(params: {
+  name: string
+  color?: string | null
+  icon?: string | null
+}): Promise<Space> {
+  return getTransport().call("create_space", params)
+}
+
+/** Patch a space. An omitted field is left alone; `""` clears `color` or
+ *  `icon`. The Default space can be renamed too. */
+export async function updateSpace(params: {
+  id: number
+  name?: string
+  color?: string
+  icon?: string
+}): Promise<Space> {
+  return getTransport().call("update_space", params)
+}
+
+/** Store the bar order after a drag; spaces left out keep their relative
+ *  order after the listed ones. Returns every space as stored. */
+export async function reorderSpaces(orderedIds: number[]): Promise<Space[]> {
+  return getTransport().call("reorder_spaces", { orderedIds })
+}
+
+/** Delete a space and close its tabs (the sessions stay). Refused for the
+ *  Default space. */
+export async function deleteSpace(id: number): Promise<DeleteSpaceResult> {
+  return getTransport().call("delete_space", { id })
+}
+
+/** A space's persisted tabs and version. The Default space's id reads the same
+ *  set as {@link listOpenedTabs}. */
+export async function listSpaceTabs(
+  spaceId: number
+): Promise<SpaceTabsSnapshot> {
+  return getTransport().call("list_space_tabs", { spaceId })
+}
+
+/** Compare-and-set save of one space's tabs; only that space's rows are
+ *  replaced. A stale save comes back `accepted: false` with the current set.
+ *  The Default space's id behaves exactly like {@link saveOpenedTabs}. */
+export async function saveSpaceTabs(
+  spaceId: number,
+  tabs: OpenedTab[],
+  expectedVersion: number,
+  origin: string
+): Promise<SaveTabsOutcome> {
+  return getTransport().call("save_space_tabs", {
+    spaceId,
+    tabs,
+    expectedVersion,
+    origin,
+  })
+}
+
+/** Add tabs to a space that isn't open here (no compare-and-set): tabs on a
+ *  conversation the space already holds are skipped, the rest go to the end. */
+export async function appendSpaceTabs(
+  spaceId: number,
+  tabs: OpenedTab[]
+): Promise<SpaceTabsSnapshot> {
+  return getTransport().call("append_space_tabs", { spaceId, tabs })
 }
 
 export async function listOpenFolderDetails(): Promise<FolderDetail[]> {

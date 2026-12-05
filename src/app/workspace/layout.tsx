@@ -90,6 +90,10 @@ import {
 } from "@/contexts/remote-connection-context"
 import { workspaceWindowTitle } from "@/lib/workspace-window-title"
 import { WorkspaceWindowBridge } from "@/components/workspace/workspace-window-bridge"
+import { SpacesBridge } from "@/components/spaces/spaces-bridge"
+import { SpaceDialogsHost } from "@/components/spaces/space-dialogs"
+import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
+import { spaceOfTabSet, useSpacesStore } from "@/stores/spaces-store"
 import {
   LocalAppUpdateProvider,
   UpdateProvider,
@@ -156,14 +160,23 @@ function WorkspaceDocumentTitle() {
     (s) => s.tabs.find((tab) => tab.id === s.activeTabId)?.title ?? null
   )
   const serverName = useRemoteConnection()?.connection?.name ?? null
+  // The space leads once the server has more than the Default one: every
+  // window then says which space it shows.
+  const tabSet = useCurrentTabSet()
+  const spaceName = useSpacesStore((s) =>
+    s.supported === true && s.spaces.length > 1
+      ? (spaceOfTabSet(s.spaces, tabSet)?.name ?? null)
+      : null
+  )
 
   useEffect(() => {
     document.title = workspaceWindowTitle({
+      spaceName,
       tabTitle,
       folderName: activeFolder?.name,
       serverName,
     })
-  }, [activeFolder, tabTitle, serverName])
+  }, [activeFolder, tabTitle, serverName, spaceName])
 
   return null
 }
@@ -1645,6 +1658,8 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                       >
                         <WorkspaceDocumentTitle />
                         <WorkspaceWindowBridge />
+                        <SpacesBridge />
+                        <SpaceDialogsHost />
                         <TabKeysSync />
                         <BrowserEventsBridge />
                         {/* Beside the events bridge and not inside it: that one

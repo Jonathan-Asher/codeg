@@ -641,6 +641,42 @@
         "title": "切換到第 9 個標籤",
         "description": "跳到第 9 個會話或檔案標籤"
       },
+      "switch_space_1": {
+        "title": "切換到第 1 個空間",
+        "description": "跳到第 1 個空間"
+      },
+      "switch_space_2": {
+        "title": "切換到第 2 個空間",
+        "description": "跳到第 2 個空間"
+      },
+      "switch_space_3": {
+        "title": "切換到第 3 個空間",
+        "description": "跳到第 3 個空間"
+      },
+      "switch_space_4": {
+        "title": "切換到第 4 個空間",
+        "description": "跳到第 4 個空間"
+      },
+      "switch_space_5": {
+        "title": "切換到第 5 個空間",
+        "description": "跳到第 5 個空間"
+      },
+      "switch_space_6": {
+        "title": "切換到第 6 個空間",
+        "description": "跳到第 6 個空間"
+      },
+      "switch_space_7": {
+        "title": "切換到第 7 個空間",
+        "description": "跳到第 7 個空間"
+      },
+      "switch_space_8": {
+        "title": "切換到第 8 個空間",
+        "description": "跳到第 8 個空間"
+      },
+      "switch_space_9": {
+        "title": "切換到第 9 個空間",
+        "description": "跳到第 9 個空間"
+      },
       "send_message": {
         "title": "傳送訊息",
         "description": "在輸入框中傳送目前的訊息"
@@ -11869,5 +11905,42 @@
       "system_data": "備份, 同步, 匯出, 匯入, 還原",
       "general_draft_sync": "草稿, 同步, 裝置, iPhone, 手機, 輸入框"
     }
+  },
+  "Spaces": {
+    "barLabel": "空間",
+    "untitledWindow": "未命名視窗",
+    "newSpace": "新增空間",
+    "saveWindowAsSpace": "將視窗儲存為空間…",
+    "editSpace": "編輯空間…",
+    "deleteSpace": "刪除空間…",
+    "moveLeft": "左移",
+    "moveRight": "右移",
+    "createTitle": "新增空間",
+    "editTitle": "編輯空間",
+    "saveWindowTitle": "將視窗儲存為空間",
+    "nameLabel": "名稱",
+    "namePlaceholder": "客戶專案",
+    "colorLabel": "顏色",
+    "noColor": "無顏色",
+    "iconLabel": "表情符號",
+    "iconPlaceholder": "🙂",
+    "noIcon": "無",
+    "cancel": "取消",
+    "save": "儲存",
+    "create": "建立",
+    "saveFailed": "無法儲存空間",
+    "deleteTitle": "刪除「{name}」？",
+    "deleteDescription": "{count, plural, =0 {它沒有開啟的分頁。} other {它的 # 個分頁將會關閉。}}工作階段仍保留在側邊欄中。",
+    "deleteDescriptionUnknown": "它的分頁將會關閉。工作階段仍保留在側邊欄中。",
+    "delete": "刪除",
+    "deleteFailed": "無法刪除空間",
+    "openElsewhere": "「{name}」已在另一個視窗中開啟",
+    "moveTabToSpace": "將分頁移至空間",
+    "moveSplitTabToSpace": "將分割分頁移至空間",
+    "movedToSpace": "已移至「{name}」",
+    "moveFailed": "無法將分頁移至該空間",
+    "paletteHeading": "空間",
+    "switchToSpace": "切換到空間：{name}",
+    "keyword": "空間"
   }
 }

@@ -12,6 +12,8 @@ pub struct Model {
     pub is_active: bool,
     pub is_pinned: bool,
     pub is_anchored: bool,
+    /// The space the tab is in; `None` = the Default space.
+    pub space_id: Option<i32>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

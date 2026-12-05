@@ -1,0 +1,461 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+const platform = vi.hoisted(() => ({
+  desktop: false,
+  shellCalls: [] as Array<[string, unknown]>,
+  claim: { granted: true, owner: null } as {
+    granted: boolean
+    owner: string | null
+  },
+}))
+const bus = vi.hoisted(() => ({ posts: [] as unknown[] }))
+
+vi.mock("@/lib/api", () => ({
+  listOpenedTabs: vi.fn(async () => ({ version: 1, items: [] })),
+  saveOpenedTabs: vi.fn(async () => ({ accepted: true, version: 2, tabs: [] })),
+  getFolderConversation: vi.fn(),
+}))
+
+vi.mock("@/lib/spaces-api", () => ({
+  listSpaces: vi.fn(async () => []),
+  createSpace: vi.fn(),
+  updateSpace: vi.fn(),
+  reorderSpaces: vi.fn(),
+  deleteSpace: vi.fn(),
+  listSpaceTabs: vi.fn(async () => ({ version: 0, items: [] })),
+  saveSpaceTabs: vi.fn(async () => ({ accepted: true, version: 1, tabs: [] })),
+  appendSpaceTabs: vi.fn(async () => ({})),
+}))
+
+vi.mock("@/lib/platform", () => ({
+  subscribe: vi.fn(),
+  onTransportReconnect: vi.fn(),
+}))
+
+vi.mock("@/lib/transport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport")>()),
+  isDesktop: () => platform.desktop,
+  getActiveRemoteConnectionId: () => null,
+  getShellTransport: () => ({
+    call: vi.fn(async (command: string, args: unknown) => {
+      platform.shellCalls.push([command, args])
+      if (command === "claim_space_window") {
+        // Letting go of every space is always granted, as the app does.
+        const { spaceKey } = args as { spaceKey: string | null }
+        return spaceKey == null
+          ? { granted: true, owner: null }
+          : platform.claim
+      }
+      return null
+    }),
+  }),
+}))
+
+vi.mock("@/lib/window-bus", () => ({
+  windowBusKey: () => "main",
+  postWindowMessage: vi.fn(async (message: unknown) => {
+    bus.posts.push(message)
+  }),
+}))
+
+import * as api from "@/lib/api"
+import * as spacesApi from "@/lib/spaces-api"
+import type { Space } from "@/lib/spaces-api"
+import type { FolderDetail, OpenedTab } from "@/lib/types"
+import {
+  __resetWorkspaceWindowForTests,
+  currentTabSet,
+  type TabSetRef,
+} from "@/lib/workspace-window"
+import {
+  manualGroupsKey,
+  tabGroupsKey,
+  windowTabsKey,
+} from "@/lib/tab-set-backend"
+import {
+  __resetWindowRegistryForTests,
+  notePresence,
+} from "@/lib/window-registry"
+import {
+  popClosedTab,
+  resetClosedTabStackForTests,
+} from "@/lib/closed-tab-stack"
+import { __resetWindowMovesForTests } from "@/lib/window-moves"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
+import { resetSpacesStore, useSpacesStore } from "@/stores/spaces-store"
+import {
+  resetTabStore,
+  useTabStore,
+  type TabItemInternal,
+} from "@/stores/tab-store"
+import {
+  __resetSpaceSwitchForTests,
+  leaveDeletedSpace,
+  moveTabsToSpace,
+  saveWindowAsSpace,
+  switchSpaceAtIndex,
+  switchWindowToSpace,
+  switchWindowToTabSet,
+} from "./space-switch"
+
+const id = (conversationId: number) => `conv-1-claude_code-${conversationId}`
+
+function conversationTab(conversationId: number): TabItemInternal {
+  return {
+    id: id(conversationId),
+    kind: "conversation",
+    folderId: 1,
+    conversationId,
+    agentType: "claude_code",
+    title: `Session ${conversationId}`,
+    isPinned: true,
+  }
+}
+
+function opened(conversationId: number, over: Partial<OpenedTab> = {}) {
+  return {
+    id: conversationId,
+    folder_id: 1,
+    conversation_id: conversationId,
+    agent_type: "claude_code",
+    position: 0,
+    is_active: false,
+    is_pinned: true,
+    ...over,
+  } as OpenedTab
+}
+
+function spaceRow(spaceId: number, over: Partial<Space> = {}): Space {
+  return {
+    id: spaceId,
+    name: `Space ${spaceId}`,
+    color: null,
+    icon: null,
+    sortOrder: spaceId,
+    isDefault: false,
+    tabsVersion: 0,
+    ...over,
+  }
+}
+
+const store = () => useTabStore.getState()
+const ids = () => store().rawTabs.map((t) => t.id)
+
+async function hydrate() {
+  store().hydrate()
+  await vi.waitFor(() => expect(store().tabsHydrated).toBe(true))
+}
+
+function seed(tabs: TabItemInternal[]) {
+  useTabStore.setState({
+    rawTabs: tabs,
+    activeTabId: tabs[0]?.id ?? null,
+    tabsHydrated: true,
+  })
+}
+
+/** Open this page as the window `url` shows, on `tabSet`. */
+function asWindow(url: string, windowId: number | null, tabSet?: TabSetRef) {
+  window.history.replaceState({}, "", url)
+  __resetWorkspaceWindowForTests(windowId, tabSet)
+  resetTabStore()
+}
+
+function presence(key: string, tabSet: string) {
+  notePresence({
+    from: key,
+    serverKey: "local",
+    scope: `local:${tabSet}`,
+    tabSet,
+    title: key,
+    conversations: [],
+  })
+}
+
+beforeEach(() => {
+  platform.desktop = false
+  platform.shellCalls = []
+  platform.claim = { granted: true, owner: null }
+  bus.posts = []
+  localStorage.clear()
+  vi.mocked(api.listOpenedTabs).mockClear()
+  vi.mocked(api.saveOpenedTabs).mockClear()
+  vi.mocked(spacesApi.listSpaceTabs).mockReset()
+  vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+    version: 0,
+    items: [],
+  })
+  vi.mocked(spacesApi.saveSpaceTabs).mockClear()
+  vi.mocked(spacesApi.appendSpaceTabs).mockClear()
+  vi.mocked(spacesApi.createSpace).mockReset()
+  __resetWindowRegistryForTests()
+  __resetWindowMovesForTests()
+  __resetSpaceSwitchForTests()
+  resetClosedTabStackForTests()
+  resetSpacesStore()
+  resetAppWorkspaceStore()
+  useAppWorkspaceStore.setState({
+    folders: [{ id: 1, name: "repo", path: "/repo" } as FolderDetail],
+    allFolders: [{ id: 1, name: "repo", path: "/repo" } as FolderDetail],
+    conversationsLoading: false,
+  })
+  asWindow("/workspace", null)
+})
+
+afterEach(() => {
+  __resetWorkspaceWindowForTests()
+  window.history.replaceState({}, "", "/")
+})
+
+describe("switching a window to a space", () => {
+  it("claims it, shows it in place and names it in the URL", async () => {
+    platform.desktop = true
+    await hydrate()
+    const outcome = await switchWindowToSpace(spaceRow(3))
+    expect(outcome).toEqual({ kind: "switched" })
+    expect(currentTabSet()).toEqual({ kind: "space", spaceId: 3 })
+    expect(platform.shellCalls).toContainEqual([
+      "claim_space_window",
+      { serverKey: "local", spaceKey: "s3" },
+    ])
+    expect(new URLSearchParams(window.location.search).get("space")).toBe("3")
+    expect(store().tabsHydrated).toBe(false)
+
+    // The Default space again: a primary window's natural set needs no param.
+    await switchWindowToSpace(spaceRow(1, { isDefault: true }))
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(window.location.search).toBe("")
+  })
+
+  it("writes what the window held before it leaves", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await hydrate()
+      seed([conversationTab(5)])
+      store().runSaveEffect()
+      expect(api.saveOpenedTabs).not.toHaveBeenCalled()
+      await switchWindowToSpace(spaceRow(3))
+      expect(api.saveOpenedTabs).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(600)
+      expect(api.saveOpenedTabs).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("brings forward the window that already shows it, and stays put (desktop)", async () => {
+    platform.desktop = true
+    platform.claim = { granted: false, owner: "workspace-7" }
+    await hydrate()
+    const outcome = await switchWindowToSpace(spaceRow(3))
+    expect(outcome).toEqual({
+      kind: "elsewhere",
+      owner: "workspace-7",
+      focused: true,
+    })
+    expect(platform.shellCalls).toContainEqual([
+      "focus_workspace_window",
+      { label: "workspace-7" },
+    ])
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(store().tabsHydrated).toBe(true)
+  })
+
+  it("refuses a space another browser tab shows (web, best effort)", async () => {
+    presence("web-other", "s3")
+    await hydrate()
+    const outcome = await switchWindowToSpace(spaceRow(3))
+    expect(outcome).toEqual({
+      kind: "elsewhere",
+      owner: "web-other",
+      focused: false,
+    })
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    // Another space is free.
+    expect(await switchWindowToSpace(spaceRow(4))).toEqual({
+      kind: "switched",
+    })
+  })
+
+  it("is a no-op for the space on screen", async () => {
+    await hydrate()
+    expect(await switchWindowToSpace(spaceRow(1, { isDefault: true }))).toEqual(
+      { kind: "same" }
+    )
+    expect(store().tabsHydrated).toBe(true)
+  })
+
+  it("lets an extra window go back to its own set, and no other window's", async () => {
+    platform.desktop = true
+    asWindow("/workspace?win=41", 41)
+    await hydrate()
+    await switchWindowToSpace(spaceRow(3))
+    expect(new URLSearchParams(window.location.search).get("win")).toBe("41")
+    expect(await switchWindowToTabSet({ kind: "loose", windowId: 99 })).toEqual(
+      { kind: "unavailable" }
+    )
+    expect(await switchWindowToTabSet({ kind: "loose", windowId: 41 })).toEqual(
+      { kind: "switched" }
+    )
+    // Letting go of the space it held.
+    expect(platform.shellCalls[platform.shellCalls.length - 1]).toEqual([
+      "claim_space_window",
+      { serverKey: "local", spaceKey: null },
+    ])
+    expect(window.location.search).toBe("?win=41")
+    // The Default space in an extra window is named.
+    await switchWindowToTabSet({ kind: "default" })
+    expect(new URLSearchParams(window.location.search).get("space")).toBe(
+      "default"
+    )
+  })
+
+  it("⌃1–9 picks the space at that place, and only when there is one", async () => {
+    await hydrate()
+    expect(switchSpaceAtIndex(0)).toBe(false)
+    useSpacesStore
+      .getState()
+      .applyList([
+        spaceRow(1, { isDefault: true, sortOrder: 0 }),
+        spaceRow(7, { sortOrder: 1 }),
+      ])
+    expect(switchSpaceAtIndex(2)).toBe(false)
+    expect(switchSpaceAtIndex(1)).toBe(true)
+    await vi.waitFor(() =>
+      expect(currentTabSet()).toEqual({ kind: "space", spaceId: 7 })
+    )
+  })
+})
+
+describe("moving tabs to a space", () => {
+  beforeEach(async () => {
+    await hydrate()
+    seed([conversationTab(5), conversationTab(6)])
+  })
+
+  it("hands them to the window that shows it", async () => {
+    presence("workspace-9", "s4")
+    expect(await moveTabsToSpace([id(5)], spaceRow(4))).toBe("sent")
+    expect(spacesApi.appendSpaceTabs).not.toHaveBeenCalled()
+    expect(bus.posts).toContainEqual(
+      expect.objectContaining({ type: "transfer", to: "workspace-9" })
+    )
+    // Still here until that window says it has them.
+    expect(ids()).toContain(id(5))
+  })
+
+  it("adds them to a space no window shows, then lets them go here", async () => {
+    expect(await moveTabsToSpace([id(5)], spaceRow(4))).toBe("moved")
+    expect(spacesApi.appendSpaceTabs).toHaveBeenCalledWith(4, [
+      expect.objectContaining({
+        folder_id: 1,
+        conversation_id: 5,
+        agent_type: "claude_code",
+      }),
+    ])
+    expect(ids()).toEqual([id(6)])
+    expect(popClosedTab()).toBeNull()
+  })
+
+  it("keeps them here when the server refuses", async () => {
+    vi.mocked(spacesApi.appendSpaceTabs).mockRejectedValueOnce(
+      new Error("offline")
+    )
+    await expect(moveTabsToSpace([id(5)], spaceRow(4))).rejects.toThrow()
+    expect(ids()).toContain(id(5))
+  })
+
+  it("never moves a draft, or to the space on screen", async () => {
+    seed([
+      {
+        id: "new-draft",
+        kind: "conversation",
+        folderId: 1,
+        conversationId: null,
+        agentType: "claude_code",
+        title: "New",
+        isPinned: true,
+      },
+      conversationTab(5),
+    ])
+    expect(await moveTabsToSpace(["new-draft"], spaceRow(4))).toBe("refused")
+    expect(
+      await moveTabsToSpace([id(5)], spaceRow(1, { isDefault: true }))
+    ).toBe("refused")
+    expect(spacesApi.appendSpaceTabs).not.toHaveBeenCalled()
+  })
+})
+
+describe("a deleted space", () => {
+  it("sends the window showing it to the Default space, and drops its records", async () => {
+    asWindow("/workspace?space=3", null)
+    localStorage.setItem(tabGroupsKey("local:s3"), "{}")
+    await hydrate()
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(localStorage.getItem(tabGroupsKey("local:s3"))).toBeNull()
+    // Nothing was written to the space that is gone.
+    expect(spacesApi.saveSpaceTabs).not.toHaveBeenCalled()
+  })
+
+  it("sends an extra window to its own set while another shows the Default space", async () => {
+    platform.desktop = true
+    asWindow("/workspace?win=41&space=3", 41)
+    await hydrate()
+    platform.claim = { granted: false, owner: "main" }
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "loose", windowId: 41 })
+    // It did not pull the other window forward.
+    expect(
+      platform.shellCalls.some(
+        ([command]) => command === "focus_workspace_window"
+      )
+    ).toBe(false)
+  })
+
+  it("leaves other windows alone", async () => {
+    asWindow("/workspace?space=4", null)
+    await hydrate()
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "space", spaceId: 4 })
+  })
+})
+
+describe("saving an untitled window as a space", () => {
+  it("uploads its tabs, carries its layout over and shows the new space", async () => {
+    asWindow("/workspace?win=41", 41)
+    localStorage.setItem(
+      windowTabsKey("local:w41"),
+      JSON.stringify({
+        version: 2,
+        items: [opened(5, { is_active: true }), opened(6, { position: 1 })],
+      })
+    )
+    localStorage.setItem(manualGroupsKey("local:w41"), '{"v":1,"groups":[]}')
+    localStorage.setItem(tabGroupsKey("local:w41"), '{"layout":1}')
+    await hydrate()
+    vi.mocked(spacesApi.createSpace).mockResolvedValue(
+      spaceRow(8, { name: "Clients", tabsVersion: 0 })
+    )
+    const created = await saveWindowAsSpace({ name: "Clients", color: "blue" })
+    expect(created.id).toBe(8)
+    expect(spacesApi.createSpace).toHaveBeenCalledWith({
+      name: "Clients",
+      color: "blue",
+    })
+    const [spaceId, items, expected] = vi.mocked(spacesApi.saveSpaceTabs).mock
+      .calls[0]
+    expect(spaceId).toBe(8)
+    expect(expected).toBe(0)
+    expect(items.map((t) => t.conversation_id)).toEqual([5, 6])
+    expect(localStorage.getItem(manualGroupsKey("local:s8"))).toBe(
+      '{"v":1,"groups":[]}'
+    )
+    expect(localStorage.getItem(windowTabsKey("local:w41"))).toBeNull()
+    expect(currentTabSet()).toEqual({ kind: "space", spaceId: 8 })
+    expect(useSpacesStore.getState().spaces.map((s) => s.id)).toContain(8)
+  })
+})

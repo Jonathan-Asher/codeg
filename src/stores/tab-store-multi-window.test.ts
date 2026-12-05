@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import * as api from "@/lib/api"
+import * as spacesApi from "@/lib/spaces-api"
 import {
   popClosedTab,
   resetClosedTabStackForTests,
 } from "@/lib/closed-tab-stack"
-import { __resetWorkspaceWindowForTests } from "@/lib/workspace-window"
+import {
+  __resetWorkspaceWindowForTests,
+  currentScope,
+  currentTabSet,
+  type TabSetRef,
+} from "@/lib/workspace-window"
 import {
   LEGACY_TAB_GROUPS_KEY,
   LEGACY_TAB_GROUPS_MIGRATED_AT_KEY,
@@ -22,6 +28,9 @@ import {
 } from "./app-workspace-store"
 import { useFolderTabsStore } from "./folder-tabs-store"
 import {
+  currentTabSetEpoch,
+  flushTabSet,
+  reloadTabSet,
   resetTabStore,
   setCrossWindowOpenHandler,
   useTabStore,
@@ -36,6 +45,11 @@ vi.mock("@/lib/api", () => ({
   listOpenedTabs: vi.fn(),
   saveOpenedTabs: vi.fn(async () => ({ accepted: true, version: 2, tabs: [] })),
   getFolderConversation: vi.fn(),
+}))
+
+vi.mock("@/lib/spaces-api", () => ({
+  listSpaceTabs: vi.fn(async () => ({ version: 0, items: [] })),
+  saveSpaceTabs: vi.fn(async () => ({ accepted: true, version: 1, tabs: [] })),
 }))
 
 vi.mock("@/lib/platform", () => ({
@@ -158,6 +172,17 @@ beforeEach(() => {
   localStorage.clear()
   vi.mocked(api.listOpenedTabs).mockReset()
   vi.mocked(api.saveOpenedTabs).mockClear()
+  vi.mocked(spacesApi.listSpaceTabs).mockReset()
+  vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+    version: 0,
+    items: [],
+  })
+  vi.mocked(spacesApi.saveSpaceTabs).mockReset()
+  vi.mocked(spacesApi.saveSpaceTabs).mockResolvedValue({
+    accepted: true,
+    version: 1,
+    tabs: [],
+  })
   asWindow(null)
   resetAppWorkspaceStore()
   resetClosedTabStackForTests()
@@ -673,5 +698,274 @@ describe("per-window group records", () => {
     resetTabStore()
     expect(store().tileByGroup).toEqual({})
     expect(localStorage.getItem(LEGACY_TAB_GROUPS_KEY)).toBeNull()
+  })
+})
+
+/** Start the window on `ref`, as the store sees it from module load. */
+function onTabSet(ref: TabSetRef, windowId: number | null = null) {
+  __resetWorkspaceWindowForTests(windowId, ref)
+  resetTabStore()
+}
+
+const space = (spaceId: number): TabSetRef => ({ kind: "space", spaceId })
+
+/** Let promise callbacks queued so far run. */
+async function settle() {
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+}
+
+describe("switching a window's tab set in place", () => {
+  it("reloading the set on screen is a no-op", async () => {
+    vi.mocked(api.listOpenedTabs).mockResolvedValue({
+      version: 4,
+      items: [opened(3)],
+    })
+    await hydrate()
+    const before = store()
+    const epoch = currentTabSetEpoch()
+    expect(reloadTabSet({ kind: "default" })).toBe(false)
+    expect(currentTabSetEpoch()).toBe(epoch)
+    expect(store().rawTabs).toBe(before.rawTabs)
+    expect(store().tabsHydrated).toBe(true)
+    expect(api.listOpenedTabs).toHaveBeenCalledTimes(1)
+
+    onTabSet(space(3))
+    await hydrate()
+    expect(reloadTabSet(space(3))).toBe(false)
+    expect(store().tabsHydrated).toBe(true)
+  })
+
+  it("reads the arriving space from the server and its records from this device", async () => {
+    localStorage.setItem(
+      manualGroupsKey("local:s4"),
+      JSON.stringify({
+        v: 1,
+        groups: [
+          {
+            id: "tg-4",
+            name: "Four",
+            color: "blue",
+            collapsed: false,
+            tabs: [id(9)],
+          },
+        ],
+      })
+    )
+    vi.mocked(api.listOpenedTabs).mockResolvedValue({
+      version: 2,
+      items: [opened(3, { is_active: true })],
+    })
+    await hydrate()
+    store().createManualTabGroup(id(3), { name: "Default's" })
+    await vi.waitFor(() =>
+      expect(localStorage.getItem(manualGroupsKey("local"))).toContain(
+        "Default's"
+      )
+    )
+
+    vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+      version: 7,
+      items: [opened(9, { is_active: true })],
+    })
+    expect(reloadTabSet(space(4))).toBe(true)
+    expect(currentScope()).toBe("local:s4")
+    expect(store().tabsHydrated).toBe(false)
+    expect(store().rawTabs).toEqual([])
+    await hydrate()
+    expect(spacesApi.listSpaceTabs).toHaveBeenCalledWith(4)
+    expect(ids()).toEqual([id(9)])
+    expect(store().activeTabId).toBe(id(9))
+    expect(manualGroupsByName()).toEqual({ Four: [id(9)] })
+    // The Default space's records are where it left them.
+    expect(localStorage.getItem(manualGroupsKey("local"))).toContain(
+      "Default's"
+    )
+
+    // And back: the Default space comes back as it was.
+    expect(reloadTabSet({ kind: "default" })).toBe(true)
+    await hydrate()
+    expect(ids()).toEqual([id(3)])
+    expect(manualGroupsByName()).toEqual({ "Default's": [id(3)] })
+  })
+
+  it("an in-flight save of one space cannot land in another", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTabSet(space(3))
+    vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+      version: 1,
+      items: [opened(5)],
+    })
+    await hydrate()
+    let answer: (value: unknown) => void = () => {}
+    vi.mocked(spacesApi.saveSpaceTabs).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve as (value: unknown) => void
+        })
+    )
+    seed([conversationTab(5), conversationTab(6)], id(6))
+    store().runSaveEffect()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(spacesApi.saveSpaceTabs).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(spacesApi.saveSpaceTabs).mock.calls[0][0]).toBe(3)
+
+    vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+      version: 7,
+      items: [opened(9)],
+    })
+    reloadTabSet(space(4))
+    await hydrate()
+    expect(ids()).toEqual([id(9)])
+
+    // Space 3's save answers now, rejected with space 3's set: nothing of it
+    // reaches space 4.
+    answer({
+      accepted: false,
+      version: 2,
+      tabs: [opened(5), opened(6, { position: 1 })],
+    })
+    await settle()
+    expect(ids()).toEqual([id(9)])
+
+    // Space 4 saves against its own version, not space 3's.
+    seed([conversationTab(9), conversationTab(10)], id(10))
+    store().runSaveEffect()
+    await vi.advanceTimersByTimeAsync(600)
+    const calls = vi.mocked(spacesApi.saveSpaceTabs).mock.calls
+    const last = calls[calls.length - 1]
+    expect(last[0]).toBe(4)
+    expect(last[2]).toBe(7)
+  })
+
+  it("a save armed before the switch never runs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTabSet(space(3))
+    await hydrate()
+    seed([conversationTab(5)])
+    store().runSaveEffect()
+    reloadTabSet(space(4))
+    await vi.advanceTimersByTimeAsync(600)
+    expect(spacesApi.saveSpaceTabs).not.toHaveBeenCalled()
+  })
+
+  it("a refetch or a hydration answered after the switch is dropped", async () => {
+    onTabSet(space(3))
+    await hydrate()
+    let answer: (value: unknown) => void = () => {}
+    vi.mocked(spacesApi.listSpaceTabs).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve as (value: unknown) => void
+        })
+    )
+    const refetch = store().refetchTabs()
+    vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+      version: 2,
+      items: [opened(9)],
+    })
+    reloadTabSet(space(4))
+    await hydrate()
+    answer({ version: 50, items: [opened(5), opened(6)] })
+    await refetch
+    expect(ids()).toEqual([id(9)])
+
+    // A hydration of space 5 still on its way when the window moves on.
+    vi.mocked(spacesApi.listSpaceTabs).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve as (value: unknown) => void
+        })
+    )
+    reloadTabSet(space(5))
+    store().hydrate()
+    vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+      version: 1,
+      items: [opened(11)],
+    })
+    reloadTabSet(space(6))
+    await hydrate()
+    answer({ version: 9, items: [opened(5)] })
+    await settle()
+    expect(ids()).toEqual([id(11)])
+  })
+
+  it("flushTabSet writes the armed save at once and waits for it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTabSet(space(3))
+    await hydrate()
+    seed([conversationTab(5)])
+    store().runSaveEffect()
+    expect(spacesApi.saveSpaceTabs).not.toHaveBeenCalled()
+    let answered = false
+    vi.mocked(spacesApi.saveSpaceTabs).mockImplementationOnce(async () => {
+      await Promise.resolve()
+      answered = true
+      return { accepted: true, version: 2, tabs: [opened(5)] }
+    })
+    await flushTabSet()
+    expect(spacesApi.saveSpaceTabs).toHaveBeenCalledTimes(1)
+    expect(answered).toBe(true)
+    // Nothing left armed.
+    await vi.advanceTimersByTimeAsync(600)
+    expect(spacesApi.saveSpaceTabs).toHaveBeenCalledTimes(1)
+  })
+
+  it("follows its own space's channel and no other", async () => {
+    onTabSet(space(3))
+    vi.mocked(spacesApi.listSpaceTabs).mockResolvedValue({
+      version: 1,
+      items: [opened(5)],
+    })
+    await hydrate()
+    store().handleSpaceTabsChanged({
+      spaceId: 4,
+      version: 9,
+      origin: "other",
+      tabs: [opened(7)],
+    })
+    store().handleTabsChanged({
+      version: 9,
+      origin: "other",
+      tabs: [opened(8)],
+    })
+    expect(ids()).toEqual([id(5)])
+    store().handleSpaceTabsChanged({
+      spaceId: 3,
+      version: 9,
+      origin: "other",
+      tabs: [opened(6)],
+    })
+    expect(ids()).toEqual([id(6)])
+  })
+
+  it("keeps each space's closed tabs apart", async () => {
+    onTabSet(space(3))
+    await hydrate()
+    seed([conversationTab(5), conversationTab(6)], id(6))
+    store().closeTab(id(5))
+    reloadTabSet(space(4))
+    await hydrate()
+    expect(popClosedTab()).toBeNull()
+    reloadTabSet(space(3))
+    await hydrate()
+    expect(popClosedTab()).toMatchObject({ conversationId: 5 })
+  })
+
+  it("an extra window goes back to its own set, kept on this device", async () => {
+    onTabSet({ kind: "loose", windowId: 41 }, 41)
+    await hydrate()
+    seed([conversationTab(8)])
+    store().runSaveEffect()
+    await flushTabSet()
+    reloadTabSet(space(3))
+    await hydrate()
+    expect(ids()).toEqual([])
+    expect(
+      JSON.parse(localStorage.getItem(windowTabsKey("local:w41"))!).items
+    ).toHaveLength(1)
+    reloadTabSet({ kind: "loose", windowId: 41 })
+    await hydrate()
+    expect(currentTabSet()).toEqual({ kind: "loose", windowId: 41 })
+    expect(ids()).toEqual([id(8)])
   })
 })

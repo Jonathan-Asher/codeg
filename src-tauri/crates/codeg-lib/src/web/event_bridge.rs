@@ -582,6 +582,34 @@ pub struct TabsChanged {
     pub tabs: Vec<crate::models::OpenedTab>,
 }
 
+/// Global side-channel carrying the whole list of spaces after any space is
+/// created, edited, reordered or deleted. A snapshot, so the last one received
+/// is the truth.
+pub const SPACES_CHANGED_EVENT: &str = "spaces://changed";
+
+/// Payload for [`SPACES_CHANGED_EVENT`]: every space, in bar order.
+#[derive(Debug, Clone, Serialize)]
+pub struct SpacesChanged {
+    pub spaces: Vec<crate::models::SpaceInfo>,
+}
+
+/// Global side-channel for the tab sets of the spaces OTHER than Default.
+/// The Default space's set stays on [`TABS_CHANGED_EVENT`], which clients that
+/// predate spaces read as their whole tab set, so a named space's tabs must
+/// never reach that channel.
+pub const SPACE_TABS_CHANGED_EVENT: &str = "space-tabs://changed";
+
+/// Payload for [`SPACE_TABS_CHANGED_EVENT`]: [`TabsChanged`] plus the space it
+/// belongs to. `version` is that space's own clock.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceTabsChanged {
+    pub space_id: i32,
+    pub version: i64,
+    pub origin: String,
+    pub tabs: Vec<crate::models::OpenedTab>,
+}
+
 /// Global side-channel for cross-client automation list + run sync. Mirrors
 /// [`CONVERSATION_CHANGED_EVENT`]: a single [`emit_event`] reaches the Tauri
 /// webview and every WebSocket client. The scheduler runs headless (no window),

@@ -21,6 +21,7 @@ import {
   TOKEN_VALUE_PATTERN_SOURCE,
 } from "./custom-style"
 import { THEME_COLOR_DARK, THEME_COLOR_LIGHT } from "./theme-color"
+import { GLOBAL_THEME_ATTRIBUTE, SPACE_THEME_CACHE_KEY } from "./window-theme"
 
 /**
  * Storage keys for appearance preferences.
@@ -122,7 +123,29 @@ const SCRIPT = `
 
     var storedColor = localStorage.getItem("${STORAGE_KEY_THEME_COLOR}");
     var color = VALID_COLORS.indexOf(storedColor) >= 0 ? storedColor : "neutral";
-    document.documentElement.setAttribute("data-theme", color);
+    // A workspace window showing a space with a color paints with that one
+    // (window-theme.ts); the global color is kept beside it for the provider.
+    var spaceColor = null;
+    try {
+      if (window.location.pathname.indexOf("/workspace") === 0) {
+        var params = new URLSearchParams(window.location.search);
+        var remoteId = params.get("remoteConnectionId");
+        var serverKey = remoteId ? "remote-" + remoteId : "local";
+        var spaceParam = params.get("space") || "";
+        var tabSet = spaceParam === "default"
+          ? "default"
+          : /^[1-9][0-9]{0,9}$/.test(spaceParam)
+            ? "s" + spaceParam
+            : params.get("win") ? null : "default";
+        if (tabSet) {
+          var themes = JSON.parse(localStorage.getItem("${SPACE_THEME_CACHE_KEY}") || "{}") || {};
+          var cached = themes[serverKey + ":" + tabSet];
+          if (VALID_COLORS.indexOf(cached) >= 0) spaceColor = cached;
+        }
+      }
+    } catch (e) {}
+    document.documentElement.setAttribute("${GLOBAL_THEME_ATTRIBUTE}", color);
+    document.documentElement.setAttribute("data-theme", spaceColor || color);
 
     var storedZoom = parseInt(localStorage.getItem("${STORAGE_KEY_ZOOM_LEVEL}") || "", 10);
     var zoom = VALID_ZOOMS.indexOf(storedZoom) >= 0 ? storedZoom : 100;

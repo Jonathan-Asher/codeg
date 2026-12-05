@@ -19,7 +19,7 @@
  * go with it, so with text in its New tab, the window asks first.
  */
 
-import { isExtraWorkspaceWindow } from "@/lib/workspace-window"
+import { currentTabSet } from "@/lib/workspace-window"
 import { isBlankDraft, isDraftTab, useTabStore } from "@/stores/tab-store"
 import type { TabItem } from "@/stores/tab-store"
 
@@ -54,7 +54,9 @@ export function currentEmptyWindowClose(
     useTabStore.getState().rawTabs,
     fileTabCount,
     isBlankDraft,
-    !isExtraWorkspaceWindow()
+    // A space's tabs outlive the window (they are the server's); a window's
+    // own untitled set goes with it.
+    currentTabSet().kind !== "loose"
   )
 }
 

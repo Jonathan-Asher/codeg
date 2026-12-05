@@ -61,6 +61,7 @@ import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { isDesktop } from "@/lib/platform"
 import { leftChromeReserve } from "@/lib/window-chrome"
 import { PendingItemsIndicator } from "@/components/layout/pending-items-indicator"
+import { SpaceBar } from "@/components/spaces/space-bar"
 import {
   folderSessionLimitValue,
   isNavItemVisible,
@@ -760,6 +761,7 @@ export function Sidebar() {
           tagFilter={tagFilter}
         />
       </div>
+      <SpaceBar />
     </aside>
   )
 }
