@@ -456,6 +456,10 @@ pub fn build_router_with_srn(
         )
         // ─── Spaces (named tab sets; the Default space is the opened-tabs set) ───
         .route("/list_spaces", post(handlers::spaces::list_spaces))
+        .route(
+            "/find_conversation_spaces",
+            post(handlers::spaces::find_conversation_spaces),
+        )
         .route("/create_space", post(handlers::spaces::create_space))
         .route("/update_space", post(handlers::spaces::update_space))
         .route("/reorder_spaces", post(handlers::spaces::reorder_spaces))

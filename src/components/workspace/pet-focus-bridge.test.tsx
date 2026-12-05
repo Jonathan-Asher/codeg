@@ -76,6 +76,20 @@ vi.mock("@/lib/deep-link", () => ({
   takePendingHarnessLink: () => takePendingHarnessLink(),
   resolveSessionLink: (args: unknown) => resolveSessionLink(args),
 }))
+// Opening in a session's space has tests of its own
+// (`open-session-in-space.test.ts`); here it opens in the set on screen.
+const inSpace = vi.hoisted(() => ({
+  open: vi.fn<
+    (target: unknown, open: () => void, options?: unknown) => Promise<string>
+  >(async (_target, open) => {
+    open()
+    return "here"
+  }),
+}))
+vi.mock("@/lib/open-session-in-space", () => ({
+  SPACES_LIST_WAIT_MS: 4000,
+  openSessionInItsSpace: inSpace.open,
+}))
 
 import {
   __resetHarnessLinkForTests,
@@ -104,6 +118,7 @@ describe("PetFocusBridge", () => {
     resolveSessionLink = vi.fn(async () => ({ status: "missing" }))
     toastMock.info.mockReset()
     toastMock.error.mockReset()
+    inSpace.open.mockClear()
     __resetHarnessLinkForTests()
     addFolderToWorkspaceById = vi.fn()
     resetAppWorkspaceStore()
@@ -178,6 +193,39 @@ describe("PetFocusBridge", () => {
     await waitFor(() =>
       expect(tabs.openTab).toHaveBeenCalledWith(7, 314, "grok", true)
     )
+  })
+
+  // A link shows the session in its space; a pet click opens it where the
+  // user is, as it always has.
+  it("opens a link's session in its space, and a pet click's here", async () => {
+    useAppWorkspaceStore.setState({ foldersHydrated: true })
+    tabs = { ...tabs, tabsHydrated: true }
+    takePendingDeepLink = parkOne({
+      kind: "focus",
+      folderId: 7,
+      conversationId: 314,
+      agent: "grok",
+    })
+    render(<PetFocusBridge />)
+    await waitFor(() =>
+      expect(tabs.openTab).toHaveBeenCalledWith(7, 314, "grok", true)
+    )
+    expect(inSpace.open).toHaveBeenCalledTimes(1)
+    expect(inSpace.open.mock.calls[0][0]).toEqual({
+      folderId: 7,
+      conversationId: 314,
+      agentType: "grok",
+    })
+    expect(inSpace.open.mock.calls[0][2]).toMatchObject({
+      waitForSpacesMs: 4000,
+    })
+
+    await waitFor(() => expect(handlers.has(FOCUS)).toBe(true))
+    handlers.get(FOCUS)!({ folderId: 7, conversationId: 9, agent: "codex" })
+    await waitFor(() =>
+      expect(tabs.openTab).toHaveBeenCalledWith(7, 9, "codex", true)
+    )
+    expect(inSpace.open).toHaveBeenCalledTimes(1)
   })
 
   it("opens the tab when a warm link nudges after it subscribed", async () => {
@@ -416,6 +464,7 @@ describe("PetFocusBridge — Harness links", () => {
     resolveSessionLink = vi.fn(async () => ({ status: "missing" }))
     toastMock.info.mockReset()
     toastMock.error.mockReset()
+    inSpace.open.mockClear()
     __resetHarnessLinkForTests()
     addFolderToWorkspaceById = vi.fn()
     resetAppWorkspaceStore()
@@ -536,6 +585,7 @@ describe("PetFocusBridge — links for a server", () => {
     resolveSessionLink = vi.fn(async () => ({ status: "missing" }))
     toastMock.info.mockReset()
     toastMock.error.mockReset()
+    inSpace.open.mockClear()
     __resetHarnessLinkForTests()
     addFolderToWorkspaceById = vi.fn()
     resetAppWorkspaceStore()

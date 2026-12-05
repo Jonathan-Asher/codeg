@@ -246,6 +246,35 @@ pub async fn save_all_tabs<C: ConnectionTrait>(
     Ok(())
 }
 
+/// An agent type as the `opened_tab.agent_type` column holds it: its wire
+/// name (`claude_code`, `custom:goose`).
+fn agent_type_column(agent_type: AgentType) -> String {
+    serde_json::to_value(agent_type)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+/// The spaces with a persisted tab on the conversation `conversation_id` of
+/// `agent_type`, each once. A tab's identity on every client includes its
+/// agent, so a row of another agent does not count.
+pub async fn conversation_scopes<C: ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+    agent_type: AgentType,
+) -> Result<BTreeSet<TabScope>, DbError> {
+    let space_ids: Vec<Option<i32>> = opened_tab::Entity::find()
+        .select_only()
+        .column(opened_tab::Column::SpaceId)
+        .filter(opened_tab::Column::ConversationId.eq(conversation_id))
+        .filter(opened_tab::Column::AgentType.eq(agent_type_column(agent_type)))
+        .distinct()
+        .into_tuple::<Option<i32>>()
+        .all(conn)
+        .await?;
+    Ok(space_ids.into_iter().map(TabScope::from_space_id).collect())
+}
+
 fn new_row(
     scope: TabScope,
     item: &OpenedTab,
@@ -253,10 +282,7 @@ fn new_row(
     is_active: bool,
     now: chrono::DateTime<Utc>,
 ) -> opened_tab::ActiveModel {
-    let agent_str = serde_json::to_value(item.agent_type)
-        .ok()
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_default();
+    let agent_str = agent_type_column(item.agent_type);
     opened_tab::ActiveModel {
         id: NotSet,
         folder_id: Set(item.folder_id),

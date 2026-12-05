@@ -9,12 +9,34 @@ use serde::Deserialize;
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::commands::spaces as space_commands;
+use crate::models::agent::AgentType;
 use crate::models::{DeleteSpaceResult, OpenedTab, SaveTabsOutcome, SpaceInfo, SpaceTabsSnapshot};
 
 pub async fn list_spaces(
     Extension(state): Extension<Arc<AppState>>,
 ) -> Result<Json<Vec<SpaceInfo>>, AppCommandError> {
     Ok(Json(space_commands::list_spaces_core(&state.db).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FindConversationSpacesParams {
+    pub conversation_id: i32,
+    pub agent_type: AgentType,
+}
+
+pub async fn find_conversation_spaces(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<FindConversationSpacesParams>,
+) -> Result<Json<Vec<i32>>, AppCommandError> {
+    Ok(Json(
+        space_commands::find_conversation_spaces_core(
+            &state.db,
+            params.conversation_id,
+            params.agent_type,
+        )
+        .await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -351,6 +373,22 @@ mod tests {
             .await;
         assert_eq!(via_default["version"], 1);
         assert_eq!(via_default["tabs"][0]["conversation_id"], b);
+
+        // Where a session is open, in bar order, Default by its real id.
+        let found = s
+            .ok(
+                "find_conversation_spaces",
+                json!({ "conversationId": b, "agentType": "claude_code" }),
+            )
+            .await;
+        assert_eq!(found, json!([work_id, default_id]));
+        let found = s
+            .ok(
+                "find_conversation_spaces",
+                json!({ "conversationId": b, "agentType": "codex" }),
+            )
+            .await;
+        assert_eq!(found, json!([]));
 
         let appended = s
             .ok(

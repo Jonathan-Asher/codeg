@@ -2372,6 +2372,7 @@ mod tauri_app {
                 conversations::list_opened_tabs,
                 conversations::save_opened_tabs,
                 spaces_commands::list_spaces,
+                spaces_commands::find_conversation_spaces,
                 spaces_commands::create_space,
                 spaces_commands::update_space,
                 spaces_commands::reorder_spaces,
