@@ -32,12 +32,14 @@ import {
 } from "@/lib/window-theme"
 import type { ThemeColor } from "@/lib/theme-presets"
 import { currentServerKey } from "@/lib/workspace-window"
+import { useWindowSpaceReport } from "@/hooks/use-window-space-report"
 
 export function SpacesBridge() {
   const t = useTranslations("Spaces")
   const supported = useSpacesStore((s) => s.supported)
   const spaces = useSpacesStore((s) => s.spaces)
   const tabSet = useCurrentTabSet()
+  useWindowSpaceReport()
 
   // ── The list ─────────────────────────────────────────────────────────────
   useEffect(() => {

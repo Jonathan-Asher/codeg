@@ -2627,6 +2627,7 @@ mod tauri_app {
                 workspace_windows::list_workspace_windows,
                 workspace_windows::focus_workspace_window,
                 workspace_windows::claim_space_window,
+                workspace_windows::set_workspace_window_space,
                 workspace_windows::resolve_tab_drop,
                 remote_proxy_commands::remote_http_call,
                 remote_proxy_commands::remote_cache_forge_image,

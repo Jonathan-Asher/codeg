@@ -18,7 +18,11 @@ import {
   useTabStore,
 } from "@/stores/tab-store"
 import { folderScope, useFolderTabsStore } from "@/stores/folder-tabs-store"
-import { tabSetOfSpace, useSpacesStore } from "@/stores/spaces-store"
+import {
+  tabSetOfSpace,
+  useSpacesStore,
+  wasSpaceListed,
+} from "@/stores/spaces-store"
 import { appendSpaceTabs, saveSpaceTabs, type Space } from "@/lib/spaces-api"
 import {
   forgetSpaceRecords,
@@ -214,11 +218,25 @@ export async function claimTabSetOnStartup(): Promise<void> {
  * Default space when no other window shows it, else to this window's loose
  * set (an extra window), else to the Default space anyway (a primary window
  * has no set of its own). This device's records of the space go too.
+ *
+ * A space that was never in a list this window had is one the window opened
+ * on although it was gone already: restored onto it after a quit, or named
+ * by a link. The window then goes back to its own set — the Default space for
+ * a primary window, its loose set for an extra one — as if it had never
+ * been on a space.
  */
 export async function leaveDeletedSpace(spaceId: number): Promise<void> {
   forgetSpaceRecords(currentServerKey(), spaceId)
   const ref = currentTabSet()
   if (ref.kind !== "space" || ref.spaceId !== spaceId) return
+  if (!wasSpaceListed(spaceId)) {
+    const windowId = currentWindowId()
+    await switchWindowToTabSet(
+      windowId != null ? { kind: "loose", windowId } : { kind: "default" },
+      { flush: false, focusOwner: false, force: true }
+    )
+    return
+  }
   const outcome = await switchWindowToTabSet(
     { kind: "default" },
     { flush: false, focusOwner: false }

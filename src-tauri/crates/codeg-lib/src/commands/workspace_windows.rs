@@ -45,6 +45,13 @@
 //! are written once they settle ([`SETTLE`]), so a crash or a force quit
 //! brings back the windows as they last stood, not as the last clean quit
 //! left them.
+//!
+//! And it keeps the space each window shows, when that is not the window's
+//! own set (Default for a primary window, its untitled set for an extra one):
+//! the page says which whenever it changes ([`set_workspace_window_space`]),
+//! and a window built again opens on it (`?space=`). The page also says the
+//! space's color, which puts a dot on the window's entry in the Window menu
+//! (macOS, `app_menu::paint_window_marks`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -79,7 +86,15 @@ const SESSION_KEY: &str = "workspace_windows_session";
 ///   reopened later comes back where it was. A version 1 list reads as a
 ///   version 2 list without bounds; a build that only knows version 1 reads
 ///   the windows of a version 2 list and ignores the rest.
-const SESSION_VERSION: u32 = 2;
+/// * 3 — the same, and `spaces`: the space each window shows, by label, as
+///   the pages and the claims name it (`"default"`, `"s{id}"`; see
+///   [`normalize_space_key`]), for the windows that show one other than their
+///   own set; left out while none does. Kept like the bounds: for every
+///   listed window, and for the primary windows while they are closed. A
+///   version 1 or 2 list reads as one with no spaces; a build that knows
+///   version 2 reads the windows and bounds of a version 3 list and ignores
+///   the spaces.
+const SESSION_VERSION: u32 = 3;
 
 /// How long moves, resizes and focus changes settle before the list is
 /// written: dragging a window moves it many times a second.
@@ -120,6 +135,8 @@ struct StoredSession {
     version: u32,
     windows: Vec<StoredWindow>,
     bounds: std::collections::BTreeMap<String, WindowBounds>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    spaces: std::collections::BTreeMap<String, String>,
 }
 
 /// What the stored list holds.
@@ -130,11 +147,15 @@ struct Remembered {
     windows: Vec<WorkspaceWindow>,
     /// Where they sat, and where the closed primary windows did.
     bounds: HashMap<WorkspaceWindow, WindowBounds>,
+    /// The spaces they show, and those the closed primary windows showed:
+    /// only where that is not the window's own set.
+    spaces: HashMap<WorkspaceWindow, String>,
 }
 
 fn encode_session(
     windows: &[WorkspaceWindow],
     bounds: &HashMap<WorkspaceWindow, WindowBounds>,
+    spaces: &HashMap<WorkspaceWindow, String>,
 ) -> Option<String> {
     serde_json::to_string(&StoredSession {
         version: SESSION_VERSION,
@@ -150,14 +171,20 @@ fn encode_session(
             .filter(|(_, bounds)| bounds.is_usable())
             .map(|(window, bounds)| (window.label(), bounds.clone()))
             .collect(),
+        spaces: spaces
+            .iter()
+            .filter(|(window, key)| !is_own_set(**window, key))
+            .map(|(window, key)| (window.label(), key.clone()))
+            .collect(),
     })
     .ok()
 }
 
-/// The stored list, least recently focused first, and the bounds. Entries
-/// this build does not recognise are skipped one by one rather than costing
-/// the whole list, and a window listed twice keeps its later place. Reads
-/// every version: one without bounds (version 1) has none.
+/// The stored list, least recently focused first, the bounds and the
+/// spaces. Entries this build does not recognise are skipped one by one
+/// rather than costing the whole list, and a window listed twice keeps its
+/// later place. Reads every version: one without bounds (version 1) has
+/// none, one without spaces (versions 1 and 2) has none either.
 fn decode_session(raw: &str) -> Remembered {
     #[derive(Deserialize)]
     struct Stored {
@@ -165,6 +192,8 @@ fn decode_session(raw: &str) -> Remembered {
         windows: Vec<serde_json::Value>,
         #[serde(default)]
         bounds: HashMap<String, serde_json::Value>,
+        #[serde(default)]
+        spaces: HashMap<String, serde_json::Value>,
     }
 
     let stored: Stored = match serde_json::from_str(raw) {
@@ -190,7 +219,20 @@ fn decode_session(raw: &str) -> Remembered {
             bounds.is_usable().then_some((window, bounds))
         })
         .collect();
-    Remembered { windows, bounds }
+    let spaces = stored
+        .spaces
+        .into_iter()
+        .filter_map(|(label, value)| {
+            let window = WorkspaceWindow::from_label(&label)?;
+            let key = normalize_space_key(value.as_str()?)?;
+            (!is_own_set(window, &key)).then_some((window, key))
+        })
+        .collect();
+    Remembered {
+        windows,
+        bounds,
+        spaces,
+    }
 }
 
 /// The bounds a launch starts from: the stored ones, completed from what the
@@ -221,6 +263,24 @@ fn merge_bounds(
     }
     merged.retain(|window, _| window.connection_id().is_none_or(&connection_exists));
     merged
+}
+
+/// The spaces a launch starts from: the stored ones of the windows that can
+/// come back — the remembered ones, and the primary windows (reopened later,
+/// they come back on their space). A window of a connection deleted since is
+/// dropped. A space deleted since is the page's to notice: only its server
+/// knows, and it may be offline.
+fn merge_spaces(
+    remembered: &Remembered,
+    connection_exists: impl Fn(i32) -> bool,
+) -> HashMap<WorkspaceWindow, String> {
+    remembered
+        .spaces
+        .iter()
+        .filter(|(window, _)| window.window_id().is_none() || remembered.windows.contains(window))
+        .filter(|(window, _)| window.connection_id().is_none_or(&connection_exists))
+        .map(|(window, key)| (*window, key.clone()))
+        .collect()
 }
 
 /// What a launch reopens.
@@ -298,6 +358,8 @@ enum Change {
     Order,
     /// A window joined or left the list, which is written right away.
     Membership,
+    /// A window moved to another space, which is written right away too.
+    Space,
 }
 
 #[derive(Debug, Default)]
@@ -326,6 +388,10 @@ struct SessionState {
     /// up to date from the windows ([`capture_bounds`]), and what a window is
     /// built with ([`remembered_bounds`]).
     bounds: HashMap<WorkspaceWindow, WindowBounds>,
+    /// The space each window shows ([`Remembered::spaces`]): read at launch,
+    /// set by the window's page ([`set_workspace_window_space`]), and what a
+    /// window is built on ([`route_on_remembered_space`]).
+    spaces: HashMap<WorkspaceWindow, String>,
 }
 
 impl SessionState {
@@ -351,9 +417,11 @@ impl SessionState {
         self.open.retain(|w| *w != window);
         self.pending.retain(|w| *w != window);
         // An extra window never comes back once closed (its id is not reused);
-        // a primary one keeps its place for when it is opened again.
+        // a primary one keeps its place and its space for when it is opened
+        // again.
         if window.window_id().is_some() {
             self.bounds.remove(&window);
+            self.spaces.remove(&window);
         }
         if self.restore_front == Some(window) {
             self.restore_front = self.open.last().or_else(|| self.pending.last()).copied();
@@ -411,9 +479,28 @@ impl SessionState {
         self.pending.iter().chain(&self.open).copied().collect()
     }
 
-    /// The row to store: the list, and the bounds.
+    /// The row to store: the list, the bounds and the spaces.
     fn encode(&self) -> Option<String> {
-        encode_session(&self.snapshot(), &self.bounds)
+        encode_session(&self.snapshot(), &self.bounds, &self.spaces)
+    }
+
+    /// `window` shows `space_key` (normalized; `None`: its own untitled
+    /// set). Nothing is kept for a window on its own set. An extra window
+    /// that left the list meanwhile is not brought back into the spaces.
+    fn set_space(&mut self, window: WorkspaceWindow, space_key: Option<String>) -> Change {
+        if window.window_id().is_some() && !self.snapshot().contains(&window) {
+            return Change::None;
+        }
+        let next = space_key.filter(|key| !is_own_set(window, key));
+        let previous = match &next {
+            Some(key) => self.spaces.insert(window, key.clone()),
+            None => self.spaces.remove(&window),
+        };
+        if previous == next {
+            Change::None
+        } else {
+            Change::Space
+        }
     }
 
     /// Fold what `window` looks like now into its bounds. A window that left
@@ -473,15 +560,15 @@ impl WorkspaceWindowSession {
     }
 
     /// Apply one event, and say what it changed — `Change::None` once
-    /// quitting. A membership change during a restore reads as an order
-    /// change: the list is not written until the restore is over.
+    /// quitting. A membership or space change during a restore reads as an
+    /// order change: the list is not written until the restore is over.
     fn apply_change(&self, event: impl FnOnce(&mut SessionState) -> Change) -> Change {
         let mut state = self.lock();
         if state.frozen {
             return Change::None;
         }
         match event(&mut state) {
-            Change::Membership if state.restoring => Change::Order,
+            Change::Membership | Change::Space if state.restoring => Change::Order,
             change => change,
         }
     }
@@ -554,6 +641,8 @@ fn record(app: &AppHandle, event: impl FnOnce(&mut SessionState) -> Change) {
             schedule_write(app);
             schedule_settled_write(app);
         }
+        // A window moved to another space: written now.
+        Change::Space => schedule_write(app),
     }
 }
 
@@ -810,6 +899,9 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             if window.is_visible().unwrap_or(false) {
                 note_opened(window.app_handle(), workspace);
             }
+            // A window shown again may have been put back into the Window
+            // menu without its dot.
+            schedule_window_menu_marks(window.app_handle());
         }
         tauri::WindowEvent::Destroyed => {
             let app = window.app_handle();
@@ -824,6 +916,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                 take_handoff(&workspace.label());
             }
             release_space_claims_of(&workspace.label());
+            forget_window_dot(&workspace.label());
             let payload = WindowClosed {
                 label: workspace.label(),
                 closed_by_user,
@@ -880,6 +973,9 @@ pub struct Restore {
     /// Where the windows sat ([`merge_bounds`]); handed to the session by
     /// [`adopt_remembered_bounds`].
     bounds: HashMap<WorkspaceWindow, WindowBounds>,
+    /// The spaces they showed ([`merge_spaces`]); handed over with the
+    /// bounds.
+    spaces: HashMap<WorkspaceWindow, String>,
 }
 
 impl Restore {
@@ -975,6 +1071,7 @@ pub async fn load_restore(
         .windows
         .iter()
         .chain(remembered.bounds.keys())
+        .chain(remembered.spaces.keys())
         .any(|window| window.connection_id().is_some())
         || legacy
             .keys()
@@ -1002,6 +1099,9 @@ pub async fn load_restore(
     let bounds = merge_bounds(&remembered, legacy, displays, |id| {
         !connections_known || connections.contains_key(&id)
     });
+    let spaces = merge_spaces(&remembered, |id| {
+        !connections_known || connections.contains_key(&id)
+    });
     let extra_connections = plan
         .extras
         .iter()
@@ -1018,6 +1118,7 @@ pub async fn load_restore(
         connections,
         extra_connections,
         bounds,
+        spaces,
     }
 }
 
@@ -1049,16 +1150,20 @@ pub fn read_legacy_bounds(app: &AppHandle) -> HashMap<String, LegacyWindowState>
     }
 }
 
-/// Hand the remembered bounds to the session, before any workspace window is
-/// built: every one is built where it sat ([`remembered_bounds`]), `main`
-/// included. Also on a windowless launch, for the `main` a Dock click builds
-/// later.
+/// Hand the remembered bounds and spaces to the session, before any
+/// workspace window is built: every one is built where it sat
+/// ([`remembered_bounds`]) and on the space it showed
+/// ([`route_on_remembered_space`]), `main` included. Also on a windowless
+/// launch, for the `main` a Dock click builds later.
 pub fn adopt_remembered_bounds(app: &AppHandle, restore: &mut Restore) {
     let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
         return;
     };
     let bounds = std::mem::take(&mut restore.bounds);
-    session.lock().bounds = bounds;
+    let spaces = std::mem::take(&mut restore.spaces);
+    let mut state = session.lock();
+    state.bounds = bounds;
+    state.spaces = spaces;
 }
 
 /// Start reopening what `restore` lists. Called by the setup hook once `main`
@@ -1072,9 +1177,13 @@ pub fn begin_restore(app: &AppHandle, restore: Restore) {
         connections,
         extra_connections,
         bounds,
+        spaces,
     } = restore;
     if !bounds.is_empty() {
         session.lock().bounds = bounds;
+    }
+    if !spaces.is_empty() {
+        session.lock().spaces = spaces;
     }
     let extras = plan.extras.clone();
     {
@@ -1354,7 +1463,12 @@ pub(crate) fn ensure_main_window(app: &AppHandle, workspace_path: &Path, visible
         return;
     }
     let placement = remembered_bounds(app, WorkspaceWindow::Local);
-    let url = WebviewUrl::App(workspace_path.to_path_buf());
+    let route = route_on_remembered_space(
+        app,
+        WorkspaceWindow::Local,
+        workspace_path.to_string_lossy().into_owned(),
+    );
+    let url = WebviewUrl::App(route.into());
     let builder = WebviewWindowBuilder::new(app, "main", url)
         .title("Codeg")
         .inner_size(WORKSPACE_WINDOW_SIZE.0, WORKSPACE_WINDOW_SIZE.1)
@@ -1493,8 +1607,26 @@ const DROP_OFFSET: (f64, f64) = (160.0, 18.0);
 pub(crate) fn follow_document_title(window: tauri::WebviewWindow, title: String) {
     if !title.trim().is_empty() {
         let _ = window.set_title(&title);
+        schedule_window_menu_marks(window.app_handle());
     }
 }
+
+/// Put each workspace window's space dot on its entry in the Window menu
+/// (macOS: the system keeps that list, by window title). Shortly, on the main
+/// thread: a title is set asynchronously, and the system may rebuild an entry
+/// when it changes, so the dots are put back once it has.
+#[cfg(target_os = "macos")]
+fn schedule_window_menu_marks(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || crate::app_menu::paint_window_marks(&handle));
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn schedule_window_menu_marks(_app: &AppHandle) {}
 
 /// Build the extra window `window` (an extra window of the local workspace or
 /// of `connection`). No health check for a remote one: its transport recovers
@@ -1508,7 +1640,7 @@ pub(crate) fn build_extra_window(
 ) -> Result<(), AppCommandError> {
     debug_assert!(window.window_id().is_some());
     let label = window.label();
-    let mut route = window.route();
+    let mut route = route_on_remembered_space(app, window, window.route());
     let instance_id =
         connection.map(|_| crate::commands::remote_workspace::new_remote_window_instance_id());
     if let Some(id) = &instance_id {
@@ -1675,6 +1807,125 @@ pub fn claim_space_window(
         space_key.as_deref(),
         |owner| app.get_webview_window(owner).is_some(),
     ))
+}
+
+/// Query parameter that names the space a window is built on: a space id,
+/// or [`DEFAULT_SPACE_KEY`]. Mirrored by `SPACE_PARAM` and
+/// `DEFAULT_SPACE_PARAM` in `src/lib/workspace-window.ts`.
+pub const SPACE_PARAM: &str = "space";
+
+/// The Default space, as the pages, the claims and the stored list name it.
+pub const DEFAULT_SPACE_KEY: &str = "default";
+
+/// A space as the pages name it — `default`, or `s{id}` for a space's id
+/// (positive, spelled as `to_string()` spells it) — or `None` for anything
+/// else.
+fn normalize_space_key(raw: &str) -> Option<String> {
+    if raw == DEFAULT_SPACE_KEY {
+        return Some(raw.to_string());
+    }
+    let id: i32 = raw.strip_prefix('s')?.parse().ok()?;
+    (id > 0 && format!("s{id}") == raw).then(|| raw.to_string())
+}
+
+/// Whether `space_key` is the set `window` shows when nothing says otherwise:
+/// the Default space for a primary window. (An extra window's own set is its
+/// untitled one, which has no key.)
+fn is_own_set(window: WorkspaceWindow, space_key: &str) -> bool {
+    window.window_id().is_none() && space_key == DEFAULT_SPACE_KEY
+}
+
+/// `route` with the query parameter that puts a window on `space_key`
+/// (`space=3`, `space=default`), or as it is without one.
+fn route_with_space(route: String, space_key: Option<&str>) -> String {
+    let Some(key) = space_key else {
+        return route;
+    };
+    let value = key.strip_prefix('s').unwrap_or(key);
+    let separator = if route.contains('?') { '&' } else { '?' };
+    format!("{route}{separator}{SPACE_PARAM}={value}")
+}
+
+/// `route` for building `window` again: on the space it showed, when that
+/// was not its own set.
+pub(crate) fn route_on_remembered_space(
+    app: &AppHandle,
+    window: WorkspaceWindow,
+    route: String,
+) -> String {
+    let key = app
+        .try_state::<WorkspaceWindowSession>()
+        .and_then(|session| session.lock().spaces.get(&window).cloned());
+    route_with_space(route, key.as_deref())
+}
+
+/// The color of the space each workspace window shows, by label, for its
+/// dot in the Window menu. Only for open windows: it goes with the window.
+static WINDOW_DOTS: Mutex<Option<HashMap<String, [u8; 3]>>> = Mutex::new(None);
+
+/// `#rrggbb` as its three channels; `None` for anything else.
+fn parse_hex_color(raw: &str) -> Option<[u8; 3]> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
+}
+
+fn set_window_dot(label: &str, rgb: Option<[u8; 3]>) {
+    let mut dots = WINDOW_DOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = dots.get_or_insert_with(HashMap::new);
+    match rgb {
+        Some(rgb) => map.insert(label.to_string(), rgb),
+        None => map.remove(label),
+    };
+}
+
+fn forget_window_dot(label: &str) {
+    set_window_dot(label, None);
+}
+
+/// The dot color of each workspace window that has one, by label.
+#[cfg(target_os = "macos")]
+pub(crate) fn window_dot_colors() -> HashMap<String, [u8; 3]> {
+    WINDOW_DOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+/// The calling workspace window shows `space_key` (`default`, `s{id}`;
+/// `None`: its own untitled set), whose color is `color` (`#rrggbb`; `None`
+/// or anything else: no color). Called by the page whenever either changes.
+/// The space is kept with the window in the remembered list, so a window
+/// built again opens on it; the color puts a dot on the window's entry in the
+/// Window menu.
+#[tauri::command]
+pub fn set_workspace_window_space(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    space_key: Option<String>,
+    color: Option<String>,
+) -> Result<(), AppCommandError> {
+    let label = window.label().to_string();
+    let workspace = WorkspaceWindow::from_label(&label).ok_or_else(|| {
+        AppCommandError::invalid_input(format!("{label} is not a workspace window"))
+    })?;
+    let space_key = match space_key {
+        None => None,
+        Some(raw) => Some(normalize_space_key(&raw).ok_or_else(|| {
+            AppCommandError::invalid_input(format!("{raw} does not name a space"))
+        })?),
+    };
+    let dot = space_key
+        .as_ref()
+        .and(color.as_deref().and_then(parse_hex_color));
+    record(&app, move |state| state.set_space(workspace, space_key));
+    set_window_dot(&label, dot);
+    schedule_window_menu_marks(&app);
+    Ok(())
 }
 
 /// Draw an id for a new extra window: never 0, never one a window or the
@@ -2144,10 +2395,10 @@ mod tests {
     #[test]
     fn stored_list_round_trips() {
         let windows = [remote(4), LOCAL, remote(2)];
-        let raw = encode_session(&windows, &HashMap::new()).unwrap();
+        let raw = encode_session(&windows, &HashMap::new(), &HashMap::new()).unwrap();
         assert_eq!(
             raw,
-            r#"{"version":2,"windows":[{"kind":"remote","connection_id":4,"label":"remote-workspace-4"},{"kind":"local","label":"main"},{"kind":"remote","connection_id":2,"label":"remote-workspace-2"}],"bounds":{}}"#
+            r#"{"version":3,"windows":[{"kind":"remote","connection_id":4,"label":"remote-workspace-4"},{"kind":"local","label":"main"},{"kind":"remote","connection_id":2,"label":"remote-workspace-2"}],"bounds":{}}"#
         );
         assert_eq!(decode_session(&raw).windows, windows);
     }
@@ -2825,7 +3076,7 @@ mod tests {
     #[test]
     fn the_stored_list_keeps_extra_windows() {
         let windows = [LOCAL, local_extra(5), remote(1), remote_extra(1, 9)];
-        let raw = encode_session(&windows, &HashMap::new()).unwrap();
+        let raw = encode_session(&windows, &HashMap::new(), &HashMap::new()).unwrap();
         assert_eq!(decode_session(&raw).windows, windows);
         assert!(raw.contains(r#"{"kind":"local_extra","window_id":5,"label":"workspace-5"}"#));
     }
@@ -3188,8 +3439,8 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let raw = encode_session(&windows, &bounds).unwrap();
-        assert!(raw.starts_with(r#"{"version":2,"#), "{raw}");
+        let raw = encode_session(&windows, &bounds, &HashMap::new()).unwrap();
+        assert!(raw.starts_with(r#"{"version":3,"#), "{raw}");
         assert!(
             raw.contains(r#""remote-workspace-1-9":{"x":10.0,"y":40.0,"width":1000.0,"height":700.0,"maximized":true"#),
             "{raw}"
@@ -3199,6 +3450,7 @@ mod tests {
             Remembered {
                 windows: windows.to_vec(),
                 bounds,
+                ..Remembered::default()
             }
         );
     }
@@ -3212,7 +3464,7 @@ mod tests {
             decode_session(raw),
             Remembered {
                 windows: vec![LOCAL, remote(1)],
-                bounds: HashMap::new(),
+                ..Remembered::default()
             }
         );
     }
@@ -3221,7 +3473,7 @@ mod tests {
     /// it reads the window by its kind and ids, and ignores the label.
     #[test]
     fn a_version_2_entry_still_reads_as_a_window_for_an_older_build() {
-        let raw = encode_session(&[remote_extra(3, 7)], &HashMap::new()).unwrap();
+        let raw = encode_session(&[remote_extra(3, 7)], &HashMap::new(), &HashMap::new()).unwrap();
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let entry = value["windows"][0].clone();
         assert_eq!(
@@ -3245,7 +3497,7 @@ mod tests {
 
         let empty: HashMap<WorkspaceWindow, WindowBounds> =
             [(LOCAL, at(0.0, 0.0, 0.0, 0.0))].into_iter().collect();
-        let raw = encode_session(&[LOCAL], &empty).unwrap();
+        let raw = encode_session(&[LOCAL], &empty, &HashMap::new()).unwrap();
         assert!(raw.ends_with(r#""bounds":{}}"#), "{raw}");
     }
 
@@ -3317,6 +3569,7 @@ mod tests {
             bounds: [(LOCAL, at(100.0, 60.0, 1200.0, 800.0))]
                 .into_iter()
                 .collect(),
+            ..Remembered::default()
         };
         let plugin: HashMap<String, LegacyWindowState> =
             [("main".to_string(), legacy(0, 0, 3000, 2000))]
@@ -3537,5 +3790,327 @@ mod tests {
         assert_eq!(ids, vec![two.id, one.id]);
         assert_eq!(restore.plan.front, remote(one.id));
         assert!(restore.show_local());
+    }
+
+    // --- the space each window shows ---------------------------------------
+
+    fn key(raw: &str) -> String {
+        normalize_space_key(raw).expect(raw)
+    }
+
+    #[test]
+    fn a_space_is_named_as_the_pages_name_it() {
+        assert_eq!(normalize_space_key("default").as_deref(), Some("default"));
+        assert_eq!(normalize_space_key("s3").as_deref(), Some("s3"));
+        assert_eq!(
+            normalize_space_key("s2147483647").as_deref(),
+            Some("s2147483647")
+        );
+        for other in [
+            "",
+            "s",
+            "s0",
+            "s-1",
+            "s03",
+            "s+3",
+            "S3",
+            "3",
+            "w3",
+            "Default",
+            " s3",
+            "s3 ",
+            "s2147483648",
+        ] {
+            assert_eq!(normalize_space_key(other), None, "{other:?}");
+        }
+        // The Default space is a primary window's own set, not an extra's.
+        assert!(is_own_set(LOCAL, "default"));
+        assert!(is_own_set(remote(2), "default"));
+        assert!(!is_own_set(local_extra(5), "default"));
+        assert!(!is_own_set(LOCAL, "s3"));
+    }
+
+    #[test]
+    fn a_window_is_built_on_its_space() {
+        assert_eq!(
+            route_with_space("workspace".into(), Some("s3")),
+            "workspace?space=3"
+        );
+        assert_eq!(
+            route_with_space("workspace?win=5".into(), Some("default")),
+            "workspace?win=5&space=default"
+        );
+        assert_eq!(
+            route_with_space(
+                "workspace?remoteConnectionId=2&remoteWindowId=ab".into(),
+                Some("s12")
+            ),
+            "workspace?remoteConnectionId=2&remoteWindowId=ab&space=12"
+        );
+        assert_eq!(route_with_space("workspace".into(), None), "workspace");
+    }
+
+    #[test]
+    fn a_dot_color_is_read_from_rrggbb_only() {
+        assert_eq!(parse_hex_color("#4285f4"), Some([0x42, 0x85, 0xf4]));
+        assert_eq!(parse_hex_color("#FFFFFF"), Some([0xff, 0xff, 0xff]));
+        assert_eq!(parse_hex_color(" #000000 "), Some([0, 0, 0]));
+        for other in [
+            "", "#", "#fff", "4285f4", "#4285f", "#4285f4a", "#42g5f4", "blue", "#ééé",
+        ] {
+            assert_eq!(parse_hex_color(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_stored_list_keeps_the_space_each_window_shows() {
+        let windows = [LOCAL, remote(1), local_extra(5), remote_extra(1, 9)];
+        let spaces: HashMap<WorkspaceWindow, String> = [
+            (LOCAL, key("s3")),
+            (remote(1), key("s7")),
+            (local_extra(5), key("default")),
+        ]
+        .into_iter()
+        .collect();
+        let raw = encode_session(&windows, &HashMap::new(), &spaces).unwrap();
+        assert!(raw.starts_with(r#"{"version":3,"#), "{raw}");
+        assert!(
+            raw.ends_with(
+                r#""bounds":{},"spaces":{"main":"s3","remote-workspace-1":"s7","workspace-5":"default"}}"#
+            ),
+            "{raw}"
+        );
+        assert_eq!(
+            decode_session(&raw),
+            Remembered {
+                windows: windows.to_vec(),
+                spaces,
+                ..Remembered::default()
+            }
+        );
+    }
+
+    /// No window shows a space other than its own: the row reads as it did
+    /// before spaces existed.
+    #[test]
+    fn no_spaces_leave_no_trace_in_the_stored_list() {
+        let own: HashMap<WorkspaceWindow, String> = [(LOCAL, key("default"))].into_iter().collect();
+        let raw = encode_session(&[LOCAL], &HashMap::new(), &own).unwrap();
+        assert!(!raw.contains("spaces"), "{raw}");
+        assert!(raw.ends_with(r#""bounds":{}}"#), "{raw}");
+    }
+
+    /// The list fork.263 and fork.264 wrote (version 2, no spaces) loads as
+    /// before: every window, every frame, no spaces.
+    #[test]
+    fn a_version_2_list_reads_as_windows_without_spaces() {
+        let raw = r#"{"version":2,"windows":[{"kind":"local","label":"main"},{"kind":"local_extra","window_id":5,"label":"workspace-5"}],"bounds":{
+            "main":{"x":1,"y":2,"width":300,"height":400}
+        }}"#;
+        let remembered = decode_session(raw);
+        assert_eq!(remembered.windows, vec![LOCAL, local_extra(5)]);
+        assert_eq!(remembered.bounds.len(), 1);
+        assert!(remembered.spaces.is_empty());
+    }
+
+    /// What a build that knows only version 2 does with a version 3 row: the
+    /// windows and their frames, the spaces ignored (it reads the row with
+    /// the same entry-by-entry decoding, which skips unknown fields).
+    #[test]
+    fn a_version_3_list_still_reads_for_a_version_2_build() {
+        #[derive(Deserialize)]
+        struct Version2 {
+            windows: Vec<WorkspaceWindow>,
+            bounds: HashMap<String, WindowBounds>,
+        }
+        let spaces: HashMap<WorkspaceWindow, String> =
+            [(LOCAL, key("s4")), (local_extra(2), key("default"))]
+                .into_iter()
+                .collect();
+        let bounds: HashMap<WorkspaceWindow, WindowBounds> =
+            [(LOCAL, at(100.0, 60.0, 1200.0, 800.0))]
+                .into_iter()
+                .collect();
+        let raw = encode_session(&[LOCAL, local_extra(2)], &bounds, &spaces).unwrap();
+        let old: Version2 = serde_json::from_str(&raw).unwrap();
+        assert_eq!(old.windows, vec![LOCAL, local_extra(2)]);
+        assert_eq!(old.bounds["main"], at(100.0, 60.0, 1200.0, 800.0));
+    }
+
+    #[test]
+    fn spaces_that_cannot_be_read_are_skipped() {
+        let raw = r#"{"version":3,"windows":[{"kind":"local","label":"main"}],"bounds":{},"spaces":{
+            "main":"s3",
+            "settings":"s4",
+            "remote-workspace-2":3,
+            "remote-workspace-3":"default",
+            "workspace-5":"s03",
+            "workspace-6":"default"
+        }}"#;
+        let remembered = decode_session(raw);
+        let mut kept: Vec<(String, String)> = remembered
+            .spaces
+            .iter()
+            .map(|(window, key)| (window.label(), key.clone()))
+            .collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            vec![
+                ("main".to_string(), "s3".to_string()),
+                ("workspace-6".to_string(), "default".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_window_moving_to_another_space_is_written_and_its_own_set_forgets_it() {
+        let mut state = SessionState::default();
+        state.mark_open(LOCAL);
+        state.mark_open(local_extra(5));
+        assert_eq!(state.set_space(LOCAL, Some(key("s3"))), Change::Space);
+        // The same again changes nothing, so nothing is written.
+        assert_eq!(state.set_space(LOCAL, Some(key("s3"))), Change::None);
+        assert_eq!(state.spaces.get(&LOCAL).map(String::as_str), Some("s3"));
+        assert_eq!(state.set_space(LOCAL, Some(key("s4"))), Change::Space);
+        // Back on Default, its own set: nothing kept.
+        assert_eq!(state.set_space(LOCAL, Some(key("default"))), Change::Space);
+        assert!(!state.spaces.contains_key(&LOCAL));
+        assert_eq!(state.set_space(LOCAL, Some(key("default"))), Change::None);
+
+        // An extra window: Default is a space like any other, its untitled
+        // set is its own.
+        assert_eq!(
+            state.set_space(local_extra(5), Some(key("default"))),
+            Change::Space
+        );
+        assert_eq!(
+            state.spaces.get(&local_extra(5)).map(String::as_str),
+            Some("default")
+        );
+        assert_eq!(state.set_space(local_extra(5), None), Change::Space);
+        assert!(state.spaces.is_empty());
+    }
+
+    /// Like its place: a primary window keeps its space while closed, so it
+    /// comes back on it when opened again; an extra window never comes back,
+    /// so its space goes — and a late report cannot bring it back.
+    #[test]
+    fn a_closed_primary_window_keeps_its_space_and_an_extra_one_does_not() {
+        let mut state = SessionState::default();
+        for window in [LOCAL, remote(1), local_extra(5)] {
+            state.mark_open(window);
+            state.set_space(window, Some(key("s8")));
+        }
+        state.mark_closed(LOCAL);
+        state.mark_closed(remote(1));
+        state.mark_closed(local_extra(5));
+        assert_eq!(state.spaces.get(&LOCAL).map(String::as_str), Some("s8"));
+        assert_eq!(state.spaces.get(&remote(1)).map(String::as_str), Some("s8"));
+        assert!(!state.spaces.contains_key(&local_extra(5)));
+        assert_eq!(
+            state.set_space(local_extra(5), Some(key("s9"))),
+            Change::None
+        );
+        assert!(!state.spaces.contains_key(&local_extra(5)));
+    }
+
+    #[test]
+    fn space_changes_wait_for_a_restore_and_stop_at_quit() {
+        let session = WorkspaceWindowSession::new();
+        session.lock().restoring = true;
+        session.apply(|state| state.mark_open(LOCAL));
+        assert_eq!(
+            session.apply_change(|state| state.set_space(LOCAL, Some(key("s1")))),
+            Change::Order
+        );
+        session.lock().complete_restore();
+        assert_eq!(
+            session.apply_change(|state| state.set_space(LOCAL, Some(key("s2")))),
+            Change::Space
+        );
+        assert!(session.freeze());
+        assert_eq!(
+            session.apply_change(|state| state.set_space(LOCAL, Some(key("s3")))),
+            Change::None
+        );
+        // At quit the windows go away, but not their spaces: they come back.
+        session.apply(|state| state.mark_closed(LOCAL));
+        assert_eq!(
+            session.lock().spaces.get(&LOCAL).map(String::as_str),
+            Some("s2")
+        );
+    }
+
+    /// A launch starts from the spaces of the windows that come back, and of
+    /// the closed primary windows; not from those of extra windows that are
+    /// gone, nor of connections deleted since.
+    #[test]
+    fn a_launch_keeps_the_spaces_of_windows_that_can_come_back() {
+        let remembered = Remembered {
+            windows: vec![LOCAL, local_extra(5), remote_extra(1, 9)],
+            spaces: [
+                (LOCAL, key("s1")),
+                (remote(1), key("s2")),
+                (remote(2), key("s3")),
+                (local_extra(5), key("default")),
+                (local_extra(6), key("s4")),
+                (remote_extra(1, 9), key("s5")),
+            ]
+            .into_iter()
+            .collect(),
+            ..Remembered::default()
+        };
+        let merged = merge_spaces(&remembered, |id| id == 1);
+        let mut kept: Vec<String> = merged.keys().map(|w| w.label()).collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            vec![
+                "main",
+                "remote-workspace-1",
+                "remote-workspace-1-9",
+                "workspace-5"
+            ]
+        );
+    }
+
+    /// Windows come back on their spaces after a quit and a launch, through
+    /// the database; a remote server's are kept whether it is reachable or
+    /// not (only its saved connection matters).
+    #[tokio::test]
+    async fn spaces_come_back_with_their_windows() {
+        let db = fresh_in_memory_db().await;
+        let box_ = remote_workspace_connection_service::create(
+            &db.conn,
+            "box",
+            "http://box.example:3080",
+            "t",
+            &[],
+        )
+        .await
+        .unwrap();
+        let session = WorkspaceWindowSession::new();
+        session.apply(|state| state.mark_open(LOCAL));
+        session.apply(|state| state.mark_open(remote_extra(box_.id, 77)));
+        session.apply(|state| state.mark_open(local_extra(3)));
+        session.apply_change(|state| state.set_space(LOCAL, Some(key("s2"))));
+        session.apply_change(|state| state.set_space(remote_extra(box_.id, 77), Some(key("s6"))));
+        session.apply_change(|state| state.set_space(local_extra(3), Some(key("default"))));
+        session.write_latest(&db.conn).await;
+
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
+        assert_eq!(restore.spaces.len(), 3);
+        assert_eq!(restore.spaces[&LOCAL], "s2");
+        assert_eq!(restore.spaces[&remote_extra(box_.id, 77)], "s6");
+        assert_eq!(restore.spaces[&local_extra(3)], "default");
+
+        // The connection deleted: its windows' spaces go with it.
+        remote_workspace_connection_service::delete(&db.conn, box_.id)
+            .await
+            .unwrap();
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
+        assert_eq!(restore.spaces.len(), 2);
+        assert!(!restore.spaces.contains_key(&remote_extra(box_.id, 77)));
     }
 }
