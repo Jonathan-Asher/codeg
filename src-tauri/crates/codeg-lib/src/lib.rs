@@ -2423,6 +2423,8 @@ mod tauri_app {
                 dictation_refine_commands::refine_dictation,
                 dictation_refine_commands::get_dictation_refine_settings,
                 dictation_refine_commands::update_dictation_refine_settings,
+                crate::commands::settings_sync::apply_synced_settings,
+                crate::commands::settings_sync::push_synced_settings,
                 tts_commands::tts_status,
                 tts_commands::tts_download_models,
                 tts_commands::tts_cancel_download,

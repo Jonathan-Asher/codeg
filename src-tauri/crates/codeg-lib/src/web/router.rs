@@ -403,6 +403,12 @@ pub fn build_router_with_srn(
             "/update_dictation_refine_settings",
             post(handlers::dictation_refine::update_dictation_refine_settings),
         )
+        // "Same on all my servers": another codeg's desktop app saving
+        // personal settings here (`commands::settings_sync`).
+        .route(
+            "/apply_synced_settings",
+            post(handlers::settings_sync::apply_synced_settings),
+        )
         .route("/tts_status", post(handlers::tts::tts_status))
         .route(
             "/tts_download_models",

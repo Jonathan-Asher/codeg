@@ -385,6 +385,12 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
         Some("version-control") => "settings/version-control",
         Some("shortcuts") => "settings/shortcuts",
         Some("system") => "settings/system",
+        // The rest of the nav, so a window opened for another machine from
+        // inside Settings (the machine switcher) lands on the same page.
+        Some("model-providers") => "settings/model-providers",
+        Some("quick-messages") => "settings/quick-messages",
+        Some("chat-channels") => "settings/chat-channels",
+        Some("logs") => "settings/logs",
         // Desktop only, like the page itself: the web nav hides it, so the web
         // `open_settings_window` deliberately has no arm for it.
         Some("web-service") => "settings/web-service",
@@ -2855,6 +2861,10 @@ mod settings_route_tests {
             "shortcuts",
             "system",
             "web-service",
+            "model-providers",
+            "quick-messages",
+            "chat-channels",
+            "logs",
         ] {
             assert_eq!(
                 resolve_settings_route(Some(section)),
