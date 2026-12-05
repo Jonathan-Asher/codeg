@@ -42,6 +42,12 @@ import {
   withoutSplitPartners,
 } from "@/lib/split-tabs"
 import { setQuickSwitchSplitTab } from "@/lib/quick-switch-mode"
+import {
+  normalizeSelection,
+  selectRangeTo,
+  selectionInOrder,
+  toggleSelected,
+} from "@/lib/tab-selection"
 import { useOptionalSearchDialogSetter } from "@/contexts/search-dialog-context"
 import {
   firstLeafId,
@@ -110,7 +116,9 @@ import {
   type TabGroupMenu,
   type TabGroupOption,
   type TabMoveTarget,
+  type TabSelectGesture,
 } from "./tab-item"
+import type { TabSelectionMenu } from "./tab-selection-menu"
 import { ForkPlaceholderTab } from "./fork-placeholder-tab"
 import { useForkPlaceholderStore } from "@/stores/fork-placeholder-store"
 import { useTabStepStore } from "@/stores/tab-step-store"
@@ -284,7 +292,12 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     closeManualTabGroup,
     moveManualTabGroup,
     commitTabStripDrop,
+    closeTabs,
+    setTabSelection,
+    clearTabSelection,
+    setTabsAnchored,
   } = useTabActions()
+  const selectedTabIds = useTabStore((s) => s.selectedTabIds)
   const splitTabs = useTabStore((s) => s.splitTabs)
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const branches = useAppWorkspaceStore((s) => s.branches)
@@ -892,6 +905,119 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     forkPlaceholders,
   ])
 
+  // ── Several tabs selected ─────────────────────────────────────────────────
+  // Shift+click takes the range from the tab in front (the anchor) to the
+  // clicked one along the strip as shown, ⌘/Ctrl+click adds or removes one
+  // tab, a plain click or Escape ends it (see `lib/tab-selection`). The tab
+  // menu, a drag and ⌘W then act on all of them.
+  const shownEntryIds = useMemo(
+    () =>
+      entries.flatMap((entry) => (entry.kind === "tab" ? [entry.tab.id] : [])),
+    [entries]
+  )
+  // The selected tabs on this strip, in its order. Only what shows counts: a
+  // tab folded away in its group is left out.
+  const stripSelection = useMemo(
+    () => selectionInOrder(shownEntryIds, selectedTabIds),
+    [shownEntryIds, selectedTabIds]
+  )
+  const selectedSet = useMemo(() => new Set(stripSelection), [stripSelection])
+  // A selected tab folded away (its group collapsed) leaves the selection.
+  useEffect(() => {
+    const mine = selectedTabIds.filter((id) => tabById.has(id))
+    if (mine.length === 0 || mine.length === stripSelection.length) return
+    setTabSelection(normalizeSelection(stripSelection, displayEntryId))
+  }, [displayEntryId, selectedTabIds, setTabSelection, stripSelection, tabById])
+  const selectionStateRef = useRef({
+    order: shownEntryIds,
+    selection: stripSelection,
+    anchor: displayEntryId,
+    shownActiveId: displayActiveId,
+  })
+  useEffect(() => {
+    selectionStateRef.current = {
+      order: shownEntryIds,
+      selection: stripSelection,
+      anchor: displayEntryId,
+      shownActiveId: displayActiveId,
+    }
+  }, [displayActiveId, displayEntryId, shownEntryIds, stripSelection])
+  const handleSelectGesture = useCallback(
+    (tabId: string, gesture: TabSelectGesture) => {
+      const { order, anchor, shownActiveId } = selectionStateRef.current
+      let { selection } = selectionStateRef.current
+      if (anchor == null || shownActiveId == null) {
+        switchTab(tabId)
+        return
+      }
+      // Selecting happens on the focused strip: another split group's is
+      // brought forward first, its tab in front staying the anchor.
+      const st = useTabStore.getState()
+      const front =
+        st.activeTabId != null
+          ? (splitTabHostOf(st.splitTabs, st.activeTabId) ?? st.activeTabId)
+          : null
+      if (front !== anchor) {
+        switchTab(shownActiveId)
+        selection = []
+      }
+      setTabSelection(
+        gesture.range
+          ? selectRangeTo(selection, order, anchor, tabId, gesture.toggle)
+          : toggleSelected(selection, anchor, tabId)
+      )
+    },
+    [setTabSelection, switchTab]
+  )
+  // A plain click: the tab alone, in front.
+  const handleTabSwitch = useCallback(
+    (tabId: string) => {
+      clearTabSelection()
+      switchTab(tabId)
+    },
+    [clearTabSelection, switchTab]
+  )
+  // The tab menu on one of the selected tabs: the same actions, for all.
+  const selectionMenu = useMemo<TabSelectionMenu>(
+    () => ({
+      onClose: (ids) => closeTabs(ids),
+      onCloseOthers: (ids) => {
+        if (ids.length === 0) return
+        // Kept in front: the tab in front, which is one of them.
+        const st = useTabStore.getState()
+        const front = st.activeTabId
+        const keepFront =
+          front != null &&
+          ids.includes(splitTabHostOf(st.splitTabs, front) ?? front)
+        closeOtherTabs(keepFront ? front : ids[0], { keep: ids })
+      },
+      onSetAnchored: (ids, anchored) => setTabsAnchored(ids, anchored),
+      onNewGroup: (ids) => {
+        if (ids.length === 0) return
+        showGroups()
+        const id = createManualTabGroup(ids[0], stripGroupOpt)
+        if (!id) return
+        for (const tabId of ids.slice(1)) {
+          addTabToManualGroup(tabId, id, stripGroupOpt)
+        }
+        setEditingGroupId(id)
+      },
+      onAddToGroup: (ids, id) => {
+        showGroups()
+        for (const tabId of ids) addTabToManualGroup(tabId, id, stripGroupOpt)
+      },
+    }),
+    [
+      addTabToManualGroup,
+      closeOtherTabs,
+      closeTabs,
+      createManualTabGroup,
+      setTabsAnchored,
+      showGroups,
+      stripGroupOpt,
+    ]
+  )
+
   // Which of the user's groups can move left / right ("Move group left" in
   // its chip's menu): past the tab or group beside it, never past the pinned
   // tabs; sorted, only past another group.
@@ -949,8 +1075,35 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         }
         return { kind: "run", runKind, count }
       },
+      // A selected tab takes the others along, in the plain view (grouping
+      // off, manual sort), where they can all go wherever it goes.
+      alongWith: (index) => {
+        const id = slots[index]?.tabId
+        if (grouped || !sortIsManual || id == null || !selectedSet.has(id)) {
+          return null
+        }
+        const along: number[] = []
+        slots.forEach((slot, i) => {
+          if (
+            i !== index &&
+            slot.tabId != null &&
+            selectedSet.has(slot.tabId)
+          ) {
+            along.push(i)
+          }
+        })
+        return along
+      },
     }),
-    [autoRunCount, grouped, runKinds, slots, sortDrags, sortIsManual]
+    [
+      autoRunCount,
+      grouped,
+      runKinds,
+      selectedSet,
+      slots,
+      sortDrags,
+      sortIsManual,
+    ]
   )
   const dragModelRef = useRef(dragModel)
   useEffect(() => {
@@ -1075,17 +1228,23 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       }
 
       // A tab.
-      const { slot, rest, plan } = drop
+      const { slot, rest, plan, along } = drop
       const tabId = slot.tabId!
       const target = plan.target
       const wasAnchored = slot.anchored === true
       const fromGroup = slot.manualGroupId ?? null
       if (free) {
         // Grouping off and the manual sort: the order on screen is the
-        // manual order, so the new one is written as it will show.
+        // manual order, so the new one is written as it will show. Selected
+        // tabs dragged together land there in their order, and all take the
+        // place's pin and group.
+        const movedIds = [
+          tabId,
+          ...along.flatMap((s) => (s.tabId ? [s.tabId] : [])),
+        ]
         const ordered = orderAfterDrop(
           ctx.arranged.ordered,
-          [tabId],
+          movedIds,
           gapAnchor(rest, target.gap),
           runFirst
         )
@@ -1096,10 +1255,18 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           // of line), and the drop makes them one.
           ordered: withPartners(ordered),
           tabId,
-          anchored:
-            target.anchored !== wasAnchored ? target.anchored : undefined,
-          manualGroupId:
-            target.groupId !== fromGroup ? target.groupId : undefined,
+          ...(movedIds.length > 1
+            ? {
+                tabIds: movedIds,
+                anchored: target.anchored,
+                manualGroupId: target.groupId,
+              }
+            : {
+                anchored:
+                  target.anchored !== wasAnchored ? target.anchored : undefined,
+                manualGroupId:
+                  target.groupId !== fromGroup ? target.groupId : undefined,
+              }),
         })
         return
       }
@@ -1182,6 +1349,22 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     [tTabs]
   )
 
+  // Selected tabs dragged together: how many go, with what the drop does to
+  // them.
+  const describeStripDrop = useCallback(
+    (drop: StripDrop): TabDropBadgeContent | null => {
+      if (drop.kind !== "tab" || drop.along.length === 0) {
+        return describeDrop(drop)
+      }
+      const count = drop.along.length + 1
+      const change = drop.plan.changed ? describeDrop(drop) : null
+      return change
+        ? { ...change, count }
+        : { kind: "move", text: tTabs("draggedTabs", { count }) }
+    },
+    [describeDrop, tTabs]
+  )
+
   // A press on a tab of a sorted strip that is pulled sideways: say why it
   // won't move, with a way out.
   const handleBlockedPress = useCallback(
@@ -1202,7 +1385,11 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
   // Out of the window: what a tear-off handler gets (see `lib/tab-tear-off`).
   const tearOffRequest = useCallback(
     (
-      lifted: { kind: "tab" | "run"; slot: StripSlot },
+      lifted: {
+        kind: "tab" | "run"
+        slot: StripSlot
+        along: readonly StripSlot[]
+      },
       point: {
         clientX: number
         clientY: number
@@ -1216,6 +1403,25 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         return partner ? [id, partner] : [id]
       }
       const base = { stripGroupId: groupId ?? null, ...point }
+      if (lifted.kind === "tab" && lifted.slot.tabId && lifted.along.length) {
+        // Selected tabs dragged out together: the ones that can move (no
+        // drafts or sub-agent threads), in strip order, as loose tabs.
+        const picked = new Set(
+          [lifted.slot, ...lifted.along].flatMap((s) =>
+            s.tabId ? [s.tabId] : []
+          )
+        )
+        const movable = dropContextRef.current.arranged.ordered
+          .map((tab) => tab.id)
+          .filter((id) => picked.has(id) && st.exportTabTransfer(id) != null)
+        if (movable.length === 0) return null
+        return {
+          ...base,
+          kind: "tab",
+          tabIds: movable.flatMap(panesOf),
+          title: tTabs("draggedTabs", { count: movable.length }),
+        }
+      }
       if (lifted.kind === "tab" && lifted.slot.tabId) {
         const tab = st.tabs.find((t) => t.id === lifted.slot.tabId)
         if (!tab) return null
@@ -1238,7 +1444,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         title: st.manualGroups.groups[id]?.name ?? "",
       }
     },
-    [groupId]
+    [groupId, tTabs]
   )
 
   const { onPointerDown: handleStripPointerDown } = useStripDrag({
@@ -1247,7 +1453,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     isCoarsePointer,
     onDrop: handleDrop,
     onBlockedPress: handleBlockedPress,
-    describe: describeDrop,
+    describe: describeStripDrop,
     external,
     tearOffRequest,
   })
@@ -1265,8 +1471,21 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       const focusables = Array.from(
         strip.querySelectorAll<HTMLElement>(STRIP_FOCUSABLE)
       )
+      // Only the strip's own tabs and chips: a key pressed in a tab's menu
+      // (a portal, so its events bubble here) is the menu's.
       const at = focusables.indexOf(target)
       if (at < 0) return
+      // Escape lets go of the selection (a Shift/⌘-click leaves the keyboard
+      // on the clicked tab).
+      if (
+        event.key === "Escape" &&
+        useTabStore.getState().selectedTabIds.length > 0
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        clearTabSelection()
+        return
+      }
       const go = (index: number) => {
         const next =
           focusables[Math.max(0, Math.min(focusables.length - 1, index))]
@@ -1275,6 +1494,34 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         event.stopPropagation()
         next.focus()
         next.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+      }
+      // Shift+←/→: on to the next tab, the selection running from the tab in
+      // front to it.
+      if (
+        event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        (event.key === "ArrowRight" || event.key === "ArrowLeft")
+      ) {
+        const step = event.key === "ArrowRight" ? 1 : -1
+        let i = at + step
+        while (
+          i >= 0 &&
+          i < focusables.length &&
+          focusables[i].getAttribute("role") !== "tab"
+        ) {
+          i += step
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        const next = focusables[i]
+        if (!next) return
+        next.focus()
+        next.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+        const id = next.closest("[data-tab-id]")?.getAttribute("data-tab-id")
+        if (id) handleSelectGesture(id, { range: true, toggle: false })
+        return
       }
       if (isMenuKey(event)) {
         event.preventDefault()
@@ -1316,12 +1563,12 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           if (!id) return
           event.preventDefault()
           event.stopPropagation()
-          switchTab(id)
+          handleTabSwitch(id)
           return
         }
       }
     },
-    [switchTab]
+    [clearTabSelection, handleSelectGesture, handleTabSwitch]
   )
 
   // While tabs follow the folder, the unsplit strip stays up for a folder with
@@ -1473,7 +1720,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
             canSplitMove={canSplitMove && !groupBound}
             canMoveToGroup={!groupBound}
             moveTargets={moveTargets}
-            onSwitch={switchTab}
+            onSwitch={handleTabSwitch}
             // A split tab closes as one (`closeSplitTab` is `closeTab` for
             // any other tab).
             onClose={closeSplitTab}
@@ -1517,10 +1764,14 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
                   : "first"
                 : null
             }
-            onFocusPane={switchTab}
+            onFocusPane={handleTabSwitch}
             onSplitWith={openSplitPicker}
             onUnsplitTab={unsplitTab}
             onToggleSplitTabOrientation={toggleSplitTabOrientation}
+            selected={selectedSet.has(tab.id)}
+            selection={selectedSet.has(tab.id) ? stripSelection : undefined}
+            selectionMenu={selectionMenu}
+            onSelectGesture={handleSelectGesture}
           />
         )
       })}

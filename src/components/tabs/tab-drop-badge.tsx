@@ -2,13 +2,14 @@
 
 import { useSyncExternalStore, type CSSProperties } from "react"
 import { createPortal } from "react-dom"
-import { FolderMinus, Pin, PinOff } from "lucide-react"
+import { FolderMinus, Layers, Pin, PinOff } from "lucide-react"
 
 /**
  * What a tab drag on the strip would do on release, said next to the lifted
  * tab: pin it, unpin it, put it in a tab group or take it out of one. Shown
  * only while the drop would change one of those (a plain reorder speaks for
- * itself: its neighbours make room).
+ * itself: its neighbours make room) — and for selected tabs dragged together,
+ * how many go (`move`, or `count` beside what the drop does).
  *
  * The strip's drag drives it outside React (`tabDropBadge`): its content
  * changes only when what the drop would do changes, and it moves by a
@@ -16,10 +17,12 @@ import { FolderMinus, Pin, PinOff } from "lucide-react"
  * re-renders anything for it. One for the whole window: one drag at a time.
  */
 export interface TabDropBadgeContent {
-  kind: "pin" | "unpin" | "join" | "leave"
+  kind: "pin" | "unpin" | "join" | "leave" | "move"
   text: string
   /** The group's tint vars, for "join". */
   tint?: CSSProperties
+  /** How many tabs the drop takes, when more than one. */
+  count?: number
 }
 
 let content: TabDropBadgeContent | null = null
@@ -41,7 +44,8 @@ export const tabDropBadge = {
         content != null &&
         next.kind === content.kind &&
         next.text === content.text &&
-        next.tint === content.tint)
+        next.tint === content.tint &&
+        next.count === content.count)
     ) {
       return
     }
@@ -69,7 +73,13 @@ export function TabDropBadge() {
   )
   if (!shown || typeof document === "undefined") return null
   const Icon =
-    shown.kind === "pin" ? Pin : shown.kind === "unpin" ? PinOff : FolderMinus
+    shown.kind === "pin"
+      ? Pin
+      : shown.kind === "unpin"
+        ? PinOff
+        : shown.kind === "move"
+          ? Layers
+          : FolderMinus
   return createPortal(
     <div
       ref={(node) => {
@@ -89,6 +99,14 @@ export function TabDropBadge() {
         <Icon className="size-3.5 shrink-0 text-primary" />
       )}
       <span className="truncate">{shown.text}</span>
+      {shown.count != null && shown.count > 1 && (
+        <span
+          data-tab-drop-badge-count
+          className="shrink-0 rounded-full bg-primary px-1.5 text-[0.625rem] leading-4 font-medium text-primary-foreground tabular-nums"
+        >
+          {shown.count}
+        </span>
+      )}
     </div>,
     document.body
   )

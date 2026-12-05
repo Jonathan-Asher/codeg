@@ -33,6 +33,8 @@ const state = vi.hoisted(() => ({
 
 const spies = vi.hoisted(() => ({
   closeTab: vi.fn(),
+  /** Tabs selected on the strip: ⌘W closes them (true) instead. */
+  closeSelectedTabs: vi.fn(() => false),
   closeFileTab: vi.fn(),
   switchTab: vi.fn(),
   switchFileTab: vi.fn(),
@@ -77,6 +79,7 @@ vi.mock("@/contexts/tab-context", () => ({
     openTab: vi.fn(),
     switchTab: spies.switchTab,
     closeTab: spies.closeTab,
+    closeSelectedTabs: spies.closeSelectedTabs,
   }),
   useTabStore: <T,>(
     selector: (s: {
@@ -191,6 +194,8 @@ beforeEach(() => {
   spies.askToCloseWindow.mockReset()
   spies.askToCloseWindow.mockImplementation(() => Promise.resolve(true))
   spies.closeTab.mockClear()
+  spies.closeSelectedTabs.mockReset()
+  spies.closeSelectedTabs.mockImplementation(() => false)
   spies.closeFileTab.mockClear()
   spies.switchTab.mockClear()
   spies.switchFileTab.mockClear()
@@ -353,6 +358,26 @@ describe("WorkspaceChromeController — ⌘W the page hears", () => {
     fireEvent(document, event)
     expect(spies.closeTab).toHaveBeenCalledWith("conv-1")
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it("closes the tabs selected on the strip instead of the one in front", () => {
+    spies.closeSelectedTabs.mockImplementation(() => true)
+    render(<WorkspaceChromeController />)
+    const event = createEvent.keyDown(document, { key: "w", metaKey: true })
+    fireEvent(document, event)
+    expect(spies.closeSelectedTabs).toHaveBeenCalledTimes(1)
+    expect(spies.closeTab).not.toHaveBeenCalled()
+    expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it("leaves the selection alone when ⌘W is for the file pane", () => {
+    spies.closeSelectedTabs.mockImplementation(() => true)
+    state.activePane = "files"
+    render(<WorkspaceChromeController />)
+    fireEvent.keyDown(document, { key: "w", metaKey: true })
+    expect(spies.closeSelectedTabs).not.toHaveBeenCalled()
+    expect(spies.closeFileTab).toHaveBeenCalledWith("browser:tab-1")
   })
 
   it("closes the conversation tab while the conversation is maximized, whatever the pane", () => {

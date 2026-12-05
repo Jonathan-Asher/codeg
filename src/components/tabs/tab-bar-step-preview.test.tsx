@@ -81,6 +81,7 @@ vi.mock("@/contexts/tab-context", () => ({
       tabs: h.tabs,
       splitTabs: {},
       manualGroups: { groups: {}, members: {} },
+      selectedTabIds: [],
     }),
 }))
 vi.mock("./tab-item", () => ({

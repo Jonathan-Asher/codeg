@@ -3970,6 +3970,30 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   border-radius: 0.5rem 0.5rem 0 0;
   box-shadow: 0 1px 6px rgb(0 0 0 / 0.16);
 }
+/* The other selected tabs a lifted one takes along: dimmed where they wait,
+   until the drop gathers them beside it. */
+[data-strip-along] {
+  opacity: 0.4;
+}
+
+/* Tabs selected together (Shift/⌘-click, tabs/tab-item `selected`): a primary
+   tint with a primary outline in the hover pill's place (same insets, so it
+   clears the active tab's seat), on every selected tab including the one in
+   front. Distinct from the active tab's fill, the hover pill and the group
+   colors' top stripe. The tab's content is `isolate`d while selected, so the
+   `z-index: -1` paints over its own fill and under its label. */
+.tab-selection-mark {
+  position: absolute;
+  inset: 0.125rem 0.125rem 0.5rem 0.125rem;
+  z-index: -1;
+  border-radius: 0.5rem;
+  background-color: color-mix(in oklab, var(--primary) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--primary) 55%, transparent);
+  pointer-events: none;
+}
+.browser-tab-item[data-active="true"] .tab-selection-mark {
+  background-color: color-mix(in oklab, var(--primary) 7%, transparent);
+}
 
 /* Under a workspace background image, lift the inter-tab separators (and the
    trailing new-conversation divider) to the boosted `--ws-chrome-border` so they

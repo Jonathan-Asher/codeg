@@ -409,8 +409,11 @@ export function gapAnchor(rest: readonly StripSlot[], gap: number): GapAnchor {
 
 /**
  * `ordered` (every tab in display order, folded groups' tabs included) with
- * `movedIds` taken out and put back, in their order, at `anchor`. `runFirst`
- * names a run's first tab (in `ordered`). The same array when nothing moves.
+ * `movedIds` taken out and put back, in their order there, at `anchor`: where
+ * the anchor is in `ordered`, after the tabs that stay ahead of it. So the
+ * anchor may itself be a moved tab (selected tabs dragged together, one of
+ * them next to the gap), or a run whose first tab moves. `runFirst` names a
+ * run's first tab (in `ordered`). The same array when nothing moves.
  */
 export function orderAfterDrop<T extends { id: string }>(
   ordered: readonly T[],
@@ -421,14 +424,18 @@ export function orderAfterDrop<T extends { id: string }>(
   const moving = new Set(movedIds)
   const moved = ordered.filter((tab) => moving.has(tab.id))
   const rest = ordered.filter((tab) => !moving.has(tab.id))
-  let at = rest.length
+  let pos = ordered.length
   if (anchor.before === "tab") {
-    const i = rest.findIndex((tab) => tab.id === anchor.tabId)
-    if (i >= 0) at = i
+    const i = ordered.findIndex((tab) => tab.id === anchor.tabId)
+    if (i >= 0) pos = i
   } else if (anchor.before === "run") {
     const first = runFirst(anchor.runKey)
-    const i = rest.findIndex((tab) => tab.id === first)
-    if (i >= 0) at = i
+    const i = ordered.findIndex((tab) => tab.id === first)
+    if (i >= 0) pos = i
+  }
+  let at = 0
+  for (let i = 0; i < pos; i++) {
+    if (!moving.has(ordered[i].id)) at++
   }
   const next = [...rest.slice(0, at), ...moved, ...rest.slice(at)]
   return next.every((tab, i) => tab === ordered[i]) ? ordered : next

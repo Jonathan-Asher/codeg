@@ -94,8 +94,13 @@ export function WorkspaceChromeController() {
   const { toggle } = useSidebarContext()
   const { toggle: toggleAuxPanel } = useAuxPanelActions()
   const { toggle: toggleTerminal } = useTerminalContext()
-  const { openNewConversationTab, openTab, switchTab, closeTab } =
-    useTabActions()
+  const {
+    openNewConversationTab,
+    openTab,
+    switchTab,
+    closeTab,
+    closeSelectedTabs,
+  } = useTabActions()
   const tabs = useVisibleConversationTabs()
   const activeTabId = useTabStore((s) => s.activeTabId)
   // A split tab is one strip entry, its first pane: the walk steps over the
@@ -199,6 +204,8 @@ export function WorkspaceChromeController() {
         conversationMaximized
       )
       if (target.conversation) {
+        // Tabs selected together on the strip (Shift/⌘-click) close as one.
+        if (closeSelectedTabs()) return true
         if (closeWindowIfEmpty()) return true
         if (!activeTabId) return false
         closeTab(activeTabId)
@@ -215,6 +222,7 @@ export function WorkspaceChromeController() {
       activeFileTabId,
       activeTabId,
       closeFileTab,
+      closeSelectedTabs,
       closeTab,
       closeWindowIfEmpty,
       conversationMaximized,

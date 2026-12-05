@@ -1,6 +1,13 @@
 "use client"
 
-import { memo, useCallback, useMemo, useRef, type CSSProperties } from "react"
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+} from "react"
 import { BotIcon, Columns2, Pin, Rows2, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn, handleMiddleClickClose } from "@/lib/utils"
@@ -37,6 +44,10 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { TabWindowMenuItems } from "./tab-window-menu"
+import {
+  TabSelectionMenuItems,
+  type TabSelectionMenu,
+} from "./tab-selection-menu"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
 import type { SplitDirection } from "@/lib/tab-group-layout"
 import type { SplitTabOrientation } from "@/lib/split-tabs"
@@ -51,6 +62,25 @@ export interface TabMoveTarget {
   groupId: string
   index: number
   title: string | null
+}
+
+/** How a modified click on a tab changes the strip's selection: Shift takes
+ *  the range from the tab in front (`range`), ⌘/Ctrl adds or removes the tab
+ *  (`toggle`), both add the range. */
+export interface TabSelectGesture {
+  range: boolean
+  toggle: boolean
+}
+
+/** A click with Shift, ⌘ or Ctrl held: a selection gesture, not a switch. */
+function selectGestureOf(event: {
+  shiftKey: boolean
+  metaKey: boolean
+  ctrlKey: boolean
+}): TabSelectGesture | null {
+  const toggle = event.metaKey || event.ctrlKey
+  if (!event.shiftKey && !toggle) return null
+  return { range: event.shiftKey, toggle }
 }
 
 /** One of the user's tab groups on the strip, as the tab menu lists it. */
@@ -161,6 +191,16 @@ interface TabItemProps {
   onSplitWith?: (tabId: string) => void
   onUnsplitTab?: (tabId: string) => void
   onToggleSplitTabOrientation?: (tabId: string) => void
+  /** Selected with other tabs (Shift/⌘-click): highlighted, and its menu
+   *  acts on all of them. */
+  selected?: boolean
+  /** The strip's selected entries in strip order, while this tab is one of
+   *  two or more (its menu is then `selectionMenu`'s). */
+  selection?: readonly string[]
+  selectionMenu?: TabSelectionMenu
+  /** A click with Shift, ⌘ or Ctrl: changes the selection instead of
+   *  switching. Omitted, such a click switches like any other. */
+  onSelectGesture?: (tabId: string, gesture: TabSelectGesture) => void
 }
 
 export const TabItem = memo(function TabItem({
@@ -209,6 +249,10 @@ export const TabItem = memo(function TabItem({
   onSplitWith,
   onUnsplitTab,
   onToggleSplitTabOrientation,
+  selected = false,
+  selection,
+  selectionMenu,
+  onSelectGesture,
 }: TabItemProps) {
   const t = useTranslations("Folder.tabs")
   const tSidebar = useTranslations("Folder.sidebar")
@@ -240,15 +284,33 @@ export const TabItem = memo(function TabItem({
       ? `${baseTooltip}\n${dragDisabledHint}`
       : baseTooltip
 
-  const handleClick = useCallback(() => {
-    onSwitch(tab.id)
-  }, [onSwitch, tab.id])
+  const handleClick = useCallback(
+    (event: ReactMouseEvent) => {
+      const gesture = onSelectGesture ? selectGestureOf(event) : null
+      if (gesture) {
+        // The keyboard stays on the strip: Escape and Shift+arrows go on
+        // from here.
+        if (event.currentTarget instanceof HTMLElement) {
+          event.currentTarget.focus({ preventScroll: true })
+        }
+        onSelectGesture?.(tab.id, gesture)
+        return
+      }
+      onSwitch(tab.id)
+    },
+    [onSelectGesture, onSwitch, tab.id]
+  )
 
-  const handleDoubleClick = useCallback(() => {
-    if (!tab.isPinned) {
-      onPin(tab.id)
-    }
-  }, [onPin, tab.id, tab.isPinned])
+  const handleDoubleClick = useCallback(
+    (event: ReactMouseEvent) => {
+      // Two quick Shift/⌘-clicks select; they keep no preview open.
+      if (onSelectGesture && selectGestureOf(event)) return
+      if (!tab.isPinned) {
+        onPin(tab.id)
+      }
+    },
+    [onPin, onSelectGesture, tab.id, tab.isPinned]
+  )
 
   const handleClose = useCallback(() => {
     onClose(tab.id)
@@ -326,6 +388,14 @@ export const TabItem = memo(function TabItem({
       (groupMenu?.groups ?? []).filter((group) => group.id !== manualGroupId),
     [groupMenu, manualGroupId]
   )
+  const keepFocusOnClose = useCallback(() => {
+    keepFocusRef.current = true
+  }, [])
+  // Opened on one of several selected tabs: the menu acts on all of them.
+  const multiSelection =
+    selected && selectionMenu && selection && selection.length >= 2
+      ? selection
+      : null
 
   return (
     <div
@@ -337,6 +407,7 @@ export const TabItem = memo(function TabItem({
       data-active={embedded && isActive ? "true" : undefined}
       data-adjacent-active={embedded ? adjacentActive : undefined}
       data-anchored={anchored ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
       data-split-tab={splitPartner ? splitPartner.id : undefined}
       className={cn(
         "relative",
@@ -417,15 +488,26 @@ export const TabItem = memo(function TabItem({
                     isActive
                       ? "bg-background ws-transparent-bg text-foreground"
                       : "isolate browser-tab-hover text-muted-foreground hover:text-foreground ws-strip-line",
+                    // Its selection mark paints between its fill and label.
+                    isActive && selected && "isolate",
+                    !isActive && selected && "text-foreground",
                   ]
                 : [
                     "shrink-0 rounded-full px-3 hover:bg-primary/8",
                     isActive
                       ? "bg-primary/10 text-foreground"
                       : "text-muted-foreground",
+                    selected && "isolate",
                   ]
             )}
           >
+            {selected && (
+              <span
+                aria-hidden
+                data-tab-selection-mark
+                className="tab-selection-mark"
+              />
+            )}
             {accentStyle && (
               // Group color along the top edge (folder or status band), like a
               // browser's tab-group underline. `folder-title-tint` resolves the
@@ -572,198 +654,216 @@ export const TabItem = memo(function TabItem({
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent onCloseAutoFocus={handleMenuCloseFocus}>
-          {onSetAnchored && (
-            <ContextMenuItem
-              data-tab-pin-toggle
-              onSelect={handleToggleAnchored}
-            >
-              {anchored ? t("unpinTab") : t("pinTab")}
-            </ContextMenuItem>
-          )}
-          {/* Sorted strips don't drag; this makes the order on screen the
-              manual one so they do. */}
-          {onSwitchToManualOrder && (
-            <ContextMenuItem
-              data-tab-keep-order
-              onSelect={onSwitchToManualOrder}
-            >
-              {t("switchToManualOrder")}
-            </ContextMenuItem>
-          )}
-          {/* The user's tab groups, as in a browser: a new group, one of the
-              strip's groups, or out of its own. */}
-          {groupMenu && (
+          {multiSelection && selectionMenu ? (
+            <TabSelectionMenuItems
+              tabIds={multiSelection}
+              menu={selectionMenu}
+              groups={groupMenu?.groups ?? []}
+              onBeforeNewGroup={keepFocusOnClose}
+            />
+          ) : (
             <>
-              <ContextMenuItem data-tab-new-group onSelect={handleNewGroup}>
-                {t("addToNewGroup")}
-              </ContextMenuItem>
-              {joinableGroups.length > 0 && (
-                <ContextMenuSub>
-                  <ContextMenuSubTrigger data-tab-add-to-group>
-                    {t("addToGroup")}
-                  </ContextMenuSubTrigger>
-                  <ContextMenuSubContent>
-                    {joinableGroups.map((group) => (
-                      <ContextMenuItem
-                        key={group.id}
-                        data-tab-group-option={group.id}
-                        onSelect={() =>
-                          groupMenu.onAddToGroup(tab.id, group.id)
-                        }
-                      >
-                        <span
-                          aria-hidden
-                          className="manual-group-chip size-2.5 shrink-0 rounded-full"
-                          style={manualGroupTintVars(group.color)}
-                        />
-                        <span className="max-w-48 truncate">
-                          {group.name || t("unnamedGroup")}
-                        </span>
-                      </ContextMenuItem>
-                    ))}
-                  </ContextMenuSubContent>
-                </ContextMenuSub>
-              )}
-              {manualGroupId != null && (
+              {onSetAnchored && (
                 <ContextMenuItem
-                  data-tab-remove-from-group
-                  onSelect={handleRemoveFromGroup}
+                  data-tab-pin-toggle
+                  onSelect={handleToggleAnchored}
                 >
-                  {t("removeFromGroup")}
+                  {anchored ? t("unpinTab") : t("pinTab")}
                 </ContextMenuItem>
               )}
-            </>
-          )}
-          {(onSetAnchored || onSwitchToManualOrder || groupMenu) && (
-            <ContextMenuSeparator />
-          )}
-          <ContextMenuItem onSelect={handleClose}>{t("close")}</ContextMenuItem>
-          <ContextMenuItem onSelect={handleCloseOthers}>
-            {t("closeOthers")}
-          </ContextMenuItem>
-          {onCloseToRight && (
-            <ContextMenuItem
-              data-tab-close-right
-              disabled={!canCloseToRight}
-              onSelect={handleCloseToRight}
-            >
-              {t("closeToRight")}
-            </ContextMenuItem>
-          )}
-          <ContextMenuSeparator />
-          <TabWindowMenuItems tabId={tab.id} isSplit={splitPartner != null} />
-          {/* The session's own actions, the very ones its sidebar row
+              {/* Sorted strips don't drag; this makes the order on screen the
+              manual one so they do. */}
+              {onSwitchToManualOrder && (
+                <ContextMenuItem
+                  data-tab-keep-order
+                  onSelect={onSwitchToManualOrder}
+                >
+                  {t("switchToManualOrder")}
+                </ContextMenuItem>
+              )}
+              {/* The user's tab groups, as in a browser: a new group, one of the
+              strip's groups, or out of its own. */}
+              {groupMenu && (
+                <>
+                  <ContextMenuItem data-tab-new-group onSelect={handleNewGroup}>
+                    {t("addToNewGroup")}
+                  </ContextMenuItem>
+                  {joinableGroups.length > 0 && (
+                    <ContextMenuSub>
+                      <ContextMenuSubTrigger data-tab-add-to-group>
+                        {t("addToGroup")}
+                      </ContextMenuSubTrigger>
+                      <ContextMenuSubContent>
+                        {joinableGroups.map((group) => (
+                          <ContextMenuItem
+                            key={group.id}
+                            data-tab-group-option={group.id}
+                            onSelect={() =>
+                              groupMenu.onAddToGroup(tab.id, group.id)
+                            }
+                          >
+                            <span
+                              aria-hidden
+                              className="manual-group-chip size-2.5 shrink-0 rounded-full"
+                              style={manualGroupTintVars(group.color)}
+                            />
+                            <span className="max-w-48 truncate">
+                              {group.name || t("unnamedGroup")}
+                            </span>
+                          </ContextMenuItem>
+                        ))}
+                      </ContextMenuSubContent>
+                    </ContextMenuSub>
+                  )}
+                  {manualGroupId != null && (
+                    <ContextMenuItem
+                      data-tab-remove-from-group
+                      onSelect={handleRemoveFromGroup}
+                    >
+                      {t("removeFromGroup")}
+                    </ContextMenuItem>
+                  )}
+                </>
+              )}
+              {(onSetAnchored || onSwitchToManualOrder || groupMenu) && (
+                <ContextMenuSeparator />
+              )}
+              <ContextMenuItem onSelect={handleClose}>
+                {t("close")}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={handleCloseOthers}>
+                {t("closeOthers")}
+              </ContextMenuItem>
+              {onCloseToRight && (
+                <ContextMenuItem
+                  data-tab-close-right
+                  disabled={!canCloseToRight}
+                  onSelect={handleCloseToRight}
+                >
+                  {t("closeToRight")}
+                </ContextMenuItem>
+              )}
+              <ContextMenuSeparator />
+              <TabWindowMenuItems
+                tabId={tab.id}
+                isSplit={splitPartner != null}
+              />
+              {/* The session's own actions, the very ones its sidebar row
               offers (rename, fork, move, continue in another agent, pin,
               critical, Talk, details, status, delete…). A draft has no
               session yet, and a sub-agent's thread is no session row. */}
-          {menuConversationId != null && (
-            <TabSessionActions
-              conversationId={menuConversationId}
-              onOpenConversations={onOpenConversations}
-            />
-          )}
-          {/* One tab, two sessions: "Split with…" picks the session for its
+              {menuConversationId != null && (
+                <TabSessionActions
+                  conversationId={menuConversationId}
+                  onOpenConversations={onOpenConversations}
+                />
+              )}
+              {/* One tab, two sessions: "Split with…" picks the session for its
               second pane (the same switcher as ⌘K); on a split tab it changes
               that pane, and the rest act on the pair. */}
-          {onSplitWith && (
-            <ContextMenuItem data-split-with onSelect={handleSplitWith}>
-              {splitPartner ? t("changeSecondPane") : t("splitWith")}
-            </ContextMenuItem>
-          )}
-          {splitPartner && onToggleSplitTabOrientation && (
-            <ContextMenuItem
-              data-split-tab-orientation
-              onSelect={handleToggleSplitTabOrientation}
-            >
-              {splitOrientation === "column"
-                ? t("panesSideBySide")
-                : t("stackPanes")}
-            </ContextMenuItem>
-          )}
-          {splitPartner && onUnsplitTab && (
-            <ContextMenuItem data-unsplit-tab onSelect={handleUnsplitTab}>
-              {t("unsplitTab")}
-            </ContextMenuItem>
-          )}
-          {(onSplitWith || (splitPartner && onUnsplitTab)) && (
-            <ContextMenuSeparator />
-          )}
-          {/* IDEA-style split-group vocabulary. Plain "Split" seeds the new
-              group with a fresh draft (a conversation can't be open in two
-              groups at once), "Split and Move" relocates this tab. */}
-          <ContextMenuItem onSelect={handleSplitRight}>
-            {t("splitRight")}
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={handleSplitDown}>
-            {t("splitDown")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={!canSplitMove}
-            onSelect={handleSplitMoveRight}
-          >
-            {t("splitAndMoveRight")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={!canSplitMove}
-            onSelect={handleSplitMoveDown}
-          >
-            {t("splitAndMoveDown")}
-          </ContextMenuItem>
-          {isSplit && (
-            <>
-              {/* Move affordances only — `moveTargets` still drives the
-                  "Unsplit All" gate below, so a draft keeps every
-                  group-management item. */}
-              {canMoveToGroup &&
-                (moveTargets.length === 1 ? (
-                  <ContextMenuItem onSelect={handleMoveToOpposite}>
-                    {t("moveToOppositeGroup")}
-                  </ContextMenuItem>
-                ) : (
-                  <ContextMenuSub>
-                    <ContextMenuSubTrigger>
-                      {t("moveToGroup")}
-                    </ContextMenuSubTrigger>
-                    <ContextMenuSubContent>
-                      {moveTargets.map((target) => (
-                        <ContextMenuItem
-                          key={target.groupId}
-                          onSelect={() => onMoveToGroup(tab.id, target.groupId)}
-                        >
-                          <span className="shrink-0">
-                            {t("groupLabel", { index: target.index })}
-                          </span>
-                          {target.title && (
-                            <span className="max-w-40 truncate text-muted-foreground">
-                              {target.title}
-                            </span>
-                          )}
-                        </ContextMenuItem>
-                      ))}
-                    </ContextMenuSubContent>
-                  </ContextMenuSub>
-                ))}
-              <ContextMenuItem onSelect={onToggleSplitOrientation}>
-                {t("changeSplitterOrientation")}
-              </ContextMenuItem>
-              <ContextMenuItem onSelect={onUnsplit}>
-                {t("unsplit")}
-              </ContextMenuItem>
-              {moveTargets.length >= 2 && (
-                <ContextMenuItem onSelect={onUnsplitAll}>
-                  {t("unsplitAll")}
+              {onSplitWith && (
+                <ContextMenuItem data-split-with onSelect={handleSplitWith}>
+                  {splitPartner ? t("changeSecondPane") : t("splitWith")}
                 </ContextMenuItem>
               )}
+              {splitPartner && onToggleSplitTabOrientation && (
+                <ContextMenuItem
+                  data-split-tab-orientation
+                  onSelect={handleToggleSplitTabOrientation}
+                >
+                  {splitOrientation === "column"
+                    ? t("panesSideBySide")
+                    : t("stackPanes")}
+                </ContextMenuItem>
+              )}
+              {splitPartner && onUnsplitTab && (
+                <ContextMenuItem data-unsplit-tab onSelect={handleUnsplitTab}>
+                  {t("unsplitTab")}
+                </ContextMenuItem>
+              )}
+              {(onSplitWith || (splitPartner && onUnsplitTab)) && (
+                <ContextMenuSeparator />
+              )}
+              {/* IDEA-style split-group vocabulary. Plain "Split" seeds the new
+              group with a fresh draft (a conversation can't be open in two
+              groups at once), "Split and Move" relocates this tab. */}
+              <ContextMenuItem onSelect={handleSplitRight}>
+                {t("splitRight")}
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={handleSplitDown}>
+                {t("splitDown")}
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={!canSplitMove}
+                onSelect={handleSplitMoveRight}
+              >
+                {t("splitAndMoveRight")}
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={!canSplitMove}
+                onSelect={handleSplitMoveDown}
+              >
+                {t("splitAndMoveDown")}
+              </ContextMenuItem>
+              {isSplit && (
+                <>
+                  {/* Move affordances only — `moveTargets` still drives the
+                  "Unsplit All" gate below, so a draft keeps every
+                  group-management item. */}
+                  {canMoveToGroup &&
+                    (moveTargets.length === 1 ? (
+                      <ContextMenuItem onSelect={handleMoveToOpposite}>
+                        {t("moveToOppositeGroup")}
+                      </ContextMenuItem>
+                    ) : (
+                      <ContextMenuSub>
+                        <ContextMenuSubTrigger>
+                          {t("moveToGroup")}
+                        </ContextMenuSubTrigger>
+                        <ContextMenuSubContent>
+                          {moveTargets.map((target) => (
+                            <ContextMenuItem
+                              key={target.groupId}
+                              onSelect={() =>
+                                onMoveToGroup(tab.id, target.groupId)
+                              }
+                            >
+                              <span className="shrink-0">
+                                {t("groupLabel", { index: target.index })}
+                              </span>
+                              {target.title && (
+                                <span className="max-w-40 truncate text-muted-foreground">
+                                  {target.title}
+                                </span>
+                              )}
+                            </ContextMenuItem>
+                          ))}
+                        </ContextMenuSubContent>
+                      </ContextMenuSub>
+                    ))}
+                  <ContextMenuItem onSelect={onToggleSplitOrientation}>
+                    {t("changeSplitterOrientation")}
+                  </ContextMenuItem>
+                  <ContextMenuItem onSelect={onUnsplit}>
+                    {t("unsplit")}
+                  </ContextMenuItem>
+                  {moveTargets.length >= 2 && (
+                    <ContextMenuItem onSelect={onUnsplitAll}>
+                      {t("unsplitAll")}
+                    </ContextMenuItem>
+                  )}
+                </>
+              )}
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={onToggleTile}>
+                {isTileMode ? t("untileDisplay") : t("tileDisplay")}
+              </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={onCloseAll}>
+                {t("closeAll")}
+              </ContextMenuItem>
             </>
           )}
-          <ContextMenuSeparator />
-          <ContextMenuItem onSelect={onToggleTile}>
-            {isTileMode ? t("untileDisplay") : t("tileDisplay")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem onSelect={onCloseAll}>
-            {t("closeAll")}
-          </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
     </div>
@@ -867,7 +967,8 @@ function SplitPaneSegment({
     <span
       data-split-pane-segment={tab.id}
       onClick={(event) => {
-        if (!onFocus) return
+        // Shift/⌘-click selects the split tab, as on its first half.
+        if (!onFocus || selectGestureOf(event)) return
         event.stopPropagation()
         onFocus(tab.id)
       }}

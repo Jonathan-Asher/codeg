@@ -98,6 +98,7 @@ import {
   withoutSplitTab,
   type SplitTabs,
 } from "@/lib/split-tabs"
+import { sameSelection } from "@/lib/tab-selection"
 import {
   NO_MANUAL_GROUPS,
   newManualGroupId,
@@ -374,6 +375,14 @@ export interface TabStoreState {
     overGroupId: string | null
     splitOver?: string | null
   } | null
+  /**
+   * The tabs selected together on a strip (Shift/⌘-click, see
+   * `lib/tab-selection`): strip entries (a split tab by its first pane), the
+   * strip's tab in front among them, or empty. Per window and never
+   * persisted: a new tab in front, a closed tab and another tab set (a space
+   * switched in) clear it.
+   */
+  selectedTabIds: string[]
   childSummaries: Map<number, DbConversationSummary>
   /**
    * Derived from `rawTabs` × `conversations` × `childSummaries`: tab titles and
@@ -446,8 +455,17 @@ export interface TabStoreState {
     conversationId: number,
     agentType: AgentType
   ) => void
-  /** Closes the rest of the tab's group, except the pinned tabs. */
-  closeOtherTabs: (tabId: string) => void
+  /** Closes the rest of the tab's group, except the pinned tabs (and the
+   *  strip entries in `keep`: the other tabs selected with it). */
+  closeOtherTabs: (tabId: string, opts?: { keep?: readonly string[] }) => void
+  /** Close several strip entries at once (a split tab closes as one). The
+   *  tab in front goes last, so it hands over to a tab that stays. */
+  closeTabs: (tabIds: readonly string[]) => void
+  /** ⌘W with tabs selected: closes them. False when none are. */
+  closeSelectedTabs: () => boolean
+  /** Replace the strip's selection (`selectedTabIds`). */
+  setTabSelection: (tabIds: readonly string[]) => void
+  clearTabSelection: () => void
   /**
    * "Close to the Right": closes the tabs listed after `tabId` in `shownOrder`
    * (the strip's display order, which only the strip knows: it depends on the
@@ -466,6 +484,10 @@ export interface TabStoreState {
    * the first of the rest. Pinning also keeps it open (`isPinned`).
    */
   setTabAnchored: (tabId: string, anchored: boolean) => void
+  /** `setTabAnchored` for several strip entries (in strip order), which keep
+   *  their order: pinned after the pinned tabs, unpinned at the start of the
+   *  rest. */
+  setTabsAnchored: (tabIds: readonly string[], anchored: boolean) => void
   toggleGroupTile: (groupId: string) => void
   splitTab: (
     tabId: string,
@@ -649,11 +671,14 @@ export interface TabStoreState {
    * A drop on the strip, in one write: the strip's new order (`ordered`, its
    * tabs with every split tab's second pane after its first; omitted = the
    * order stays), and the dropped tab's pin and group (omitted = unchanged).
+   * `tabIds`: every strip entry dropped (selected tabs dragged together),
+   * which all take that pin and group; omitted = `tabId` alone.
    */
   commitTabStripDrop: (drop: {
     stripGroupId?: string
     ordered?: readonly TabItem[]
     tabId: string
+    tabIds?: readonly string[]
     anchored?: boolean
     manualGroupId?: string | null
   }) => void
@@ -2580,6 +2605,7 @@ function initialTabState() {
     splitTabs: NO_SPLIT_TABS,
     manualGroups: NO_MANUAL_GROUPS,
     tabDrag: null as TabStoreState["tabDrag"],
+    selectedTabIds: [] as string[],
     childSummaries: new Map<number, DbConversationSummary>(),
     tabs: [] as TabItemInternal[],
     reseedTick: 0,
@@ -3013,7 +3039,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     get().closeTab(target.id, { recordForReopen: false })
   },
 
-  closeOtherTabs: (tabId) => {
+  closeOtherTabs: (tabId, opts) => {
     const prevState = get()
     const target = prevState.rawTabs.find((tab) => tab.id === tabId)
     if (!target) return
@@ -3022,21 +3048,22 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     // in a browser.
     const { groupOf, groupLayout } = prevState
     const targetGroup = groupOfTab(groupOf, groupLayout, tabId)
-    // A split tab's other pane is part of the tab, not one of the others.
-    const otherPane = splitTabOtherPane(prevState.splitTabs, tabId)
+    // A split tab's other pane is part of the tab, not one of the others;
+    // so are the tabs selected with it, with theirs.
+    const kept = new Set(
+      [tabId, ...(opts?.keep ?? [])].flatMap((id) =>
+        splitTabPanes(prevState.splitTabs, id)
+      )
+    )
     const keep =
       groupLayout.type === "group"
         ? prevState.rawTabs.filter(
             (tab) =>
-              tab.id === tabId ||
-              tab.id === otherPane ||
-              !isTabInScope(tab) ||
-              tab.isAnchored === true
+              kept.has(tab.id) || !isTabInScope(tab) || tab.isAnchored === true
           )
         : prevState.rawTabs.filter(
             (tab) =>
-              tab.id === tabId ||
-              tab.id === otherPane ||
+              kept.has(tab.id) ||
               !isTabInScope(tab) ||
               tab.isAnchored === true ||
               groupOfTab(groupOf, groupLayout, tab.id) !== targetGroup
@@ -3056,6 +3083,43 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
     set({ rawTabs: keep, activeTabId: tabId })
     recomputeTabs()
+  },
+
+  closeTabs: (tabIds) => {
+    const st = get()
+    const open = new Set(st.rawTabs.map((tab) => tab.id))
+    const entries = [
+      ...new Set(tabIds.map((id) => splitTabHostOf(st.splitTabs, id) ?? id)),
+    ].filter((id) => open.has(id))
+    if (entries.length === 0) return
+    if (st.selectedTabIds.length > 0) set({ selectedTabIds: [] })
+    const front =
+      st.activeTabId != null
+        ? (splitTabHostOf(st.splitTabs, st.activeTabId) ?? st.activeTabId)
+        : null
+    // One close each (a reopen entry per tab, the last closed reopening
+    // first), the tab in front last: it then picks its neighbour among the
+    // tabs that stay, and the view switches once.
+    for (const id of entries) {
+      if (id !== front) get().closeSplitTab(id)
+    }
+    if (front != null && entries.includes(front)) get().closeSplitTab(front)
+  },
+
+  closeSelectedTabs: () => {
+    const selected = get().selectedTabIds
+    if (selected.length === 0) return false
+    get().closeTabs(selected)
+    return true
+  },
+
+  setTabSelection: (tabIds) => {
+    if (sameSelection(get().selectedTabIds, tabIds)) return
+    set({ selectedTabIds: [...tabIds] })
+  },
+
+  clearTabSelection: () => {
+    if (get().selectedTabIds.length > 0) set({ selectedTabIds: [] })
   },
 
   closeTabsToRight: (tabId, shownOrder) => {
@@ -3232,6 +3296,14 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     }
     set({ rawTabs })
     recomputeTabs()
+  },
+
+  setTabsAnchored: (tabIds, anchored) => {
+    // One at a time, each where a browser puts it: a pinned tab after the
+    // pinned ones (so in order), an unpinned one at the start of the rest (so
+    // the last first).
+    const ordered = anchored ? tabIds : [...tabIds].reverse()
+    for (const id of ordered) get().setTabAnchored(id, anchored)
   },
 
   toggleGroupTile: (groupId) => {
@@ -3793,7 +3865,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       )
       if (next) rawTabs = next
     }
-    const panes = splitTabPanes(st.splitTabs, drop.tabId)
+    const panes = (drop.tabIds ?? [drop.tabId]).flatMap((id) =>
+      splitTabPanes(st.splitTabs, id)
+    )
     const anchored = drop.anchored
     if (anchored != null) {
       const pane = new Set(panes)
@@ -5344,6 +5418,28 @@ useTabStore.subscribe((state, prev) => {
   }
 })
 
+// The tab selection lives with its anchor, the tab in front: selecting never
+// switches tabs, so a new tab in front means a new start (a plain click, a
+// shortcut, a session opened). A closed tab, or one that became a split tab's
+// second pane, leaves it; one tab left is no selection.
+useTabStore.subscribe((state, prev) => {
+  const selected = state.selectedTabIds
+  if (selected.length === 0) return
+  if (state.activeTabId !== prev.activeTabId) {
+    useTabStore.setState({ selectedTabIds: [] })
+    return
+  }
+  if (state.rawTabs === prev.rawTabs && state.splitTabs === prev.splitTabs) {
+    return
+  }
+  const open = new Set(state.rawTabs.map((tab) => tab.id))
+  const kept = selected.filter(
+    (id) => open.has(id) && (splitTabHostOf(state.splitTabs, id) ?? id) === id
+  )
+  if (kept.length === selected.length) return
+  useTabStore.setState({ selectedTabIds: kept.length >= 2 ? kept : [] })
+})
+
 // Recompute `tabs` whenever the app-workspace `conversations` list changes (any
 // agent's turn start/stop): titles/status decorate from it. Reference reuse in
 // recomputeTabs keeps the array stable when no open tab is affected.
@@ -5370,6 +5466,11 @@ export function useTabActions() {
       closeTab: s.closeTab,
       closeConversationTab: s.closeConversationTab,
       closeOtherTabs: s.closeOtherTabs,
+      closeTabs: s.closeTabs,
+      closeSelectedTabs: s.closeSelectedTabs,
+      setTabSelection: s.setTabSelection,
+      clearTabSelection: s.clearTabSelection,
+      setTabsAnchored: s.setTabsAnchored,
       closeTabsToRight: s.closeTabsToRight,
       closeAllTabs: s.closeAllTabs,
       closeTabsByFolder: s.closeTabsByFolder,

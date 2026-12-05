@@ -45,6 +45,10 @@ import { tabDropBadge, type TabDropBadgeContent } from "./tab-drop-badge"
  * the WINDOW it is the tear-off handler's (`lib/tab-tear-off`), when one is
  * registered.
  *
+ * A tab lifted with others selected (`alongWith`) takes them along: they stay
+ * in place, dimmed, while it moves, and the drop (or the tear-off) gets them
+ * all. The lifted tab alone is planned; the strip puts the rest beside it.
+ *
  * In the desktop app a frame never waits on the app: "outside the window" is
  * read from the pointer against the viewport measured at the start, the
  * tear-off handler is asked once each time the pointer goes past the edge,
@@ -64,10 +68,21 @@ export interface StripDragModel {
   rules: StripDragRules
   /** What a press on slot `index` lifts; null: it doesn't drag. */
   liftAt: (index: number) => StripLift | null
+  /** The other slots a TAB lifted at `index` takes along (the tabs selected
+   *  with it), by index; null or empty: it goes alone. */
+  alongWith?: (index: number) => readonly number[] | null
 }
 
 export type StripDrop =
-  | { kind: "tab"; slot: StripSlot; rest: StripSlot[]; plan: TabDragPlan }
+  | {
+      kind: "tab"
+      slot: StripSlot
+      rest: StripSlot[]
+      plan: TabDragPlan
+      /** The selected tabs dragged with it, in strip order (still among
+       *  `rest`); empty for a tab on its own. */
+      along: StripSlot[]
+    }
   | {
       kind: "run"
       slot: StripSlot
@@ -113,7 +128,10 @@ export interface StripDragOptions<T> {
   external?: StripExternalTargets<T>
   /** What a drop outside the window would hand the tear-off handler. */
   tearOffRequest?: (
-    drop: Pick<StripDrop, "kind" | "slot"> & { count: number },
+    drop: Pick<StripDrop, "kind" | "slot"> & {
+      count: number
+      along: readonly StripSlot[]
+    },
     point: {
       clientX: number
       clientY: number
@@ -164,6 +182,8 @@ interface Drag {
   from: number
   count: number
   lift: StripLift
+  /** The slots taken along (see `StripDragModel.alongWith`). */
+  along: number[]
   els: HTMLElement[]
   boxes: SlotBox[]
   liftedLeft: number
@@ -253,6 +273,7 @@ class StripDragController<T> {
         slot,
         rest,
         plan: planTabDrag(slots, drag.boxes, drag.from, left, rules),
+        along: drag.along.map((i) => slots[i]),
       }
     }
     return {
@@ -297,6 +318,7 @@ class StripDragController<T> {
         kind: drag.lift.kind === "tab" ? "tab" : "run",
         slot: drag.model.slots[drag.from],
         count: drag.count,
+        along: drag.along.map((i) => drag.model.slots[i]),
       },
       {
         clientX: press.x,
@@ -323,11 +345,16 @@ class StripDragController<T> {
     // Off the strip, over the window: what is under the pointer (another
     // split group, a view to split). Hit-tested before this frame writes
     // anything, so it reads the layout the last frame left instead of forcing
-    // a style pass over what was just moved.
+    // a style pass over what was just moved. A tab with others selected
+    // stays on its strip (or leaves the window with them).
     const slot = drag.model.slots[drag.from]
     const external = opts.external
     const overExternal =
-      offStrip && !outside && drag.lift.kind === "tab" && external != null
+      offStrip &&
+      !outside &&
+      drag.lift.kind === "tab" &&
+      drag.along.length === 0 &&
+      external != null
     const target = overExternal ? external.resolve(slot, x, y) : null
 
     // Near an end of a strip that scrolls, scroll it.
@@ -413,9 +440,12 @@ class StripDragController<T> {
       }
     }
 
-    // What the drop would do, beside the lifted tab.
+    // What the drop would do, beside the lifted tab (and, with others
+    // selected, how many go).
     const badge =
-      drop && drop.plan.changed && opts.describe ? opts.describe(drop) : null
+      drop && (drop.plan.changed || drag.along.length > 0) && opts.describe
+        ? opts.describe(drop)
+        : null
     tabDropBadge.set(badge)
     if (badge) {
       tabDropBadge.move(
@@ -480,6 +510,7 @@ class StripDragController<T> {
       el.style.opacity = ""
       el.removeAttribute("data-strip-lifted")
       el.removeAttribute("data-drag-blocked")
+      el.removeAttribute("data-strip-along")
     }
   }
 
@@ -594,6 +625,8 @@ class StripDragController<T> {
         /* already released */
       }
     }
+    // The tabs taken along are no longer waiting: undimmed before they glide.
+    for (const i of drag.along) drag.els[i].removeAttribute("data-strip-along")
     if (commit) suppressNextClick(strip)
     let result: TabDragResult = "back"
     try {
@@ -630,7 +663,11 @@ class StripDragController<T> {
     }
     endExternal(opts)
     const drop = commit && !drag.offStrip ? drag.lastDrop : null
-    if (drop && drop.plan.changed) {
+    // Tabs taken along gather by the lifted one even where it started.
+    if (
+      drop &&
+      (drop.plan.changed || (drop.kind === "tab" && drop.along.length > 0))
+    ) {
       this.commitWithGlide(drag, () => opts.onDrop(drop))
       return "reorder"
     }
@@ -649,6 +686,12 @@ class StripDragController<T> {
     const lift = from >= 0 ? model.liftAt(from) : null
     if (!lift) return false
     const count = lift.kind === "run" ? lift.count : 1
+    const along =
+      lift.kind === "tab"
+        ? (model.alongWith?.(from) ?? []).filter(
+            (i) => i !== from && i >= 0 && i < model.slots.length
+          )
+        : []
     const byKey = new Map<string, HTMLElement>()
     for (const el of strip.querySelectorAll<HTMLElement>("[data-strip-slot]")) {
       byKey.set(el.dataset.stripSlot ?? "", el)
@@ -690,11 +733,13 @@ class StripDragController<T> {
         el.style.zIndex = ""
       }
     })
+    for (const i of along) els[i].setAttribute("data-strip-along", "")
     press.drag = {
       model,
       from,
       count,
       lift,
+      along,
       els,
       boxes,
       liftedLeft: boxes[from].left,

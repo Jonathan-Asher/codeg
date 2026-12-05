@@ -317,6 +317,37 @@ describe("making room and writing the drop", () => {
     ).toBe(tabs)
   })
 
+  it("anchors where a moved tab was: before a run it leads, or before one of the others moving", () => {
+    const tabs = ["a", "b", "c", "d", "e"].map((id) => ({ id }))
+    const ids = (list: readonly { id: string }[]) => list.map((t) => t.id)
+    // A group's first tab dropped before its own chip stays where it is
+    // (out of the group), not at the end.
+    expect(
+      orderAfterDrop(tabs, ["b"], { before: "run", runKey: "g" }, () => "b")
+    ).toBe(tabs)
+    // Selected tabs dragged together, the gap next to one of them.
+    expect(
+      ids(
+        orderAfterDrop(
+          tabs,
+          ["b", "d"],
+          { before: "tab", tabId: "d" },
+          () => undefined
+        )
+      )
+    ).toEqual(["a", "c", "b", "d", "e"])
+    expect(
+      ids(
+        orderAfterDrop(
+          tabs,
+          ["a", "e"],
+          { before: "tab", tabId: "c" },
+          () => undefined
+        )
+      )
+    ).toEqual(["b", "a", "e", "c", "d"])
+  })
+
   it("orders a lane with the lifted tab put in at the gap", () => {
     const { slots } = row("p:x", "p:y", "t:a", "t:b")
     expect(

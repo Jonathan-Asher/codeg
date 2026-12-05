@@ -68,6 +68,7 @@ vi.mock("@/contexts/tab-context", () => {
     tabDrag: null,
     splitTabs: {},
     manualGroups: { groups: {}, members: {} },
+    selectedTabIds: [],
   }
   return {
     useTabActions: () => ({
