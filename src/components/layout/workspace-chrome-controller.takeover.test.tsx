@@ -52,6 +52,7 @@ vi.mock("@/contexts/tab-context", () => ({
     openTab: vi.fn(),
     switchTab: vi.fn(),
     closeTab: vi.fn(),
+    closeSelectedTabs: () => false,
   }),
   useTabStore: <T,>(
     selector: (s: {
