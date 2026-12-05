@@ -641,6 +641,42 @@
         "title": "切换到第 9 个标签",
         "description": "跳转到第 9 个会话或文件标签"
       },
+      "switch_space_1": {
+        "title": "切换到第 1 个空间",
+        "description": "跳转到第 1 个空间"
+      },
+      "switch_space_2": {
+        "title": "切换到第 2 个空间",
+        "description": "跳转到第 2 个空间"
+      },
+      "switch_space_3": {
+        "title": "切换到第 3 个空间",
+        "description": "跳转到第 3 个空间"
+      },
+      "switch_space_4": {
+        "title": "切换到第 4 个空间",
+        "description": "跳转到第 4 个空间"
+      },
+      "switch_space_5": {
+        "title": "切换到第 5 个空间",
+        "description": "跳转到第 5 个空间"
+      },
+      "switch_space_6": {
+        "title": "切换到第 6 个空间",
+        "description": "跳转到第 6 个空间"
+      },
+      "switch_space_7": {
+        "title": "切换到第 7 个空间",
+        "description": "跳转到第 7 个空间"
+      },
+      "switch_space_8": {
+        "title": "切换到第 8 个空间",
+        "description": "跳转到第 8 个空间"
+      },
+      "switch_space_9": {
+        "title": "切换到第 9 个空间",
+        "description": "跳转到第 9 个空间"
+      },
       "send_message": {
         "title": "发送消息",
         "description": "在输入框中发送当前消息"

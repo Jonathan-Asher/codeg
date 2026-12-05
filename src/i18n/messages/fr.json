@@ -641,6 +641,42 @@
         "title": "Aller à l'onglet 9",
         "description": "Ouvrir l'onglet de conversation ou de fichier 9"
       },
+      "switch_space_1": {
+        "title": "Aller à l'espace 1",
+        "description": "Ouvrir l'espace 1"
+      },
+      "switch_space_2": {
+        "title": "Aller à l'espace 2",
+        "description": "Ouvrir l'espace 2"
+      },
+      "switch_space_3": {
+        "title": "Aller à l'espace 3",
+        "description": "Ouvrir l'espace 3"
+      },
+      "switch_space_4": {
+        "title": "Aller à l'espace 4",
+        "description": "Ouvrir l'espace 4"
+      },
+      "switch_space_5": {
+        "title": "Aller à l'espace 5",
+        "description": "Ouvrir l'espace 5"
+      },
+      "switch_space_6": {
+        "title": "Aller à l'espace 6",
+        "description": "Ouvrir l'espace 6"
+      },
+      "switch_space_7": {
+        "title": "Aller à l'espace 7",
+        "description": "Ouvrir l'espace 7"
+      },
+      "switch_space_8": {
+        "title": "Aller à l'espace 8",
+        "description": "Ouvrir l'espace 8"
+      },
+      "switch_space_9": {
+        "title": "Aller à l'espace 9",
+        "description": "Ouvrir l'espace 9"
+      },
       "send_message": {
         "title": "Envoyer le message",
         "description": "Envoyer le message actuel dans la zone de saisie"

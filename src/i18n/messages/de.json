@@ -641,6 +641,42 @@
         "title": "Zu Tab 9 wechseln",
         "description": "Zum 9. Konversations- oder Datei-Tab springen"
       },
+      "switch_space_1": {
+        "title": "Zu Space 1 wechseln",
+        "description": "Zum 1. Space springen"
+      },
+      "switch_space_2": {
+        "title": "Zu Space 2 wechseln",
+        "description": "Zum 2. Space springen"
+      },
+      "switch_space_3": {
+        "title": "Zu Space 3 wechseln",
+        "description": "Zum 3. Space springen"
+      },
+      "switch_space_4": {
+        "title": "Zu Space 4 wechseln",
+        "description": "Zum 4. Space springen"
+      },
+      "switch_space_5": {
+        "title": "Zu Space 5 wechseln",
+        "description": "Zum 5. Space springen"
+      },
+      "switch_space_6": {
+        "title": "Zu Space 6 wechseln",
+        "description": "Zum 6. Space springen"
+      },
+      "switch_space_7": {
+        "title": "Zu Space 7 wechseln",
+        "description": "Zum 7. Space springen"
+      },
+      "switch_space_8": {
+        "title": "Zu Space 8 wechseln",
+        "description": "Zum 8. Space springen"
+      },
+      "switch_space_9": {
+        "title": "Zu Space 9 wechseln",
+        "description": "Zum 9. Space springen"
+      },
       "send_message": {
         "title": "Nachricht senden",
         "description": "Die aktuelle Nachricht im Eingabefeld senden"

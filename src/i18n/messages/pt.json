@@ -641,6 +641,42 @@
         "title": "Ir para a aba 9",
         "description": "Saltar para a aba de conversa ou arquivo 9"
       },
+      "switch_space_1": {
+        "title": "Ir para o espaço 1",
+        "description": "Saltar para o espaço 1"
+      },
+      "switch_space_2": {
+        "title": "Ir para o espaço 2",
+        "description": "Saltar para o espaço 2"
+      },
+      "switch_space_3": {
+        "title": "Ir para o espaço 3",
+        "description": "Saltar para o espaço 3"
+      },
+      "switch_space_4": {
+        "title": "Ir para o espaço 4",
+        "description": "Saltar para o espaço 4"
+      },
+      "switch_space_5": {
+        "title": "Ir para o espaço 5",
+        "description": "Saltar para o espaço 5"
+      },
+      "switch_space_6": {
+        "title": "Ir para o espaço 6",
+        "description": "Saltar para o espaço 6"
+      },
+      "switch_space_7": {
+        "title": "Ir para o espaço 7",
+        "description": "Saltar para o espaço 7"
+      },
+      "switch_space_8": {
+        "title": "Ir para o espaço 8",
+        "description": "Saltar para o espaço 8"
+      },
+      "switch_space_9": {
+        "title": "Ir para o espaço 9",
+        "description": "Saltar para o espaço 9"
+      },
       "send_message": {
         "title": "Enviar mensagem",
         "description": "Enviar a mensagem atual na caixa de entrada"

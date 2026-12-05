@@ -1,3 +1,39 @@
+/** The platform as detected on first use; null until then. */
+let detectedMac: boolean | null = null
+/** A platform a test pinned; null reads the detected one. */
+let pinnedMac: boolean | null = null
+
+/**
+ * Whether chords are read the macOS way. There `mod` is ⌘ and `ctrl` is ⌃,
+ * two keys of their own. On Windows and Linux both name Ctrl (and `mod` also
+ * takes the Windows/Super key, as it always has).
+ *
+ * Read once from the platform the app runs on, by the same check as
+ * `detectPlatform` (`hooks/use-platform.ts`, what `useIsMac` reads); kept
+ * here rather than imported so this module stays free of the hooks, which
+ * many tests replace. Before there is a `navigator` (the static export's
+ * prerender) it answers "not macOS" without remembering it, so the page
+ * still detects the real platform once it runs in a window.
+ */
+export function isMacShortcutPlatform(): boolean {
+  if (pinnedMac !== null) return pinnedMac
+  if (detectedMac !== null) return detectedMac
+  if (typeof navigator === "undefined") return false
+  const platform = (navigator.platform ?? "").toLowerCase()
+  const userAgent = (navigator.userAgent ?? "").toLowerCase()
+  detectedMac = platform.includes("mac") || userAgent.includes("mac os")
+  return detectedMac
+}
+
+/**
+ * Tests: read chords as on macOS (`true`), as on Windows and Linux (`false`),
+ * or as detected (`null`).
+ */
+export function setShortcutPlatformForTests(mac: boolean | null): void {
+  pinnedMac = mac
+  activeBindingsCache = null
+}
+
 export type ShortcutActionId =
   | "toggle_search"
   | "switch_session_in_tab"
@@ -28,6 +64,15 @@ export type ShortcutActionId =
   | "switch_tab_7"
   | "switch_tab_8"
   | "switch_tab_9"
+  | "switch_space_1"
+  | "switch_space_2"
+  | "switch_space_3"
+  | "switch_space_4"
+  | "switch_space_5"
+  | "switch_space_6"
+  | "switch_space_7"
+  | "switch_space_8"
+  | "switch_space_9"
   | "send_message"
   | "newline_in_message"
   | "save_to_prompts"
@@ -142,6 +187,15 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: "switch_tab_7" },
   { id: "switch_tab_8" },
   { id: "switch_tab_9" },
+  { id: "switch_space_1" },
+  { id: "switch_space_2" },
+  { id: "switch_space_3" },
+  { id: "switch_space_4" },
+  { id: "switch_space_5" },
+  { id: "switch_space_6" },
+  { id: "switch_space_7" },
+  { id: "switch_space_8" },
+  { id: "switch_space_9" },
   {
     id: "send_message",
   },
@@ -214,6 +268,15 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   switch_tab_7: "workspace",
   switch_tab_8: "workspace",
   switch_tab_9: "workspace",
+  switch_space_1: "workspace",
+  switch_space_2: "workspace",
+  switch_space_3: "workspace",
+  switch_space_4: "workspace",
+  switch_space_5: "workspace",
+  switch_space_6: "workspace",
+  switch_space_7: "workspace",
+  switch_space_8: "workspace",
+  switch_space_9: "workspace",
   send_message: "composer",
   newline_in_message: "composer",
   save_to_prompts: "composer",
@@ -401,7 +464,24 @@ export function withShortcutTakenOver(
 
 export type ShortcutSettings = Record<ShortcutActionId, string>
 
-export const DEFAULT_SHORTCUTS: ShortcutSettings = {
+export const NUMBERED_SPACE_ACTION_IDS = [
+  "switch_space_1",
+  "switch_space_2",
+  "switch_space_3",
+  "switch_space_4",
+  "switch_space_5",
+  "switch_space_6",
+  "switch_space_7",
+  "switch_space_8",
+  "switch_space_9",
+] as const satisfies readonly ShortcutActionId[]
+
+type NumberedSpaceActionId = (typeof NUMBERED_SPACE_ACTION_IDS)[number]
+
+/** Every default but the space keys, which depend on the platform. */
+type SharedDefaults = Omit<ShortcutSettings, NumberedSpaceActionId>
+
+const SHARED_DEFAULT_SHORTCUTS: SharedDefaults = {
   toggle_search: "mod+k",
   // The same switcher, in its "switch this tab" mode: Enter loads the pick
   // into the tab in front. Search's own key with Shift, matched by position
@@ -485,6 +565,50 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   search_settings: "mod+f",
 }
 
+/**
+ * Jump to the Nth space of the space bar. On macOS that is ⌃1–9: ⌃ is a key
+ * of its own there, and ⌘1–9 are the tabs. Elsewhere Ctrl is what `mod`
+ * means, so Ctrl+1–9 are already the tabs and the spaces take Alt+1–9.
+ */
+function spaceDefaultShortcuts(
+  mac: boolean
+): Record<NumberedSpaceActionId, string> {
+  const modifier = mac ? "ctrl" : "alt"
+  return Object.fromEntries(
+    NUMBERED_SPACE_ACTION_IDS.map((id, index) => [
+      id,
+      `${modifier}+${index + 1}`,
+    ])
+  ) as Record<NumberedSpaceActionId, string>
+}
+
+const MAC_DEFAULT_SHORTCUTS: ShortcutSettings = {
+  ...SHARED_DEFAULT_SHORTCUTS,
+  ...spaceDefaultShortcuts(true),
+}
+
+const OTHER_DEFAULT_SHORTCUTS: ShortcutSettings = {
+  ...SHARED_DEFAULT_SHORTCUTS,
+  ...spaceDefaultShortcuts(false),
+}
+
+/** The defaults on macOS (`mac`) or on Windows and Linux. */
+export function defaultShortcutsFor(mac: boolean): ShortcutSettings {
+  return mac ? MAC_DEFAULT_SHORTCUTS : OTHER_DEFAULT_SHORTCUTS
+}
+
+/** The defaults of the platform chords are read for (`isMacShortcutPlatform`). */
+function platformDefaultShortcuts(): ShortcutSettings {
+  return defaultShortcutsFor(isMacShortcutPlatform())
+}
+
+/**
+ * This platform's defaults, as detected when the module loaded. In the app
+ * that never changes; a test that pins the platform afterwards reads
+ * `defaultShortcutsFor` instead.
+ */
+export const DEFAULT_SHORTCUTS: ShortcutSettings = platformDefaultShortcuts()
+
 export const SHORTCUTS_STORAGE_KEY = "settings:shortcuts:v1"
 export const SHORTCUTS_UPDATED_EVENT = "codeg:shortcuts-updated"
 
@@ -554,7 +678,10 @@ const NON_LATIN_SCRIPT_CHARACTER =
   /^[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]$/u
 
 export interface ParsedShortcut {
+  /** ⌘ on macOS, Ctrl elsewhere. */
   mod: boolean
+  /** The Ctrl key itself: ⌃ on macOS, the same key as `mod` elsewhere. */
+  ctrl: boolean
   alt: boolean
   shift: boolean
   key: string
@@ -617,7 +744,7 @@ function normalizeKeyToken(rawKey: string): string | null {
 }
 
 function normalizeSettings(input: unknown): ShortcutSettings {
-  const next: ShortcutSettings = { ...DEFAULT_SHORTCUTS }
+  const next: ShortcutSettings = { ...platformDefaultShortcuts() }
   if (!input || typeof input !== "object") return next
 
   const record = input as Record<string, unknown>
@@ -692,6 +819,7 @@ export function parseShortcut(rawShortcut: string): ParsedShortcut | null {
   if (!keyToken || MODIFIER_KEY_SET.has(keyToken)) return null
 
   let mod = false
+  let ctrl = false
   let alt = false
   let shift = false
   if (prefix) {
@@ -700,15 +828,22 @@ export function parseShortcut(rawShortcut: string): ParsedShortcut | null {
       .map((part) => part.trim())
       .filter(Boolean)
     for (const part of parts) {
+      // `cmd`, `command` and `meta` have always been other spellings of `mod`
+      // and still are. `ctrl` and `control` were too, until Ctrl became a key
+      // of its own: they now name Ctrl itself (⌃ on macOS). No stored binding
+      // changes meaning by it, because `normalizeShortcut` has only ever
+      // written `mod`, which is all `settings:shortcuts:v1` holds.
       if (
         part === "mod" ||
         part === "cmd" ||
         part === "command" ||
-        part === "meta" ||
-        part === "ctrl" ||
-        part === "control"
+        part === "meta"
       ) {
         mod = true
+        continue
+      }
+      if (part === "ctrl" || part === "control") {
+        ctrl = true
         continue
       }
       if (part === "alt" || part === "option") {
@@ -723,15 +858,17 @@ export function parseShortcut(rawShortcut: string): ParsedShortcut | null {
     }
   }
 
-  return { mod, alt, shift, key: keyToken }
+  return { mod, ctrl, alt, shift, key: keyToken }
 }
 
+/** One spelling per binding, modifiers in the order `mod+ctrl+alt+shift+key`. */
 export function normalizeShortcut(rawShortcut: string): string | null {
   const parsed = parseShortcut(rawShortcut)
   if (!parsed) return null
 
   const normalizedParts: string[] = []
   if (parsed.mod) normalizedParts.push("mod")
+  if (parsed.ctrl) normalizedParts.push("ctrl")
   if (parsed.alt) normalizedParts.push("alt")
   if (parsed.shift) normalizedParts.push("shift")
   normalizedParts.push(parsed.key)
@@ -800,15 +937,15 @@ function usLetterOrDigitAtCode(code: string): string | null {
 }
 
 export function readShortcutSettings(): ShortcutSettings {
-  if (typeof window === "undefined") return { ...DEFAULT_SHORTCUTS }
+  if (typeof window === "undefined") return { ...platformDefaultShortcuts() }
 
   try {
     const raw = window.localStorage.getItem(SHORTCUTS_STORAGE_KEY)
-    if (!raw) return { ...DEFAULT_SHORTCUTS }
+    if (!raw) return { ...platformDefaultShortcuts() }
     const parsed: unknown = JSON.parse(raw)
     return normalizeSettings(parsed)
   } catch {
-    return { ...DEFAULT_SHORTCUTS }
+    return { ...platformDefaultShortcuts() }
   }
 }
 
@@ -841,7 +978,15 @@ export function shortcutFromKeyboardEvent(
   }
 
   const parts: string[] = []
-  if (event.metaKey || event.ctrlKey) parts.push("mod")
+  // On macOS ⌘ and ⌃ are two keys, and a chord says which it holds. Elsewhere
+  // Ctrl is `mod`, the key every default is written with, and the
+  // Windows/Super key stands in for it as before.
+  if (isMacShortcutPlatform()) {
+    if (event.metaKey) parts.push("mod")
+    if (event.ctrlKey) parts.push("ctrl")
+  } else if (event.metaKey || event.ctrlKey) {
+    parts.push("mod")
+  }
   if (event.altKey) parts.push("alt")
   if (event.shiftKey) parts.push("shift")
   parts.push(keyToken)
@@ -937,6 +1082,51 @@ export function numberedTabIndexFromEvent(
   return null
 }
 
+/** 0-based index into the space bar of the `switch_space_N` the press fires. */
+export function numberedSpaceIndexFromEvent(
+  event: ShortcutEventLike,
+  shortcuts: Pick<ShortcutSettings, NumberedSpaceActionId>
+): number | null {
+  for (let index = 0; index < NUMBERED_SPACE_ACTION_IDS.length; index += 1) {
+    const binding = shortcuts[NUMBERED_SPACE_ACTION_IDS[index]]
+    if (binding && matchShortcutEvent(event, binding)) return index
+  }
+  return null
+}
+
+/**
+ * The physical keys a binding's `mod` and `ctrl` ask a macOS press to hold.
+ *
+ * ⌘Tab and ⌘⇧Tab belong to the macOS app switcher and never reach a window,
+ * so a `mod` binding on Tab (the next/previous tab defaults, and any ⌃Tab
+ * recorded before `ctrl` existed) has always been pressed with ⌃ there, and
+ * still is.
+ */
+function macModifierKeys(parsed: ParsedShortcut): {
+  meta: boolean
+  ctrl: boolean
+} {
+  if (parsed.mod && parsed.key === "tab") return { meta: false, ctrl: true }
+  return { meta: parsed.mod, ctrl: parsed.ctrl }
+}
+
+/** Whether the press holds exactly the ⌘/Ctrl keys the binding asks for. */
+function commandModifiersMatch(
+  event: ShortcutEventLike,
+  parsed: ParsedShortcut
+): boolean {
+  if (isMacShortcutPlatform()) {
+    const keys = macModifierKeys(parsed)
+    return event.metaKey === keys.meta && event.ctrlKey === keys.ctrl
+  }
+  // One key off macOS: `mod` and `ctrl` both ask for Ctrl. `ctrl` takes Ctrl
+  // only; `mod` has always taken the Windows/Super key too.
+  if (parsed.ctrl && !event.ctrlKey) return false
+  return event.metaKey || event.ctrlKey
+    ? parsed.mod || parsed.ctrl
+    : !parsed.mod && !parsed.ctrl
+}
+
 /**
  * How literally a press spells a binding, or 0 when it does not match at all.
  *
@@ -951,8 +1141,14 @@ export function numberedTabIndexFromEvent(
  *   - the Shift state is exactly the binding's   (+2)
  *   - the press typed the bound key itself        (+1, vs a digit-row or numpad
  *     position)
+ *   - the binding names Ctrl, which the press holds (+4)
  *
- * so 4 is a press that spells the binding outright and 1 the loosest match.
+ * so 4 is a press that spells a binding without `ctrl` outright, 8 one that
+ * spells a `ctrl` binding outright, and 1 the loosest match. The Ctrl rung is
+ * above all the others because off macOS `mod` is Ctrl too: `ctrl+1` and
+ * `mod+1` both accept Ctrl+1 there, and the binding that names the key takes
+ * it. On macOS they are ⌃1 and ⌘1, and only the Tab exception
+ * (`macModifierKeys`) lets a `mod` binding see a ⌃ press at all.
  */
 export function shortcutMatchStrength(
   event: ShortcutEventLike,
@@ -972,8 +1168,7 @@ export function shortcutMatchStrength(
     return 0
   }
 
-  const hasMod = event.metaKey || event.ctrlKey
-  if (hasMod !== parsed.mod) return 0
+  if (!commandModifiersMatch(event, parsed)) return 0
   if (event.altKey !== parsed.alt) return 0
 
   // Extra Shift is how `=` becomes `+` (and `-` becomes `_`), and on a shifted
@@ -989,10 +1184,21 @@ export function shortcutMatchStrength(
     return 0
   }
 
-  return 1 + (event.shiftKey === parsed.shift ? 2 : 0) + (matchesKey ? 1 : 0)
+  return (
+    1 +
+    (event.shiftKey === parsed.shift ? 2 : 0) +
+    (matchesKey ? 1 : 0) +
+    (parsed.ctrl ? NAMED_CTRL_STRENGTH : 0)
+  )
 }
 
 const EXACT_MATCH_STRENGTH = 4
+const NAMED_CTRL_STRENGTH = 4
+
+/** The most literally any binding can spell this press. */
+function topMatchStrength(event: ShortcutEventLike): number {
+  return EXACT_MATCH_STRENGTH + (event.ctrlKey ? NAMED_CTRL_STRENGTH : 0)
+}
 
 /**
  * The bindings in force, for `matchShortcutEvent` to weigh a tolerated match
@@ -1023,12 +1229,14 @@ function activeShortcutBindings(): string[] {
 /**
  * Does this press fire `shortcut`?
  *
- * A press that spells the binding outright always does. One that reaches it
- * only through a tolerance (see `shortcutMatchStrength`) does unless another
- * binding in force spells that press more literally; that binding takes it.
- * This is how Ctrl/Cmd+Shift+= enlarges the chat text while Ctrl/Cmd+= still
- * zooms the window, and why unbinding the chat chord hands Shift+= back to the
- * window zoom.
+ * A press that spells the binding as literally as any binding can always
+ * does. One that reaches it only through a tolerance (see
+ * `shortcutMatchStrength`) does unless another binding in force spells that
+ * press more literally; that binding takes it. This is how Ctrl/Cmd+Shift+=
+ * enlarges the chat text while Ctrl/Cmd+= still zooms the window, and why
+ * unbinding the chat chord hands Shift+= back to the window zoom. It is also
+ * how `ctrl+1` takes Ctrl+1 from `mod+1` off macOS, where the two are one
+ * chord: a `mod` binding reads Ctrl as itself, a `ctrl` binding names it.
  *
  * `rivals` defaults to the stored shortcut profile; tests pass their own.
  */
@@ -1039,7 +1247,7 @@ export function matchShortcutEvent(
 ): boolean {
   const strength = shortcutMatchStrength(event, shortcut)
   if (strength === 0) return false
-  if (strength >= EXACT_MATCH_STRENGTH) return true
+  if (strength >= topMatchStrength(event)) return true
 
   for (const rival of rivals ?? activeShortcutBindings()) {
     if (!rival || rival === shortcut) continue
@@ -1054,16 +1262,27 @@ export function matchShortcutEvent(
  * side's canonical press through the real matcher, and weigh it the way the
  * matcher does: `mod+=` and `mod+shift+=` both accept Ctrl/Cmd+Shift+=, but
  * only the Shift binding fires on it, so the two coexist. A collision is a
- * press both accept equally literally.
+ * binding's own press that the other accepts at least as literally: both
+ * fire, or the other takes it. Off macOS `mod+1` and `ctrl+1` are such a pair
+ * (Ctrl+1 goes to `ctrl+1`, and `mod+1` has no press left); on macOS they are
+ * ⌘1 and ⌃1 and coexist.
  */
 export function shortcutsConflict(a: string, b: string): boolean {
   const parsedA = parseShortcut(a)
   const parsedB = parseShortcut(b)
   if (!parsedA || !parsedB) return false
 
-  for (const event of [syntheticEvent(parsedA), syntheticEvent(parsedB)]) {
-    const strengthA = shortcutMatchStrength(event, a)
-    if (strengthA > 0 && strengthA === shortcutMatchStrength(event, b)) {
+  const probes = [
+    [a, b, parsedA],
+    [b, a, parsedB],
+  ] as const
+  for (const [own, other, parsed] of probes) {
+    const event = syntheticEvent(parsed)
+    const otherStrength = shortcutMatchStrength(event, other)
+    if (
+      otherStrength > 0 &&
+      otherStrength >= shortcutMatchStrength(event, own)
+    ) {
       return true
     }
   }
@@ -1072,10 +1291,13 @@ export function shortcutsConflict(a: string, b: string): boolean {
 
 /** The canonical event a binding describes, as the matcher would see it. */
 function syntheticEvent(parsed: ParsedShortcut): ShortcutEventLike {
+  const keys = isMacShortcutPlatform()
+    ? macModifierKeys(parsed)
+    : { meta: false, ctrl: parsed.mod || parsed.ctrl }
   return {
     key: parsed.key,
-    metaKey: parsed.mod,
-    ctrlKey: false,
+    metaKey: keys.meta,
+    ctrlKey: keys.ctrl,
     altKey: parsed.alt,
     shiftKey: parsed.shift,
     // Carry the physical key for digits so the shifted-digit-row tolerance
@@ -1084,6 +1306,52 @@ function syntheticEvent(parsed: ParsedShortcut): ShortcutEventLike {
       ? { code: `Digit${parsed.key}` }
       : {}),
   }
+}
+
+/**
+ * A Ctrl chord typed into the terminal: Ctrl held without ⌘, with focus in the
+ * terminal panel. It is the shell's (^C, ^D, and ^1… for programs that read
+ * them), so workspace bindings that hold Ctrl stand aside for it (see
+ * `withoutCtrlBindings`).
+ */
+export function isTerminalCtrlPress(
+  event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "target">
+): boolean {
+  return (
+    event.ctrlKey &&
+    !event.metaKey &&
+    event.target instanceof Element &&
+    event.target.closest('[data-terminal-panel-region="true"]') !== null
+  )
+}
+
+/**
+ * Whether a press of `shortcut` holds Ctrl as a key of its own: a `ctrl`
+ * binding, or on macOS a `mod` Tab binding (see `macModifierKeys`). Off macOS
+ * a `mod` binding does not count: every app chord there is a Ctrl chord, and
+ * Ctrl+J must still close the terminal it was pressed in.
+ */
+export function shortcutHoldsCtrl(shortcut: string): boolean {
+  const parsed = parseShortcut(shortcut)
+  if (!parsed) return false
+  return isMacShortcutPlatform() ? macModifierKeys(parsed).ctrl : parsed.ctrl
+}
+
+/**
+ * `shortcuts` with every binding that holds Ctrl unassigned: what a workspace
+ * listener reads for a Ctrl press in the terminal (`isTerminalCtrlPress`).
+ */
+export function withoutCtrlBindings<T extends Partial<ShortcutSettings>>(
+  shortcuts: T
+): T {
+  const next = { ...shortcuts }
+  for (const id of Object.keys(next) as (keyof T)[]) {
+    const binding = next[id]
+    if (typeof binding === "string" && shortcutHoldsCtrl(binding)) {
+      next[id] = "" as T[keyof T]
+    }
+  }
+  return next
 }
 
 export type ZoomShortcutAction = "in" | "out" | "reset"
@@ -1130,12 +1398,24 @@ function toKeyLabel(keyToken: string): string {
   return keyToken
 }
 
+/**
+ * The binding as the keyboard shows it. Modifiers come in the order the
+ * binding is written (`mod+ctrl+alt+shift`), so on macOS ⌘⌃⌥⇧, not Apple's
+ * ⌃⌥⇧⌘: labels across the app have always led with ⌘. Off macOS `mod` and
+ * `ctrl` are one key and show as one "Ctrl".
+ */
 export function formatShortcutLabel(shortcut: string, isMac: boolean): string {
   const parsed = parseShortcut(shortcut)
   if (!parsed) return shortcut
 
   const modifiers: string[] = []
-  if (parsed.mod) modifiers.push(isMac ? "⌘" : "Ctrl")
+  if (isMac) {
+    const keys = macModifierKeys(parsed)
+    if (keys.meta) modifiers.push("⌘")
+    if (keys.ctrl) modifiers.push("⌃")
+  } else if (parsed.mod || parsed.ctrl) {
+    modifiers.push("Ctrl")
+  }
   if (parsed.alt) modifiers.push(isMac ? "⌥" : "Alt")
   if (parsed.shift) modifiers.push(isMac ? "⇧" : "Shift")
 

@@ -641,6 +641,42 @@
         "title": "Switch to Tab 9",
         "description": "Jump to conversation or file tab 9"
       },
+      "switch_space_1": {
+        "title": "Switch to Space 1",
+        "description": "Jump to space 1"
+      },
+      "switch_space_2": {
+        "title": "Switch to Space 2",
+        "description": "Jump to space 2"
+      },
+      "switch_space_3": {
+        "title": "Switch to Space 3",
+        "description": "Jump to space 3"
+      },
+      "switch_space_4": {
+        "title": "Switch to Space 4",
+        "description": "Jump to space 4"
+      },
+      "switch_space_5": {
+        "title": "Switch to Space 5",
+        "description": "Jump to space 5"
+      },
+      "switch_space_6": {
+        "title": "Switch to Space 6",
+        "description": "Jump to space 6"
+      },
+      "switch_space_7": {
+        "title": "Switch to Space 7",
+        "description": "Jump to space 7"
+      },
+      "switch_space_8": {
+        "title": "Switch to Space 8",
+        "description": "Jump to space 8"
+      },
+      "switch_space_9": {
+        "title": "Switch to Space 9",
+        "description": "Jump to space 9"
+      },
       "send_message": {
         "title": "Send Message",
         "description": "Send the current message in the input box"
