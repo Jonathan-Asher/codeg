@@ -74,6 +74,36 @@
       "resultsLabel": "Configurações correspondentes"
     }
   },
+  "SettingsSync": {
+    "title": "Igual em todos os meus servidores",
+    "thisMac": "Este Mac",
+    "thisComputer": "Este computador",
+    "descriptionOff": "Salvo apenas em {machine}. Ative para salvar também em {others} sempre que salvar aqui.",
+    "descriptionOn": "Salvo em {machine}, e cada salvamento aqui também vai para {others}.",
+    "agentToolsNote": "Inclui Feedback ao vivo, Perguntar ao usuário e Obter informações da sessão. Os interruptores do navegador, do uso do computador e da criação pelo chat continuam por máquina.",
+    "dictationKeyLocal": "A chave de API salva em {machine} vai junto, então você a digita uma vez só.",
+    "dictationKeyRemote": "A chave salva em {machine} não pode ser lida de volta, então não é copiada sozinha. Para copiá-la, digite-a de novo aqui e salve.",
+    "copyNow": "Copiar para os outros agora",
+    "copyNowHint": "Salva em {others} o que {machine} tem agora",
+    "pending": "Ainda não copiado para {servers}.",
+    "retry": "Tentar de novo",
+    "copyingPending": "Copiando configurações que ainda não chegaram a {machine}…",
+    "targetHint": "Estas configurações são salvas em {machine}",
+    "switchLabel": "Alterar as configurações de",
+    "switchFailed": "Não foi possível abrir essas configurações: {message}",
+    "shortcutsLocalMac": "Os atalhos pertencem ao app deste Mac, não a um servidor: são os mesmos em todas as janelas dele, incluindo as dos seus servidores.",
+    "shortcutsLocalComputer": "Os atalhos pertencem ao app deste computador, não a um servidor: são os mesmos em todas as janelas dele, incluindo as dos seus servidores.",
+    "result": {
+      "ok": "{name}: salvo",
+      "partial": "{name}: salvo, exceto o que a versão antiga dele não tem",
+      "unreachable": "{name}: inacessível. Será copiado quando {name} se conectar de novo.",
+      "outdated": "{name}: uma versão antiga sem estas configurações. Será copiado quando {name} for atualizado.",
+      "unauthorized": "{name}: o token salvo foi recusado. Será copiado quando se conectar de novo.",
+      "failed": "{name}: não salvo",
+      "failedWith": "{name}: não salvo ({message})",
+      "skipped": "{name}: não copiado, porque o salvamento em {machine} falhou"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "Aparência do tema",
     "sectionDescription": "Escolha claro, escuro ou seguir o sistema. As configurações são salvas automaticamente.",

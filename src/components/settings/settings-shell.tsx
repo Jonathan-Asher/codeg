@@ -42,6 +42,8 @@ import { useIsMac } from "@/hooks/use-is-mac"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { SettingsSearch } from "@/components/settings/settings-search"
+import { SettingsTargetSwitcher } from "@/components/settings/settings-target-switcher"
+import { useSettingsTarget } from "@/hooks/use-settings-sync"
 import {
   formatShortcutLabel,
   isShortcutRecorderArmed,
@@ -184,10 +186,17 @@ export function SettingsShell({ children }: SettingsShellProps) {
   const searchInputRef = useRef<HTMLInputElement>(null)
   const { shortcuts } = useShortcutSettings()
   const searchShortcut = shortcuts.search_settings
+  // Which machine this window changes: in the window title too, so two
+  // Settings windows (this Mac's and a server's) are told apart in the
+  // window list.
+  const target = useSettingsTarget()
+  const targetName = target.kind === "web" ? "" : target.name
 
   useEffect(() => {
-    document.title = `${t("title")} - codeg`
-  }, [t])
+    document.title = targetName
+      ? `${t("title")} · ${targetName} - codeg`
+      : `${t("title")} - codeg`
+  }, [t, targetName])
 
   // A search result on another page: once that page is the one showing, go
   // to the setting (see `settings-search/reveal`).
@@ -341,6 +350,7 @@ export function SettingsShell({ children }: SettingsShellProps) {
         center={
           <div className="text-sm font-bold tracking-tight">{t("title")}</div>
         }
+        right={<SettingsTargetSwitcher pathname={normalizedPathname} />}
       />
 
       <div className="flex-1 min-h-0 flex">

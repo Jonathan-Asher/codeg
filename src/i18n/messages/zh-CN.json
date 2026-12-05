@@ -74,6 +74,36 @@
       "resultsLabel": "匹配的设置"
     }
   },
+  "SettingsSync": {
+    "title": "在我所有的服务器上保持一致",
+    "thisMac": "这台 Mac",
+    "thisComputer": "这台电脑",
+    "descriptionOff": "仅保存在{machine}上。开启后，每次在此保存时也会保存到{others}。",
+    "descriptionOn": "保存在{machine}上，并且在此的每次保存也会同步到{others}。",
+    "agentToolsNote": "包括实时反馈、向用户提问和获取会话信息。浏览器、电脑操控和从聊天创建的开关仍按机器分别设置。",
+    "dictationKeyLocal": "保存在{machine}上的 API 密钥会一并复制，只需输入一次。",
+    "dictationKeyRemote": "保存在{machine}上的密钥无法读回，因此不会自动复制。如需复制，请在此重新输入并保存。",
+    "copyNow": "立即复制到其他服务器",
+    "copyNowHint": "将{machine}当前的设置保存到{others}",
+    "pending": "尚未复制到{servers}。",
+    "retry": "重试",
+    "copyingPending": "正在复制尚未到达{machine}的设置…",
+    "targetHint": "这些设置保存在{machine}上",
+    "switchLabel": "更改以下机器的设置",
+    "switchFailed": "无法打开这些设置：{message}",
+    "shortcutsLocalMac": "快捷键属于这台 Mac 上的应用，而不是服务器：它们在应用的所有窗口中都相同，包括你的服务器窗口。",
+    "shortcutsLocalComputer": "快捷键属于这台电脑上的应用，而不是服务器：它们在应用的所有窗口中都相同，包括你的服务器窗口。",
+    "result": {
+      "ok": "{name}：已保存",
+      "partial": "{name}：已保存，但其旧版本不支持的部分除外",
+      "unreachable": "{name}：无法连接。将在{name}重新连接时复制。",
+      "outdated": "{name}：版本较旧，不支持这些设置。将在{name}更新后复制。",
+      "unauthorized": "{name}：保存的令牌被拒绝。将在重新连接后复制。",
+      "failed": "{name}：未保存",
+      "failedWith": "{name}：未保存（{message}）",
+      "skipped": "{name}：未复制，因为在{machine}上保存失败"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "主题外观",
     "sectionDescription": "选择浅色、深色或跟随系统主题，设置会自动保存。",

@@ -4401,6 +4401,10 @@ export type SettingsSection =
   | "system"
   // Desktop only: the web nav has no Web service page.
   | "web-service"
+  | "model-providers"
+  | "quick-messages"
+  | "chat-channels"
+  | "logs"
 
 interface OpenSettingsWindowOptions {
   agentType?: AgentType | null
@@ -4427,6 +4431,23 @@ export async function openSettingsWindow(
       locale,
     })
   )
+}
+
+/**
+ * Open (or focus) the Settings window of a given machine — this one
+ * (`remoteConnectionId` null) or a saved remote server — at `section`. What
+ * the machine switcher at the top of Settings calls; desktop only.
+ */
+export async function openSettingsWindowOn(
+  remoteConnectionId: number | null,
+  section?: SettingsSection
+): Promise<void> {
+  return getShellTransport().call("open_settings_window", {
+    section: section ?? null,
+    agentType: null,
+    locale: getCurrentEffectiveAppLocale(),
+    remoteConnectionId,
+  })
 }
 
 export interface OpenImportSessionsWindowOptions {

@@ -69,6 +69,7 @@ pub mod quick_messages;
 pub mod resumable_upload;
 pub mod science;
 pub mod session_info;
+pub mod settings_sync;
 pub mod side_question;
 pub mod spaces;
 pub mod system_settings;

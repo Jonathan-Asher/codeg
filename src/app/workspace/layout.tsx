@@ -42,6 +42,7 @@ import {
   ConversationStatusEventBridge,
 } from "@/contexts/app-workspace-context"
 import { AssistantsSync } from "@/stores/assistants-store"
+import { SettingsSyncOnConnect } from "@/components/settings/settings-sync-on-connect"
 import { ConversationTagsSync } from "@/stores/conversation-tags-store"
 import { ConversationTagsManagerHost } from "@/components/conversations/conversation-tags-manager"
 import { useActiveFolder } from "@/contexts/active-folder-context"
@@ -1645,6 +1646,9 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                     summary instead. */}
                 <ConversationTagsSync />
                 <AssistantsSync />
+                {/* A remote server's window: copy the synced settings it
+                    missed whenever its link comes up. */}
+                <SettingsSyncOnConnect />
                 {/* The tag manager, opened from tag pickers, folder menus and
                     the sidebar's tag filter — all popovers or menus that
                     unmount as they close, so none can host it. */}

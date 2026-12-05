@@ -74,6 +74,36 @@
       "resultsLabel": "Ajustes coincidentes"
     }
   },
+  "SettingsSync": {
+    "title": "Igual en todos mis servidores",
+    "thisMac": "Este Mac",
+    "thisComputer": "Este equipo",
+    "descriptionOff": "Guardado solo en {machine}. Actívalo para guardarlo también en {others} cada vez que guardes aquí.",
+    "descriptionOn": "Guardado en {machine}, y cada vez que guardas aquí también se guarda en {others}.",
+    "agentToolsNote": "Incluye Comentarios en vivo, Preguntar al usuario y Obtener información de sesión. Los interruptores del navegador, el uso del ordenador y la creación desde el chat siguen siendo de cada máquina.",
+    "dictationKeyLocal": "La clave de API guardada en {machine} se copia también, así que la introduces una sola vez.",
+    "dictationKeyRemote": "La clave guardada en {machine} no se puede leer de vuelta, así que no se copia sola. Para copiarla, vuelve a introducirla aquí y guarda.",
+    "copyNow": "Copiar ahora a los demás",
+    "copyNowHint": "Guarda en {others} lo que tiene ahora {machine}",
+    "pending": "Aún no se ha copiado a {servers}.",
+    "retry": "Reintentar",
+    "copyingPending": "Copiando ajustes que aún no llegaron a {machine}…",
+    "targetHint": "Estos ajustes se guardan en {machine}",
+    "switchLabel": "Cambiar los ajustes de",
+    "switchFailed": "No se pudieron abrir esos ajustes: {message}",
+    "shortcutsLocalMac": "Los atajos pertenecen a la app de este Mac, no a un servidor: son los mismos en todas sus ventanas, incluidas las de tus servidores.",
+    "shortcutsLocalComputer": "Los atajos pertenecen a la app de este equipo, no a un servidor: son los mismos en todas sus ventanas, incluidas las de tus servidores.",
+    "result": {
+      "ok": "{name}: guardado",
+      "partial": "{name}: guardado, salvo lo que su versión anterior no tiene",
+      "unreachable": "{name}: no disponible. Se copiará cuando {name} vuelva a conectarse.",
+      "outdated": "{name}: una versión anterior sin estos ajustes. Se copiará cuando {name} se actualice.",
+      "unauthorized": "{name}: se rechazó su token guardado. Se copiará cuando vuelva a conectarse.",
+      "failed": "{name}: no se guardó",
+      "failedWith": "{name}: no se guardó ({message})",
+      "skipped": "{name}: no se copió porque falló el guardado en {machine}"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "Apariencia del tema",
     "sectionDescription": "Elige claro, oscuro o seguir el sistema. La configuración se guarda automáticamente.",

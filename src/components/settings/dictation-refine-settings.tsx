@@ -35,6 +35,8 @@ import {
   updateDictationRefineSettings,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { useSettingsSync } from "@/hooks/use-settings-sync"
+import { SyncAcrossServers } from "@/components/settings/sync-across-servers"
 import type {
   DictationRefineProviderId,
   DictationRefineSettings,
@@ -84,6 +86,8 @@ function sameForm(a: DictationRefineSettings, b: DictationRefineSettings) {
 
 export function DictationRefineSettingsSection() {
   const t = useTranslations("DictationRefineSettings")
+  const tSync = useTranslations("SettingsSync")
+  const sync = useSettingsSync("dictation")
   const [view, setView] = useState<DictationRefineSettingsView | null>(null)
   const [form, setForm] = useState<DictationRefineSettings | null>(null)
   const [keyText, setKeyText] = useState("")
@@ -122,11 +126,22 @@ export function DictationRefineSettingsSection() {
         setView(next)
         setForm(formFrom(next))
         setKeyText("")
+        // The other servers get what this one stored. A typed key rides
+        // along only to this machine's backend, which the copies read from.
+        void sync.afterSave({
+          values: { dictation: formFrom(next) },
+          dictationKey:
+            apiKey === undefined
+              ? undefined
+              : apiKey === ""
+                ? { action: "remove" }
+                : { action: "set", apiKey },
+        })
       } finally {
         setSaving(false)
       }
     },
-    [form]
+    [form, sync]
   )
 
   const save = useCallback(
@@ -404,6 +419,17 @@ export function DictationRefineSettingsSection() {
           ) : null}
         </SettingRow>
       </SettingCard>
+
+      <SyncAcrossServers
+        sync={sync}
+        disabled={saving || testing}
+        note={
+          sync.target.kind === "remote"
+            ? tSync("dictationKeyRemote", { machine: sync.target.name })
+            : tSync("dictationKeyLocal", { machine: sync.target.name })
+        }
+        onCopyNow={() => void sync.copyNow({ dictation: formFrom(view) })}
+      />
     </SettingsSection>
   )
 }

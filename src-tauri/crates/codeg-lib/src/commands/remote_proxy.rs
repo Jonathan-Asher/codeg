@@ -370,6 +370,12 @@ fn proxy_http_client_builder() -> reqwest::ClientBuilder {
 }
 
 impl RemoteProxyState {
+    /// The proxy's API client (pooled, with the proxy's timeouts), for a call
+    /// the desktop makes to a remote server on its own behalf.
+    pub(crate) fn http_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     pub fn new() -> Self {
         Self {
             tasks: Mutex::new(HashMap::new()),

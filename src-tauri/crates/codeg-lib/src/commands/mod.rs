@@ -146,6 +146,9 @@ pub mod science;
 pub mod session_info;
 /// Spaces: named sets of open tabs, one shown per window.
 pub mod spaces;
+/// "Same on all my servers": personal settings applied from another codeg
+/// (both runtimes), and the desktop's push to its saved servers.
+pub mod settings_sync;
 /// The desktop's SRN account (`srn_*`). Desktop-only by design: the account
 /// belongs to this app, and no Web route exposes it.
 #[cfg(feature = "tauri-runtime")]
