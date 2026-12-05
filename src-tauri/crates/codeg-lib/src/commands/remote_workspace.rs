@@ -370,9 +370,14 @@ pub(crate) fn build_remote_workspace_window(
     let window = WorkspaceWindow::Remote { connection_id: id };
     let label = window.label();
     let window_instance_id = new_remote_window_instance_id();
-    let url = WebviewUrl::App(
-        format!("workspace?remoteConnectionId={id}&remoteWindowId={window_instance_id}").into(),
+    // On the space it showed when it was last open, this run or an earlier
+    // one.
+    let route = crate::commands::workspace_windows::route_on_remembered_space(
+        app,
+        window,
+        format!("workspace?remoteConnectionId={id}&remoteWindowId={window_instance_id}"),
     );
+    let url = WebviewUrl::App(route.into());
     // Where it sat when it was last open, this run or an earlier one.
     let placement = crate::commands::workspace_windows::remembered_bounds(app, window);
     let builder = WebviewWindowBuilder::new(app, &label, url)

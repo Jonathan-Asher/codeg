@@ -19,6 +19,7 @@ use crate::app_error::AppCommandError;
 use crate::db::service::space_service::{self, DeleteSpaceOutcome, FieldPatch};
 use crate::db::service::tab_service::{self, TabScope};
 use crate::db::AppDatabase;
+use crate::models::agent::AgentType;
 use crate::models::{DeleteSpaceResult, OpenedTab, SaveTabsOutcome, SpaceInfo, SpaceTabsSnapshot};
 use crate::web::event_bridge::{
     emit_event, EventEmitter, SpaceTabsChanged, SpacesChanged, SPACES_CHANGED_EVENT,
@@ -289,10 +290,49 @@ pub async fn append_space_tabs_core(
     })
 }
 
+/// The spaces with a tab on the conversation `conversation_id` of
+/// `agent_type`, by id, each once, in bar order. A tab of the Default space
+/// (`space_id` NULL) answers with the Default space's real id. Empty when no
+/// space holds it: an untitled window's tabs live on its device, not here.
+/// What ⌘K and a `codeg://` link use to show a session in its space.
+pub async fn find_conversation_spaces_core(
+    db: &AppDatabase,
+    conversation_id: i32,
+    agent_type: AgentType,
+) -> Result<Vec<i32>, AppCommandError> {
+    let scopes = tab_service::conversation_scopes(&db.conn, conversation_id, agent_type)
+        .await
+        .map_err(AppCommandError::from)?;
+    if scopes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let spaces = space_service::list_spaces(&db.conn)
+        .await
+        .map_err(AppCommandError::from)?;
+    Ok(spaces
+        .into_iter()
+        .filter(|space| {
+            scopes.contains(&TabScope::Space(space.id))
+                || (space.is_default && scopes.contains(&TabScope::Default))
+        })
+        .map(|space| space.id)
+        .collect())
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn list_spaces(db: State<'_, AppDatabase>) -> Result<Vec<SpaceInfo>, AppCommandError> {
     list_spaces_core(&db).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn find_conversation_spaces(
+    db: State<'_, AppDatabase>,
+    conversation_id: i32,
+    agent_type: AgentType,
+) -> Result<Vec<i32>, AppCommandError> {
+    find_conversation_spaces_core(&db, conversation_id, agent_type).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -499,6 +539,12 @@ mod tests {
 
     fn channels(events: &[WebEvent]) -> Vec<&str> {
         events.iter().map(|e| e.channel.as_str()).collect()
+    }
+
+    async fn spaces_of(db: &AppDatabase, conversation_id: i32, agent_type: AgentType) -> Vec<i32> {
+        find_conversation_spaces_core(db, conversation_id, agent_type)
+            .await
+            .unwrap()
     }
 
     /// The single most dangerous line in the feature: a client that predates
@@ -837,6 +883,64 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// The spaces a session is open in, for ⌘K and links: each once, in bar
+    /// order (not creation order), the Default space by its real id, and
+    /// only tabs of the same agent.
+    #[tokio::test]
+    async fn find_conversation_spaces_lists_its_spaces_in_bar_order() {
+        let mut fx = Fixture::new().await;
+        let work = fx.space("Work").await;
+        let home = fx.space("Home").await;
+        let (a, b, c) = (
+            fx.conversation().await,
+            fx.conversation().await,
+            fx.conversation().await,
+        );
+        let default_id = fx.default_id;
+        fx.save(default_id, vec![fx.tab(a, 0), fx.tab(b, 1)], 0)
+            .await;
+        fx.save(work.id, vec![fx.tab(a, 0)], 0).await;
+        fx.save(home.id, vec![fx.tab(b, 0), fx.tab(a, 1)], 0).await;
+        reorder_spaces_core(&fx.emitter, &fx.db, vec![home.id, default_id, work.id])
+            .await
+            .unwrap();
+        fx.drain();
+
+        assert_eq!(
+            spaces_of(&fx.db, a, AgentType::ClaudeCode).await,
+            [home.id, default_id, work.id]
+        );
+        assert_eq!(
+            spaces_of(&fx.db, b, AgentType::ClaudeCode).await,
+            [home.id, default_id]
+        );
+        assert!(
+            spaces_of(&fx.db, c, AgentType::ClaudeCode).await.is_empty(),
+            "open in no space"
+        );
+        assert!(
+            spaces_of(&fx.db, a, AgentType::Codex).await.is_empty(),
+            "another agent's session of the same id is another tab"
+        );
+        assert!(spaces_of(&fx.db, 9_999, AgentType::ClaudeCode)
+            .await
+            .is_empty());
+
+        // A space deleted takes its tabs, and drops out of the answer.
+        delete_space_core(&fx.emitter, &fx.db, home.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            spaces_of(&fx.db, a, AgentType::ClaudeCode).await,
+            [default_id, work.id]
+        );
+        assert_eq!(
+            spaces_of(&fx.db, b, AgentType::ClaudeCode).await,
+            [default_id]
+        );
+        assert!(fx.drain().iter().all(|e| e.channel == SPACES_CHANGED_EVENT));
     }
 
     #[tokio::test]

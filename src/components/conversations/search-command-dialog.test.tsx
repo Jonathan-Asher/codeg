@@ -44,6 +44,20 @@ h.openSession = vi.fn(
       options.source === "switcher"
     )
 )
+// Opening in a session's space has tests of its own
+// (`open-session-in-space.test.ts`); here it opens in the set on screen.
+const inSpace = vi.hoisted(() => ({
+  open: vi.fn<
+    (target: unknown, open: () => void, options?: unknown) => Promise<string>
+  >(async (_target, open) => {
+    open()
+    return "here"
+  }),
+}))
+vi.mock("@/lib/open-session-in-space", () => ({
+  SPACES_LIST_WAIT_MS: 4000,
+  openSessionInItsSpace: inSpace.open,
+}))
 vi.mock("@/hooks/use-open-session", () => ({
   useOpenSession: () => h.openSession,
 }))

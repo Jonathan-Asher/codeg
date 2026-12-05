@@ -18,6 +18,7 @@ import {
   appendSpaceTabs,
   createSpace,
   deleteSpace,
+  findConversationSpaces,
   listSpaceTabs,
   listSpaces,
   reorderSpaces,
@@ -48,6 +49,17 @@ describe("spaces API", () => {
     call.mockResolvedValueOnce(listed)
     await expect(listSpaces()).resolves.toBe(listed)
     expect(call).toHaveBeenCalledWith("list_spaces", {})
+  })
+
+  it("finds the spaces a session is open in", async () => {
+    call.mockResolvedValueOnce([4, 1])
+    await expect(findConversationSpaces(9, "claude_code")).resolves.toEqual([
+      4, 1,
+    ])
+    expect(call).toHaveBeenCalledWith("find_conversation_spaces", {
+      conversationId: 9,
+      agentType: "claude_code",
+    })
   })
 
   it("creates, edits, reorders and deletes", async () => {

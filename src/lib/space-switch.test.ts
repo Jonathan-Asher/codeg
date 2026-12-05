@@ -467,6 +467,13 @@ describe("moving tabs to a space", () => {
 })
 
 describe("a deleted space", () => {
+  // The window had the space in its list: it was deleted while shown.
+  beforeEach(() => {
+    useSpacesStore
+      .getState()
+      .applyList([spaceRow(1, { isDefault: true }), spaceRow(3), spaceRow(4)])
+  })
+
   it("sends the window showing it to the Default space, and drops its records", async () => {
     asWindow("/workspace?space=3", null)
     localStorage.setItem(tabGroupsKey("local:s3"), "{}")
@@ -493,11 +500,53 @@ describe("a deleted space", () => {
     ).toBe(false)
   })
 
+  it("sends an extra window to the Default space when no other window shows it", async () => {
+    platform.desktop = true
+    asWindow("/workspace?win=41&space=3", 41)
+    await hydrate()
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "default" })
+  })
+
   it("leaves other windows alone", async () => {
     asWindow("/workspace?space=4", null)
     await hydrate()
     await leaveDeletedSpace(3)
     expect(currentTabSet()).toEqual({ kind: "space", spaceId: 4 })
+  })
+})
+
+describe("a space gone before the window opened on it (a restore, a link)", () => {
+  // The first list the window has does not have it.
+  beforeEach(() => {
+    useSpacesStore
+      .getState()
+      .applyList([spaceRow(1, { isDefault: true }), spaceRow(4)])
+  })
+
+  it("sends an extra window back to its own set, even with the Default space free", async () => {
+    platform.desktop = true
+    asWindow("/workspace?win=41&space=3", 41)
+    localStorage.setItem(tabGroupsKey("local:s3"), "{}")
+    await hydrate()
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "loose", windowId: 41 })
+    expect(localStorage.getItem(tabGroupsKey("local:s3"))).toBeNull()
+    expect(spacesApi.saveSpaceTabs).not.toHaveBeenCalled()
+  })
+
+  it("sends a primary window to the Default space, even while another shows it", async () => {
+    platform.desktop = true
+    asWindow("/workspace?space=3", null)
+    await hydrate()
+    platform.claim = { granted: false, owner: "workspace-7" }
+    await leaveDeletedSpace(3)
+    expect(currentTabSet()).toEqual({ kind: "default" })
+    expect(
+      platform.shellCalls.some(
+        ([command]) => command === "focus_workspace_window"
+      )
+    ).toBe(false)
   })
 })
 

@@ -3035,6 +3035,20 @@ export async function listSpaces(): Promise<Space[]> {
   return getTransport().call("list_spaces", {})
 }
 
+/** The spaces with a tab on the session `conversationId` of `agentType`, by
+ *  id, in bar order; the Default space by its real id. Empty when no space
+ *  holds it. A server that predates spaces fails this with an
+ *  unsupported-command error. */
+export async function findConversationSpaces(
+  conversationId: number,
+  agentType: AgentType
+): Promise<number[]> {
+  return getTransport().call("find_conversation_spaces", {
+    conversationId,
+    agentType,
+  })
+}
+
 /** Create a space at the end of the bar. */
 export async function createSpace(params: {
   name: string

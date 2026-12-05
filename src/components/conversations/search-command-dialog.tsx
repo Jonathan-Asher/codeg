@@ -60,6 +60,7 @@ import {
   type SessionOpenIntent,
 } from "@/lib/session-open-decision"
 import { useOpenSession } from "@/hooks/use-open-session"
+import { openSessionInItsSpace } from "@/lib/open-session-in-space"
 import type {
   AgentType,
   ConversationStatus,
@@ -738,6 +739,27 @@ export function SearchCommandDialog({
   // while tabs follow the folder, for another folder's session (a view shows
   // one folder's tabs, so the pair could never show).
   const tTabs = useTranslations("Folder.tabs")
+  const tSpaces = useTranslations("Spaces")
+  // A session picked here opens in its space (`open-session-in-space.ts`):
+  // the window goes there, or the window that shows it brings it forward.
+  const openPickedSession = useCallback(
+    (target: { id: number; folderId: number; agentType: AgentType }) => {
+      const intent = takePickIntent()
+      void openSessionInItsSpace(
+        {
+          folderId: target.folderId,
+          conversationId: target.id,
+          agentType: target.agentType,
+        },
+        () => openSession(target, { source: "switcher", intent }),
+        {
+          onElsewhere: (space) =>
+            toast(tSpaces("openElsewhere", { name: space.name })),
+        }
+      )
+    },
+    [openSession, takePickIntent, tSpaces]
+  )
   const openInSplitTab = useCallback(
     (target: { id: number; folderId: number; agentType: AgentType }) => {
       if (!splitTab) return false
@@ -769,18 +791,15 @@ export function SearchCommandDialog({
         folderId: conv.folder_id,
         agentType: conv.agent_type,
       }
-      if (!openInSplitTab(target)) {
-        openSession(target, { source: "switcher", intent: takePickIntent() })
-      }
+      if (!openInSplitTab(target)) openPickedSession(target)
       onOpenChange(false)
     },
     [
       openInSplitTab,
-      openSession,
+      openPickedSession,
       onOpenChange,
       openConversations,
       releaseFocus,
-      takePickIntent,
     ]
   )
 
@@ -796,20 +815,17 @@ export function SearchCommandDialog({
         folderId: hit.folder_id,
         agentType: hit.agent_type,
       }
-      if (!openInSplitTab(target)) {
-        openSession(target, { source: "switcher", intent: takePickIntent() })
-      }
+      if (!openInSplitTab(target)) openPickedSession(target)
       setPendingFind(hit.conversation_id, query.trim())
       onOpenChange(false)
     },
     [
       openInSplitTab,
-      openSession,
+      openPickedSession,
       onOpenChange,
       openConversations,
       query,
       releaseFocus,
-      takePickIntent,
     ]
   )
 

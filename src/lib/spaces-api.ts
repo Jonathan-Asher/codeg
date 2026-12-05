@@ -14,6 +14,7 @@ import {
   appendSpaceTabs as appendSpaceTabsCall,
   createSpace,
   deleteSpace,
+  findConversationSpaces,
   listSpaceTabs as listSpaceTabsCall,
   listSpaces,
   reorderSpaces,
@@ -33,6 +34,7 @@ export {
 export {
   createSpace,
   deleteSpace,
+  findConversationSpaces,
   listSpaces,
   reorderSpaces,
   saveSpaceTabs,

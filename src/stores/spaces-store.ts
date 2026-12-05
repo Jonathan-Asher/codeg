@@ -61,6 +61,24 @@ function withSpace(spaces: Space[], space: Space): Space[] {
 // Answers to `load` older than the latest one are dropped.
 let loadGeneration = 0
 
+// Every space this window has seen in a list of the server's (see
+// `wasSpaceListed`).
+const listedIds = new Set<number>()
+
+function noteListed(spaces: readonly Space[]) {
+  for (const space of spaces) listedIds.add(space.id)
+}
+
+/**
+ * Whether `id` was in a list of spaces this window has had. A space the
+ * window shows that is missing from the list was deleted while it showed it
+ * when this is true; when false, the window opened on a space that was gone
+ * already (it was restored onto it, or a link named it).
+ */
+export function wasSpaceListed(id: number): boolean {
+  return listedIds.has(id)
+}
+
 export const useSpacesStore = create<SpacesState>()((set, get) => ({
   supported: null,
   spaces: [],
@@ -70,6 +88,7 @@ export const useSpacesStore = create<SpacesState>()((set, get) => ({
     try {
       const spaces = await listSpaces()
       if (generation !== loadGeneration) return
+      noteListed(spaces)
       set({ supported: true, spaces: sortSpaces(spaces) })
     } catch (err) {
       if (generation !== loadGeneration) return
@@ -84,11 +103,13 @@ export const useSpacesStore = create<SpacesState>()((set, get) => ({
   applyList: (spaces) => {
     // A list pushed by the server supersedes any read still on its way.
     loadGeneration += 1
+    noteListed(spaces)
     set({ supported: true, spaces: sortSpaces(spaces) })
   },
 
   create: async (input) => {
     const space = await createSpace(input)
+    noteListed([space])
     set({ spaces: withSpace(get().spaces, space) })
     return space
   },
@@ -126,6 +147,7 @@ export const useSpacesStore = create<SpacesState>()((set, get) => ({
 
 export function resetSpacesStore() {
   loadGeneration += 1
+  listedIds.clear()
   useSpacesStore.setState({ supported: null, spaces: [] })
 }
 registerBackendScopedStoreReset(resetSpacesStore)
