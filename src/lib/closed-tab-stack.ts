@@ -72,6 +72,30 @@ export type ClosedWorkspaceTab =
   | ClosedBrowserTab
 
 let stack: ClosedWorkspaceTab[] = []
+// One stack per tab set this window has shown (by record scope): a window
+// that moves to another space reopens that space's closed tabs, and gets its
+// own back when it returns. `stack` is the one on screen.
+const parkedStacks = new Map<string, ClosedWorkspaceTab[]>()
+
+/**
+ * The window moved from the tab set `from` to `to` (record scopes): park the
+ * stack of the set it left and take up the one it had for `to` (empty the
+ * first time).
+ */
+export function switchClosedTabStack(from: string, to: string): void {
+  if (from === to) return
+  parkedStacks.set(from, stack)
+  stack = parkedStacks.get(to) ?? []
+  parkedStacks.delete(to)
+}
+
+/** Apply `keep` to the stack on screen and every parked one. */
+function filterAllStacks(keep: (entry: ClosedWorkspaceTab) => boolean) {
+  stack = stack.filter(keep)
+  for (const [scope, parked] of parkedStacks) {
+    parkedStacks.set(scope, parked.filter(keep))
+  }
+}
 
 /**
  * Record a tab so `reopen_last_closed_tab` can bring it back. One entry per tab
@@ -106,7 +130,7 @@ export function popClosedTab(): ClosedWorkspaceTab | null {
  * `conversationId`.
  */
 export function forgetClosedConversation(conversationId: number): void {
-  stack = stack.filter((entry) =>
+  filterAllStacks((entry) =>
     entry.kind === "conversation"
       ? entry.conversationId !== conversationId
       : entry.kind !== "subagent" ||
@@ -121,7 +145,7 @@ export function forgetClosedTab(key: string): void {
 
 /** Forget everything recorded for a folder that no longer exists. */
 export function forgetClosedTabsInFolder(folderId: number): void {
-  stack = stack.filter((entry) => entry.folderId !== folderId)
+  filterAllStacks((entry) => entry.folderId !== folderId)
 }
 
 export function peekClosedTab(): ClosedWorkspaceTab | null {
@@ -130,6 +154,7 @@ export function peekClosedTab(): ClosedWorkspaceTab | null {
 
 export function resetClosedTabStackForTests(): void {
   stack = []
+  parkedStacks.clear()
 }
 
 /**
