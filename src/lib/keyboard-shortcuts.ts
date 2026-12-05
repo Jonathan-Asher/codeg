@@ -422,9 +422,10 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   new_conversation: "mod+t",
   open_folder: "mod+o",
   open_settings: "mod+,",
-  // ⌘W closes one tab and never the window; ⇧⌘W closes the window — the
-  // native menu carries the same two (`app_menu.rs`). Closing every file tab
-  // takes ⌥⌘W, the platform's "close all".
+  // ⌘W closes one tab, and the window only once nothing but a New tab is left
+  // in it (`empty-window-close.ts`); ⇧⌘W closes the window — the native menu
+  // carries the same two (`app_menu.rs`). Closing every file tab takes ⌥⌘W,
+  // the platform's "close all".
   close_current_tab: "mod+w",
   reopen_last_closed_tab: "mod+shift+t",
   close_all_file_tabs: "mod+alt+w",

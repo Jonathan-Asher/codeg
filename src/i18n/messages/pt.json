@@ -3231,7 +3231,11 @@
       "moveTabToWindow": "Mover guia para a janela",
       "moveSplitTabToWindow": "Mover guia dividida para a janela",
       "moveTabFailed": "Não foi possível mover a guia para a outra janela",
-      "moveTabOtherServer": "Essa janela mostra outro servidor, então a guia ficou aqui"
+      "moveTabOtherServer": "Essa janela mostra outro servidor, então a guia ficou aqui",
+      "closeWindowUnsentTitle": "Fechar esta janela?",
+      "closeWindowUnsentMessage": "A nova aba tem uma mensagem que você não enviou. Esta janela não volta depois de fechada, então a mensagem será perdida.",
+      "closeWindowUnsentConfirm": "Fechar janela",
+      "closeWindowUnsentCancel": "Cancelar"
     },
     "subagentTab": {
       "bar": "Subagente de <link>{parent}</link> · {type} · somente leitura",

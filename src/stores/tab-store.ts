@@ -2123,7 +2123,7 @@ function focusTab(tabId: string) {
 
 /** A draft holding nothing to lose: no saved text, and its composer reports
  *  no unsaved typing or image attachment either. */
-function isBlankDraft(tab: TabItemInternal): boolean {
+export function isBlankDraft(tab: TabItemInternal): boolean {
   if (!isDraftTab(tab)) return false
   const key = buildNewConversationDraftStorageKey(tab.id)
   return loadMessageInputDraftV2(key) == null && !hasLiveComposerContent(key)

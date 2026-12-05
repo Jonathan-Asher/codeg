@@ -3231,7 +3231,11 @@
       "moveTabToWindow": "將分頁移至視窗",
       "moveSplitTabToWindow": "將分割分頁移至視窗",
       "moveTabFailed": "無法將分頁移到另一個視窗",
-      "moveTabOtherServer": "該視窗連線的是另一台伺服器，分頁保留在此處"
+      "moveTabOtherServer": "該視窗連線的是另一台伺服器，分頁保留在此處",
+      "closeWindowUnsentTitle": "關閉此視窗？",
+      "closeWindowUnsentMessage": "新分頁中有尚未傳送的訊息。此視窗關閉後不會再恢復，這則訊息將會遺失。",
+      "closeWindowUnsentConfirm": "關閉視窗",
+      "closeWindowUnsentCancel": "取消"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> 的子代理 · {type} · 唯讀",

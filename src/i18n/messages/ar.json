@@ -3231,7 +3231,11 @@
       "moveTabToWindow": "نقل علامة التبويب إلى نافذة",
       "moveSplitTabToWindow": "نقل علامة التبويب المقسّمة إلى نافذة",
       "moveTabFailed": "تعذّر نقل علامة التبويب إلى النافذة الأخرى",
-      "moveTabOtherServer": "تلك النافذة تعرض خادمًا آخر، لذا بقيت علامة التبويب هنا"
+      "moveTabOtherServer": "تلك النافذة تعرض خادمًا آخر، لذا بقيت علامة التبويب هنا",
+      "closeWindowUnsentTitle": "هل تريد إغلاق هذه النافذة؟",
+      "closeWindowUnsentMessage": "تحتوي علامة التبويب الجديدة على رسالة لم ترسلها بعد. لن تعود هذه النافذة بعد إغلاقها، لذا ستُفقد الرسالة.",
+      "closeWindowUnsentConfirm": "إغلاق النافذة",
+      "closeWindowUnsentCancel": "إلغاء"
     },
     "subagentTab": {
       "bar": "وكيل فرعي لـ <link>{parent}</link> · {type} · للقراءة فقط",
