@@ -1,9 +1,10 @@
 "use client"
 
-import { memo, useState } from "react"
+import { memo, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Bot, Check, ChevronDown, Loader2 } from "lucide-react"
 
+import { ProviderModelPicker } from "@/components/chat/provider-model-picker"
 import { Button } from "@/components/ui/button"
 import {
   Popover,
@@ -12,6 +13,14 @@ import {
 } from "@/components/ui/popover"
 import { useModelLabels } from "@/hooks/use-model-labels"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { modelListGroups } from "@/lib/model-config-groups"
+import {
+  agentShowsModelProvider,
+  formatProviderModel,
+  providerModelName,
+  withProviderLabels,
+} from "@/lib/model-provider"
+import { providerPanes } from "@/lib/model-provider-panes"
 import { offeredSelectValue, type SelectorValues } from "@/lib/selector-display"
 import type {
   AgentType,
@@ -142,6 +151,22 @@ function ChoiceList({
   )
 }
 
+/**
+ * The model option split by provider when the agent serves its models through
+ * several (Pi, OpenCode): `null` keeps the plain list. Pi's provider names are
+ * spelled out as the composer spells them.
+ */
+export function quickAskProviderPanes(
+  agentType: AgentType,
+  option: SessionConfigOptionInfo | null
+) {
+  if (!option || option.kind.type !== "select") return null
+  const listed = modelListGroups(option)
+  return providerPanes(
+    agentShowsModelProvider(agentType) ? withProviderLabels(listed) : listed
+  )
+}
+
 export const AgentModelPicker = memo(function AgentModelPicker({
   agentType,
   agents,
@@ -171,23 +196,42 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   onOpen: () => void
 }) {
   const t = useTranslations("QuickAsk")
+  const tm = useTranslations("Folder.chat.messageInput")
   const [open, setOpen] = useState(false)
   const modelLabel = useModelLabels(agentType)
 
   const modelOption = findModelOption(configOptions)
   const effortOption = findEffortOption(configOptions)
+  const panes = useMemo(
+    () => quickAskProviderPanes(agentType, modelOption),
+    [agentType, modelOption]
+  )
   const model = currentValueOf(modelOption, savedValues.model)
   const effort = currentValueOf(effortOption, savedValues.effort)
   // Before a session exists the label comes from the names the agent gave
   // earlier (remembered per agent), else the id itself, capitalized.
   const rememberedName = model ? modelLabel(model) : null
-  const modelName =
-    selectChoices(modelOption).find((c) => c.value === model)?.name ??
-    (model
-      ? rememberedName && rememberedName !== model
-        ? rememberedName
-        : capitalize(model)
-      : null)
+  const listedName = selectChoices(modelOption).find(
+    (c) => c.value === model
+  )?.name
+  // Pi: "GLM 5.3 · Mistral", as the composer's chip reads. A remembered
+  // name already reads that way (`useModelLabels`); a bare id is split here.
+  const withProvider =
+    model && agentShowsModelProvider(agentType)
+      ? listedName
+        ? providerModelName(model, listedName)
+        : !rememberedName || rememberedName === model
+          ? providerModelName(model)
+          : null
+      : null
+  const modelName = withProvider
+    ? formatProviderModel(withProvider)
+    : (listedName ??
+      (model
+        ? rememberedName && rememberedName !== model
+          ? rememberedName
+          : capitalize(model)
+        : null))
   const effortName =
     selectChoices(effortOption).find((c) => c.value === effort)?.name ??
     (effort ? capitalize(effort) : null)
@@ -220,7 +264,10 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       <PopoverContent
         side="top"
         align="start"
-        className="flex max-h-[18rem] w-72 flex-col gap-3 overflow-y-auto p-2"
+        className={cn(
+          "flex max-h-[18rem] flex-col gap-3 overflow-y-auto p-2",
+          panes ? "w-80 max-w-[calc(100vw-1rem)]" : "w-72"
+        )}
       >
         {readOnly ? (
           <p className="px-2 text-xs text-muted-foreground">
@@ -228,7 +275,30 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           </p>
         ) : modelOption || effortOption ? (
           <>
-            {modelOption && (
+            {modelOption && panes ? (
+              // Many providers' models: picked provider first.
+              <div
+                className="flex flex-col gap-0.5"
+                data-testid="qa-model-list"
+              >
+                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  {t("picker.model")}
+                </div>
+                <div className="overflow-hidden rounded-lg border">
+                  <ProviderModelPicker
+                    panes={panes}
+                    currentValue={model}
+                    onSelect={(v) => onValueChange(modelOption.id, v)}
+                    agentType={agentType}
+                    searchPlaceholder={tm("searchModel")}
+                    searchAriaLabel={tm("searchModelAria")}
+                    listAriaLabel={t("picker.model")}
+                    emptyLabel={tm("noModels")}
+                    maxHeightRem={10}
+                  />
+                </div>
+              </div>
+            ) : modelOption ? (
               <ChoiceList
                 title={t("picker.model")}
                 choices={selectChoices(modelOption)}
@@ -237,7 +307,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                 disabled={false}
                 testId="qa-model-list"
               />
-            )}
+            ) : null}
             {effortOption && (
               <ChoiceList
                 title={t("picker.effort")}
