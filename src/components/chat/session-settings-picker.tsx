@@ -21,6 +21,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { ModelOptionList } from "@/components/chat/model-option-list"
+import { ProviderModelPicker } from "@/components/chat/provider-model-picker"
 import { SelectorTooltip } from "@/components/chat/selector-tooltip"
 import { useScrollbarSafeDismiss } from "@/hooks/use-scrollbar-safe-dismiss"
 import { flattenModelGroups } from "@/lib/model-config-groups"
@@ -100,6 +101,10 @@ export function SessionSettingsPicker({
     })
     .join(", ")}`
   const parts = settings.filter((setting) => setting.summary)
+  // A model list picked provider first needs the room for two panes.
+  const byProvider = settings.some(
+    (setting) => setting.kind !== "switch" && setting.providerPanes
+  )
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -184,11 +189,24 @@ export function SessionSettingsPicker({
         }}
         onPointerDownOutside={onPointerDownOutside}
         onFocusOutside={onFocusOutside}
+        // Type-to-search: the panel opens focused on itself, so a letter
+        // typed straight away goes to the model search box.
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key.length !== 1) return
+          if (event.ctrlKey || event.metaKey || event.altKey) return
+          event.currentTarget
+            .querySelector<HTMLInputElement>('input[data-slot="model-search"]')
+            ?.focus()
+        }}
         // `max-h-(--radix-popover-content-available-height)`: the chip sits at
         // the bottom of the composer, so the panel opens upward and scrolls
         // when the room above it is short. `overflow-hidden` keeps the
         // scrollbar inside the rounded corners.
-        className="max-h-(--radix-popover-content-available-height) w-[22rem] max-w-[calc(100vw-1rem)] overflow-hidden p-0"
+        className={cn(
+          "max-h-(--radix-popover-content-available-height) max-w-[calc(100vw-1rem)] overflow-hidden p-0",
+          byProvider ? "w-[34rem]" : "w-[22rem]"
+        )}
       >
         {/* The app's own scrollbar, here and in every list below, like the
             side panel's: a real element inside the content, so grabbing it is
@@ -215,7 +233,11 @@ export function SessionSettingsPicker({
                   ) : setting.kind === "segmented" ? (
                     <SegmentedSetting setting={setting} onChange={onChange} />
                   ) : (
-                    <ListSetting setting={setting} onChange={onChange} />
+                    <ListSetting
+                      setting={setting}
+                      agentType={agentType}
+                      onChange={onChange}
+                    />
                   )}
                 </Fragment>
               )
@@ -434,15 +456,41 @@ function SegmentedSetting({
 
 function ListSetting({
   setting,
+  agentType,
   onChange,
 }: {
   setting: SessionChoiceSetting
+  agentType: AgentType | null
   onChange: OnChange
 }) {
   const t = useTranslations("Folder.chat.messageInput")
   const headerId = useId()
   const commit = (value: string) => {
     if (value !== setting.currentValue) onChange(setting.target, value)
+  }
+  if (setting.providerPanes) {
+    return (
+      <div className="flex min-h-0 shrink-0 flex-col">
+        <SettingHeader
+          id={headerId}
+          title={setting.title}
+          description={setting.description}
+        />
+        <ProviderModelPicker
+          panes={setting.providerPanes}
+          currentValue={setting.currentValue}
+          recommendedValue={setting.recommendedValue}
+          recommendedLabel={t("recommendedBadge")}
+          onSelect={commit}
+          agentType={agentType}
+          searchPlaceholder={t("searchModel")}
+          searchAriaLabel={t("searchModelAria")}
+          listAriaLabel={setting.title}
+          emptyLabel={t("noModels")}
+          maxHeightRem={16}
+        />
+      </div>
+    )
   }
   if (setting.searchable) {
     return (

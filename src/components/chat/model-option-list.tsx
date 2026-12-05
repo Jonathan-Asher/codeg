@@ -1,6 +1,14 @@
 "use client"
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react"
 import { Check, Search } from "lucide-react"
 import { Virtualizer, type VirtualizerHandle } from "virtua"
 import { useImeGuard } from "@/hooks/use-ime-guard"
@@ -12,6 +20,7 @@ import {
   filterModelGroups,
   flattenModelGroups,
   type ModelOptionGroup,
+  type ModelOptionRow,
 } from "@/lib/model-config-groups"
 
 interface ModelOptionListProps {
@@ -92,16 +101,6 @@ export function ModelOptionList({
     currentOptionKey(groups, currentValue)
   )
   const virtualizerRef = useRef<VirtualizerHandle>(null)
-  // virtua scrolls the real OverlayScrollbars viewport (surfaced by ScrollArea's
-  // `onViewportRef` once OS initializes). We keep both a ref (for the Virtualizer
-  // `scrollRef` prop) and a state flag so the Virtualizer only mounts after that
-  // viewport exists — reading it synchronously at mount is racy (OS defers init).
-  const viewportRef = useRef<HTMLElement | null>(null)
-  const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
-  const handleViewportRef = useCallback((element: HTMLElement | null) => {
-    viewportRef.current = element
-    setViewportEl(element)
-  }, [])
   const baseId = useId()
   const listId = `${baseId}-list`
   const optionId = useCallback(
@@ -211,18 +210,6 @@ export function ModelOptionList({
   // real element even after wheel-scrolling / filtering unmounts it off-screen.
   const activeFlatIndex = optionRowIndices[activeIndexClamped]
 
-  // Open with the cursor's row — the current value — in view, once: a long list
-  // that opened at its top would hide the very row the user came to change. The
-  // Virtualizer mounts in the same commit that publishes `viewportEl`, so its
-  // handle is there by the time this runs.
-  const openedScrollDoneRef = useRef(false)
-  useEffect(() => {
-    if (openedScrollDoneRef.current || !viewportEl) return
-    openedScrollDoneRef.current = true
-    if (activeFlatIndex == null || activeFlatIndex === 0) return
-    virtualizerRef.current?.scrollToIndex(activeFlatIndex, { align: "center" })
-  }, [viewportEl, activeFlatIndex])
-
   return (
     <div className="flex min-h-0 min-w-0 flex-col">
       {/* `shrink-0`: when the popover is capped to the room it has, the rows
@@ -243,6 +230,7 @@ export function ModelOptionList({
           }
           aria-label={searchAriaLabel}
           placeholder={searchPlaceholder}
+          data-slot="model-search"
           onChange={(event) => {
             setQuery(event.target.value)
             setActiveKey(null)
@@ -258,90 +246,197 @@ export function ModelOptionList({
           {emptyLabel}
         </div>
       ) : (
-        // A real DOM scrollbar (OverlayScrollbars `ScrollArea`) that lives INSIDE
-        // the Radix popover, replacing virtua's native `VList` scrollbar. Because
-        // the content `contains()` it, Radix never reads grabbing it as an
-        // outside *pointer* interaction. (The remaining WebKit dismiss — the grab
-        // blurring focus to an outside element — is handled separately by
-        // `useScrollbarSafeDismiss` on the popover.) The `Virtualizer` scrolls the
-        // OS viewport (bound via `scrollRef`) and mounts only once that viewport
-        // exists (surfaced through `onViewportRef`).
-        // `height` is the *wanted* height; the column below it distributes the
-        // height it actually gets. `min-h-0` lets this box shrink past that
-        // wanted height when the popover is capped to the available room, and
-        // the ScrollArea takes the shrunken height through `flex-1` rather than
-        // a percentage (`h-full` would resolve against the unshrunken value).
-        <div className="flex min-h-0 flex-col" style={{ height: listHeight }}>
-          <ScrollArea
-            onViewportRef={handleViewportRef}
-            className="min-h-0 flex-1"
-          >
-            <div
-              role="listbox"
-              id={listId}
-              aria-label={listAriaLabel}
-              className="p-1"
-            >
-              {viewportEl ? (
-                <Virtualizer
-                  ref={virtualizerRef}
-                  scrollRef={viewportRef}
-                  keepMounted={
-                    activeFlatIndex != null ? [activeFlatIndex] : undefined
-                  }
-                >
-                  {rows.map((row, flatIndex) => {
-                    if (row.kind === "header") {
-                      return (
-                        <div
-                          key={row.key}
-                          role="presentation"
-                          className="truncate px-2 pt-2 pb-0.5 text-xs font-medium text-muted-foreground"
-                        >
-                          {row.name}
-                        </div>
-                      )
-                    }
-                    const optionIndex = optionIndexByRow.get(flatIndex) ?? 0
-                    const selected = row.option.value === currentValue
-                    const active = optionIndex === activeIndexClamped
-                    return (
-                      <button
-                        key={row.key}
-                        type="button"
-                        role="option"
-                        id={optionId(optionIndex)}
-                        aria-selected={selected}
-                        title={row.option.name}
-                        onMouseMove={() => setActiveKey(row.key)}
-                        onClick={() => onSelect(row.option.value)}
-                        className={cn(
-                          "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-                          active && "bg-accent text-accent-foreground",
-                          selected && !active && "bg-accent/60"
-                        )}
-                      >
-                        <span className="flex size-4 shrink-0 items-center justify-center pt-0.5">
-                          {selected ? <Check className="size-4" /> : null}
-                        </span>
-                        <DropdownRadioItemContent
-                          label={row.option.name}
-                          description={row.option.description}
-                          recommendedLabel={
-                            row.option.value === recommendedValue
-                              ? recommendedLabel
-                              : null
-                          }
-                        />
-                      </button>
-                    )
-                  })}
-                </Virtualizer>
-              ) : null}
-            </div>
-          </ScrollArea>
-        </div>
+        <ModelRows
+          rows={rows}
+          listId={listId}
+          listAriaLabel={listAriaLabel}
+          optionId={optionId}
+          optionIndexByRow={optionIndexByRow}
+          activeOptionIndex={activeIndexClamped}
+          activeFlatIndex={activeFlatIndex}
+          currentValue={currentValue}
+          recommendedValue={recommendedValue}
+          recommendedLabel={recommendedLabel}
+          height={listHeight}
+          virtualizerRef={virtualizerRef}
+          onHover={setActiveKey}
+          onSelect={onSelect}
+        />
       )}
+    </div>
+  )
+}
+
+interface ModelRowsProps {
+  rows: ModelOptionRow[]
+  listId: string
+  listAriaLabel: string
+  /** The DOM id of the option at a keyboard position. */
+  optionId: (optionIndex: number) => string
+  /** Flat row index → keyboard position, for option rows. */
+  optionIndexByRow: ReadonlyMap<number, number>
+  /** The keyboard cursor's position among the options. */
+  activeOptionIndex: number
+  /** The cursor's flat row index, kept mounted so `aria-activedescendant`
+   *  always resolves. */
+  activeFlatIndex: number | undefined
+  /** Whether the cursor is drawn at all: a pane the keyboard is not in shows
+   *  the selection only. */
+  showActive?: boolean
+  currentValue: string | null
+  recommendedValue?: string | null
+  recommendedLabel?: string
+  /** The wanted height in px; the box gives way when its column is capped. */
+  height: number
+  virtualizerRef: RefObject<VirtualizerHandle | null>
+  /** Changes when the rows are replaced by another set (another provider, a
+   *  search): the cursor's row is then scrolled into view, or the top when the
+   *  cursor is on the first row. The first value only scrolls to a cursor
+   *  below the first row. */
+  scrollAnchor?: string
+  /** Option rows stay out of the tab order: the search box owns the keyboard. */
+  rowTabIndex?: number
+  /** Keeps focus where it is when a row is pressed (the search box). */
+  onRowMouseDown?: (event: React.MouseEvent<HTMLButtonElement>) => void
+  onHover: (key: string) => void
+  onSelect: (value: string) => void
+}
+
+/**
+ * The virtualized option rows of a model list, with their group headers:
+ * shared by the one-list picker above and the provider picker's model pane.
+ *
+ * A real DOM scrollbar (OverlayScrollbars `ScrollArea`) that lives INSIDE the
+ * Radix popover, replacing virtua's native `VList` scrollbar. Because the
+ * content `contains()` it, Radix never reads grabbing it as an outside
+ * *pointer* interaction. (The remaining WebKit dismiss — the grab blurring
+ * focus to an outside element — is handled separately by
+ * `useScrollbarSafeDismiss` on the popover.) The `Virtualizer` scrolls the OS
+ * viewport (bound via `scrollRef`) and mounts only once that viewport exists
+ * (surfaced through `onViewportRef`).
+ */
+export function ModelRows({
+  rows,
+  listId,
+  listAriaLabel,
+  optionId,
+  optionIndexByRow,
+  activeOptionIndex,
+  activeFlatIndex,
+  showActive = true,
+  currentValue,
+  recommendedValue = null,
+  recommendedLabel,
+  height,
+  virtualizerRef,
+  scrollAnchor = "",
+  rowTabIndex,
+  onRowMouseDown,
+  onHover,
+  onSelect,
+}: ModelRowsProps) {
+  // virtua scrolls the real OverlayScrollbars viewport (surfaced by ScrollArea's
+  // `onViewportRef` once OS initializes). We keep both a ref (for the Virtualizer
+  // `scrollRef` prop) and a state flag so the Virtualizer only mounts after that
+  // viewport exists — reading it synchronously at mount is racy (OS defers init).
+  const viewportRef = useRef<HTMLElement | null>(null)
+  const [viewportEl, setViewportEl] = useState<HTMLElement | null>(null)
+  const handleViewportRef = useCallback((element: HTMLElement | null) => {
+    viewportRef.current = element
+    setViewportEl(element)
+  }, [])
+
+  // Open with the cursor's row — the current value — in view: a long list
+  // that opened at its top would hide the very row the user came to change.
+  // Again whenever another set of rows takes this one's place. The Virtualizer
+  // mounts in the same commit that publishes `viewportEl`, so its handle is
+  // there by the time this runs.
+  const scrolledAnchorRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!viewportEl || scrolledAnchorRef.current === scrollAnchor) return
+    const first = scrolledAnchorRef.current === null
+    scrolledAnchorRef.current = scrollAnchor
+    if (activeFlatIndex == null || activeFlatIndex === 0) {
+      if (!first) virtualizerRef.current?.scrollToIndex(0)
+      return
+    }
+    virtualizerRef.current?.scrollToIndex(activeFlatIndex, { align: "center" })
+  }, [viewportEl, scrollAnchor, activeFlatIndex, virtualizerRef])
+
+  // `height` is the *wanted* height; the column below it distributes the
+  // height it actually gets. `min-h-0` lets this box shrink past that wanted
+  // height when the popover is capped to the available room, and the
+  // ScrollArea takes the shrunken height through `flex-1` rather than a
+  // percentage (`h-full` would resolve against the unshrunken value).
+  return (
+    <div className="flex min-h-0 flex-col" style={{ height }}>
+      <ScrollArea onViewportRef={handleViewportRef} className="min-h-0 flex-1">
+        <div
+          role="listbox"
+          id={listId}
+          aria-label={listAriaLabel}
+          className="p-1"
+        >
+          {viewportEl ? (
+            <Virtualizer
+              ref={virtualizerRef}
+              scrollRef={viewportRef}
+              keepMounted={
+                activeFlatIndex != null ? [activeFlatIndex] : undefined
+              }
+            >
+              {rows.map((row, flatIndex) => {
+                if (row.kind === "header") {
+                  return (
+                    <div
+                      key={row.key}
+                      role="presentation"
+                      className="truncate px-2 pt-2 pb-0.5 text-xs font-medium text-muted-foreground"
+                    >
+                      {row.name}
+                    </div>
+                  )
+                }
+                const optionIndex = optionIndexByRow.get(flatIndex) ?? 0
+                const selected = row.option.value === currentValue
+                const active = showActive && optionIndex === activeOptionIndex
+                return (
+                  <button
+                    key={row.key}
+                    type="button"
+                    role="option"
+                    id={optionId(optionIndex)}
+                    aria-selected={selected}
+                    title={row.option.name}
+                    tabIndex={rowTabIndex}
+                    onMouseDown={onRowMouseDown}
+                    onMouseMove={() => onHover(row.key)}
+                    onClick={() => onSelect(row.option.value)}
+                    className={cn(
+                      "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                      active && "bg-accent text-accent-foreground",
+                      selected && !active && "bg-accent/60"
+                    )}
+                  >
+                    <span className="flex size-4 shrink-0 items-center justify-center pt-0.5">
+                      {selected ? <Check className="size-4" /> : null}
+                    </span>
+                    <DropdownRadioItemContent
+                      label={row.option.name}
+                      description={row.option.description}
+                      recommendedLabel={
+                        row.option.value === recommendedValue
+                          ? recommendedLabel
+                          : null
+                      }
+                    />
+                  </button>
+                )
+              })}
+            </Virtualizer>
+          ) : null}
+        </div>
+      </ScrollArea>
     </div>
   )
 }

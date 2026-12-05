@@ -12010,5 +12010,12 @@
     "paletteHeading": "스페이스",
     "switchToSpace": "스페이스로 전환: {name}",
     "keyword": "스페이스"
+  },
+  "ModelPicker": {
+    "providers": "제공업체",
+    "otherProvider": "기타",
+    "providerModels": "{provider}, {count, plural, other {모델 #개}}",
+    "providerMatches": "{provider}, {count, plural, =0 {일치 항목 없음} other {#개 일치}}",
+    "servesCurrent": "현재 모델의 제공업체"
   }
 }

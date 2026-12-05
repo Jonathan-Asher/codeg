@@ -334,7 +334,9 @@ describe("SessionSettingsPicker — the provider of a Pi model", () => {
       name: MSGS.searchModelAria,
     })
     await user.type(search, "glm baseten")
-    const rows = within(popover).getAllByRole("option")
+    // The model pane; the provider pane beside it lists providers.
+    const models = within(popover).getByRole("listbox", { name: "Model" })
+    const rows = within(models).getAllByRole("option")
     expect(rows.map((row) => row.textContent)).toEqual([
       "GLM 5.3",
       "GLM 5.3 Fast",
@@ -346,7 +348,7 @@ describe("SessionSettingsPicker — the provider of a Pi model", () => {
     )
     await user.clear(search)
     await user.type(search, "FriendliAI")
-    expect(within(popover).getAllByRole("option")).toHaveLength(2)
+    expect(within(models).getAllByRole("option")).toHaveLength(2)
   })
 
   it("keeps every other agent's chip as it was", () => {
@@ -356,6 +358,95 @@ describe("SessionSettingsPicker — the provider of a Pi model", () => {
     })
     expect(provider()).toBeUndefined()
     expect(summary()).toBe("GLM 5.3/Thinking: high")
+  })
+})
+
+describe("SessionSettingsPicker — a model list across providers", () => {
+  const PANES = enMessages.ModelPicker
+
+  it("picks a Pi model provider first, in a wider panel", async () => {
+    const user = userEvent.setup()
+    const { onChange } = renderPicker({
+      agentType: "pi",
+      configOptions: piOptions("baseten/zai-org/GLM-5.3"),
+    })
+    const popover = await openPopover(user)
+    expect(popover.className).toContain("w-[34rem]")
+    const providers = within(popover).getByRole("listbox", {
+      name: PANES.providers,
+    })
+    expect(
+      within(providers)
+        .getAllByRole("option")
+        .map((option) => option.title)
+    ).toEqual(["Mistral", "Fireworks", "BaseTen", "FriendliAI", "Inco"])
+    // Opens on the provider serving the session's model.
+    expect(
+      within(providers).getByRole("option", { selected: true })
+    ).toHaveAccessibleName("BaseTen, 2 models")
+    const models = within(popover).getByRole("listbox", { name: "Model" })
+    expect(
+      within(models)
+        .getAllByRole("option")
+        .map((row) => row.textContent)
+    ).toEqual(["GLM 5.3", "GLM 5.3 Fast"])
+    await user.click(within(providers).getByRole("option", { name: /^Inco/ }))
+    await user.click(
+      within(models).getByRole("option", { name: "GLM 5.3 FAST" })
+    )
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "model" },
+      "inco/glm-5.3:fast"
+    )
+    // The effort setting is still in the panel below.
+    expect(
+      within(popover).getByRole("button", { name: "Thinking: high" })
+    ).toBeInTheDocument()
+  })
+
+  it("keeps one searchable list for a long list from one provider", async () => {
+    const user = userEvent.setup()
+    renderPicker({
+      agentType: "open_code",
+      configOptions: [
+        select(
+          "model",
+          "Model",
+          "model",
+          "opencode/m0",
+          Array.from({ length: 30 }, (_, i) => ({
+            value: `opencode/m${i}`,
+            name: `OpenCode Zen/Model ${i}`,
+            description: null,
+          }))
+        ),
+      ],
+    })
+    const popover = await openPopover(user)
+    expect(popover.className).toContain("w-[22rem]")
+    expect(
+      within(popover).queryByRole("listbox", { name: PANES.providers })
+    ).toBeNull()
+    expect(
+      within(popover).getByRole("combobox", { name: MSGS.searchModelAria })
+    ).toBeInTheDocument()
+    expect(within(popover).getAllByRole("option")).toHaveLength(30)
+  })
+
+  it("sends a letter typed on the panel to the model search", async () => {
+    const user = userEvent.setup()
+    renderPicker({
+      agentType: "pi",
+      configOptions: piOptions("mistral/zai-glm-5-3"),
+    })
+    const popover = await openPopover(user)
+    expect(popover).toHaveFocus()
+    await user.keyboard("kimi")
+    const search = within(popover).getByRole("combobox", {
+      name: MSGS.searchModelAria,
+    })
+    expect(search).toHaveFocus()
+    expect(search).toHaveValue("kimi")
   })
 })
 

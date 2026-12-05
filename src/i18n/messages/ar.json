@@ -12010,5 +12010,12 @@
     "paletteHeading": "المساحات",
     "switchToSpace": "التبديل إلى المساحة: {name}",
     "keyword": "مساحة"
+  },
+  "ModelPicker": {
+    "providers": "المزوّدون",
+    "otherProvider": "أخرى",
+    "providerModels": "{provider}، {count, plural, one {نموذج واحد} two {نموذجان} few {# نماذج} many {# نموذجًا} other {# نموذج}}",
+    "providerMatches": "{provider}، {count, plural, =0 {لا نتائج} one {نتيجة واحدة} two {نتيجتان} few {# نتائج} many {# نتيجة} other {# نتيجة}}",
+    "servesCurrent": "يقدّم النموذج الحالي"
   }
 }
