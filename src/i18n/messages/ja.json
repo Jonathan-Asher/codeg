@@ -11972,5 +11972,12 @@
     "paletteHeading": "スペース",
     "switchToSpace": "スペースに切り替え：{name}",
     "keyword": "スペース"
+  },
+  "ModelPicker": {
+    "providers": "プロバイダー",
+    "otherProvider": "その他",
+    "providerModels": "{provider}、{count, plural, other {# 件のモデル}}",
+    "providerMatches": "{provider}、{count, plural, =0 {一致なし} other {# 件一致}}",
+    "servesCurrent": "現在のモデルのプロバイダー"
   }
 }

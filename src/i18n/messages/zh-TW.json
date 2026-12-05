@@ -11972,5 +11972,12 @@
     "paletteHeading": "空間",
     "switchToSpace": "切換到空間：{name}",
     "keyword": "空間"
+  },
+  "ModelPicker": {
+    "providers": "供應商",
+    "otherProvider": "其他",
+    "providerModels": "{provider}，{count, plural, other {# 個模型}}",
+    "providerMatches": "{provider}，{count, plural, =0 {無相符項目} other {# 個相符}}",
+    "servesCurrent": "目前模型的供應商"
   }
 }

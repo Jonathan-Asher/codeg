@@ -10,6 +10,7 @@ import {
   providerModelName,
   withProviderLabels,
 } from "@/lib/model-provider"
+import { providerPanes, type ProviderPane } from "@/lib/model-provider-panes"
 import type {
   AgentType,
   SessionConfigOptionInfo,
@@ -71,6 +72,10 @@ export interface SessionChoiceSetting extends SessionSettingBase {
   recommendedValue: string | null
   /** `list` only: past {@link SESSION_SETTING_SEARCH_THRESHOLD} options. */
   searchable: boolean
+  /** The model list split by provider, for a searchable model list that spans
+   *  several providers (`providerPanes`): it is then picked provider first.
+   *  `null` keeps the one list. */
+  providerPanes: ProviderPane[] | null
 }
 
 /** An on/off setting: a boolean config option, or a two-value on/off select. */
@@ -185,6 +190,7 @@ function configOptionSetting(
     : modelLabel
   const optionCount = option.kind.options.length
   const isList = isModel || optionCount > SESSION_SETTING_SEGMENTED_MAX
+  const searchable = isList && optionCount > SESSION_SETTING_SEARCH_THRESHOLD
   return {
     ...base,
     kind: isList ? "list" : "segmented",
@@ -195,7 +201,9 @@ function configOptionSetting(
     currentDescription: current?.description ?? null,
     groups,
     recommendedValue: option.recommended_value ?? null,
-    searchable: isList && optionCount > SESSION_SETTING_SEARCH_THRESHOLD,
+    searchable,
+    providerPanes:
+      searchable && isModelConfigOption(option) ? providerPanes(groups) : null,
     summary:
       isModelConfigOption(option) || !isDefaultValue(currentValue)
         ? modelLabel
@@ -229,6 +237,7 @@ function legacyModeSetting(
     groups: [{ key: "__modes__", name: null, options }],
     recommendedValue: null,
     searchable: isList && options.length > SESSION_SETTING_SEARCH_THRESHOLD,
+    providerPanes: null,
     summary: isDefaultValue(currentModeId) ? null : currentLabel,
   }
 }

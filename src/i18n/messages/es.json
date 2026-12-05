@@ -11972,5 +11972,12 @@
     "paletteHeading": "Espacios",
     "switchToSpace": "Ir al espacio: {name}",
     "keyword": "espacio"
+  },
+  "ModelPicker": {
+    "providers": "Proveedores",
+    "otherProvider": "Otros",
+    "providerModels": "{provider}, {count, plural, one {# modelo} other {# modelos}}",
+    "providerMatches": "{provider}, {count, plural, =0 {sin coincidencias} one {# coincidencia} other {# coincidencias}}",
+    "servesCurrent": "Sirve el modelo actual"
   }
 }

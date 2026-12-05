@@ -11972,5 +11972,12 @@
     "paletteHeading": "Spaces",
     "switchToSpace": "Switch to space: {name}",
     "keyword": "space"
+  },
+  "ModelPicker": {
+    "providers": "Providers",
+    "otherProvider": "Other",
+    "providerModels": "{provider}, {count, plural, one {# model} other {# models}}",
+    "providerMatches": "{provider}, {count, plural, =0 {no matches} one {# match} other {# matches}}",
+    "servesCurrent": "Serves the current model"
   }
 }

@@ -11972,5 +11972,12 @@
     "paletteHeading": "Spaces",
     "switchToSpace": "Zu Space wechseln: {name}",
     "keyword": "space"
+  },
+  "ModelPicker": {
+    "providers": "Anbieter",
+    "otherProvider": "Sonstige",
+    "providerModels": "{provider}, {count, plural, one {# Modell} other {# Modelle}}",
+    "providerMatches": "{provider}, {count, plural, =0 {keine Treffer} one {# Treffer} other {# Treffer}}",
+    "servesCurrent": "Stellt das aktuelle Modell bereit"
   }
 }

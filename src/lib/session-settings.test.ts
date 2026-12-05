@@ -449,6 +449,82 @@ describe("buildSessionSettings — the provider of a Pi model", () => {
   })
 })
 
+describe("buildSessionSettings — a model list split by provider", () => {
+  // Nine models across three providers: past the search threshold.
+  const MANY = (current: string) =>
+    select(
+      "model",
+      "Model",
+      "model",
+      current,
+      ["mistral", "baseten", "inco"].flatMap((provider) =>
+        ["a", "b", "c"].map((id) => ({
+          value: `${provider}/${id}`,
+          name: `${provider}/Model ${id.toUpperCase()}`,
+          description: null,
+        }))
+      )
+    )
+  const buildFor = (
+    option: SessionConfigOptionInfo,
+    agentType: string | null = "pi"
+  ) =>
+    choice(
+      buildSessionSettings({
+        configOptions: [option],
+        modes: [],
+        currentModeId: null,
+        modeTitle: "Mode",
+        agentType,
+      })[0]
+    )
+
+  it("splits a long model list across several providers", () => {
+    const setting = buildFor(MANY("baseten/b"))
+    expect(setting.searchable).toBe(true)
+    expect(
+      setting.providerPanes?.map((pane) => [pane.label, pane.options.length])
+    ).toEqual([
+      ["Mistral", 3],
+      ["BaseTen", 3],
+      ["Inco", 3],
+    ])
+  })
+
+  it("spells the providers for any agent with provider-prefixed models", () => {
+    // OpenCode: the same list, no Pi naming — the pane still spells them.
+    const setting = buildFor(MANY("baseten/b"), "open_code")
+    expect(setting.providerPanes?.map((pane) => pane.label)).toEqual([
+      "Mistral",
+      "BaseTen",
+      "Inco",
+    ])
+  })
+
+  it("keeps one list for a short list, one provider, or a setting that is not the model", () => {
+    // Five models across five providers: under the search threshold.
+    expect(buildFor(PI_MODEL("mistral/zai-glm-5-3")).providerPanes).toBeNull()
+    const oneProvider = select(
+      "model",
+      "Model",
+      "model",
+      "zen/m0",
+      Array.from({ length: 30 }, (_, i) => `zen/m${i}`)
+    )
+    expect(buildFor(oneProvider).providerPanes).toBeNull()
+    const flat = select(
+      "model",
+      "Model",
+      "model",
+      "m0",
+      Array.from({ length: 30 }, (_, i) => `m${i}`)
+    )
+    expect(buildFor(flat).providerPanes).toBeNull()
+    const notModel = { ...MANY("baseten/b"), id: "variant", category: null }
+    expect(buildFor(notModel).providerPanes).toBeNull()
+  })
+})
+
 describe("MiniMax Code ACP model settings", () => {
   it("uses the native model config option rather than a legacy model setter", () => {
     const settings = build([
