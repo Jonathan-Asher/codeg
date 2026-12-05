@@ -45,6 +45,10 @@
 //! are written once they settle ([`SETTLE`]), so a crash or a force quit
 //! brings back the windows as they last stood, not as the last clean quit
 //! left them.
+//!
+//! And it keeps what the user called each window, and its color (Window ›
+//! Name Window…, [`WindowAppearance`]): the page reads them back when its
+//! window is built again, so a named window comes back named.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -58,6 +62,7 @@ use tauri_plugin_window_state::StateFlags;
 
 use crate::app_error::AppCommandError;
 use crate::commands::windows;
+pub use crate::commands::workspace_window_appearance::WindowAppearance;
 use crate::commands::workspace_window_bounds::{
     self as bounds, Display, LegacyWindowState, Observed, Rect, WindowBounds,
 };
@@ -79,7 +84,12 @@ const SESSION_KEY: &str = "workspace_windows_session";
 ///   reopened later comes back where it was. A version 1 list reads as a
 ///   version 2 list without bounds; a build that only knows version 1 reads
 ///   the windows of a version 2 list and ignores the rest.
-const SESSION_VERSION: u32 = 2;
+/// * 3 — the same, and `appearance`: what the user called each window and its
+///   color, by label ([`WindowAppearance`]), left out while no window has
+///   either. Kept like the bounds: for every listed window, and for the
+///   primary windows while they are closed. A version 1 or 2 list reads as one
+///   without names; a build that knows version 2 ignores them.
+const SESSION_VERSION: u32 = 3;
 
 /// How long moves, resizes and focus changes settle before the list is
 /// written: dragging a window moves it many times a second.
@@ -120,6 +130,8 @@ struct StoredSession {
     version: u32,
     windows: Vec<StoredWindow>,
     bounds: std::collections::BTreeMap<String, WindowBounds>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    appearance: std::collections::BTreeMap<String, WindowAppearance>,
 }
 
 /// What the stored list holds.
@@ -130,11 +142,15 @@ struct Remembered {
     windows: Vec<WorkspaceWindow>,
     /// Where they sat, and where the closed primary windows did.
     bounds: HashMap<WorkspaceWindow, WindowBounds>,
+    /// What they are called and their colors, and those of the closed
+    /// primary windows. Never an empty entry.
+    appearance: HashMap<WorkspaceWindow, WindowAppearance>,
 }
 
 fn encode_session(
     windows: &[WorkspaceWindow],
     bounds: &HashMap<WorkspaceWindow, WindowBounds>,
+    appearance: &HashMap<WorkspaceWindow, WindowAppearance>,
 ) -> Option<String> {
     serde_json::to_string(&StoredSession {
         version: SESSION_VERSION,
@@ -150,14 +166,20 @@ fn encode_session(
             .filter(|(_, bounds)| bounds.is_usable())
             .map(|(window, bounds)| (window.label(), bounds.clone()))
             .collect(),
+        appearance: appearance
+            .iter()
+            .filter(|(_, appearance)| !appearance.is_empty())
+            .map(|(window, appearance)| (window.label(), appearance.clone()))
+            .collect(),
     })
     .ok()
 }
 
-/// The stored list, least recently focused first, and the bounds. Entries
-/// this build does not recognise are skipped one by one rather than costing
-/// the whole list, and a window listed twice keeps its later place. Reads
-/// every version: one without bounds (version 1) has none.
+/// The stored list, least recently focused first, the bounds and the names.
+/// Entries this build does not recognise are skipped one by one rather than
+/// costing the whole list, and a window listed twice keeps its later place.
+/// Reads every version: one without bounds (version 1) has none, one without
+/// names (versions 1 and 2) has none either.
 fn decode_session(raw: &str) -> Remembered {
     #[derive(Deserialize)]
     struct Stored {
@@ -165,6 +187,8 @@ fn decode_session(raw: &str) -> Remembered {
         windows: Vec<serde_json::Value>,
         #[serde(default)]
         bounds: HashMap<String, serde_json::Value>,
+        #[serde(default)]
+        appearance: HashMap<String, serde_json::Value>,
     }
 
     let stored: Stored = match serde_json::from_str(raw) {
@@ -190,7 +214,22 @@ fn decode_session(raw: &str) -> Remembered {
             bounds.is_usable().then_some((window, bounds))
         })
         .collect();
-    Remembered { windows, bounds }
+    let appearance = stored
+        .appearance
+        .into_iter()
+        .filter_map(|(label, value)| {
+            let window = WorkspaceWindow::from_label(&label)?;
+            let appearance = serde_json::from_value::<WindowAppearance>(value)
+                .ok()?
+                .cleaned();
+            (!appearance.is_empty()).then_some((window, appearance))
+        })
+        .collect();
+    Remembered {
+        windows,
+        bounds,
+        appearance,
+    }
 }
 
 /// The bounds a launch starts from: the stored ones, completed from what the
@@ -221,6 +260,22 @@ fn merge_bounds(
     }
     merged.retain(|window, _| window.connection_id().is_none_or(&connection_exists));
     merged
+}
+
+/// The names a launch starts from: the stored ones of the windows that can
+/// come back — the remembered ones, and the primary windows (reopened later,
+/// they come back named). A window of a connection deleted since is dropped.
+fn merge_appearance(
+    remembered: &Remembered,
+    connection_exists: impl Fn(i32) -> bool,
+) -> HashMap<WorkspaceWindow, WindowAppearance> {
+    remembered
+        .appearance
+        .iter()
+        .filter(|(window, _)| window.window_id().is_none() || remembered.windows.contains(window))
+        .filter(|(window, _)| window.connection_id().is_none_or(&connection_exists))
+        .map(|(window, appearance)| (*window, appearance.clone()))
+        .collect()
 }
 
 /// What a launch reopens.
@@ -298,6 +353,8 @@ enum Change {
     Order,
     /// A window joined or left the list, which is written right away.
     Membership,
+    /// A window was named or colored, which is written right away too.
+    Appearance,
 }
 
 #[derive(Debug, Default)]
@@ -326,6 +383,11 @@ struct SessionState {
     /// up to date from the windows ([`capture_bounds`]), and what a window is
     /// built with ([`remembered_bounds`]).
     bounds: HashMap<WorkspaceWindow, WindowBounds>,
+    /// What each window is called and its color ([`Remembered::appearance`]):
+    /// read at launch, set by the window's page
+    /// ([`set_workspace_window_appearance`]), read back by it when it is
+    /// built again.
+    appearance: HashMap<WorkspaceWindow, WindowAppearance>,
 }
 
 impl SessionState {
@@ -351,9 +413,11 @@ impl SessionState {
         self.open.retain(|w| *w != window);
         self.pending.retain(|w| *w != window);
         // An extra window never comes back once closed (its id is not reused);
-        // a primary one keeps its place for when it is opened again.
+        // a primary one keeps its place and its name for when it is opened
+        // again.
         if window.window_id().is_some() {
             self.bounds.remove(&window);
+            self.appearance.remove(&window);
         }
         if self.restore_front == Some(window) {
             self.restore_front = self.open.last().or_else(|| self.pending.last()).copied();
@@ -411,9 +475,33 @@ impl SessionState {
         self.pending.iter().chain(&self.open).copied().collect()
     }
 
-    /// The row to store: the list, and the bounds.
+    /// The row to store: the list, the bounds and the names.
     fn encode(&self) -> Option<String> {
-        encode_session(&self.snapshot(), &self.bounds)
+        encode_session(&self.snapshot(), &self.bounds, &self.appearance)
+    }
+
+    /// Name and color `window` (`appearance`, as normalized); an empty one
+    /// clears them. An extra window that left the list meanwhile is not
+    /// brought back into the names.
+    fn set_appearance(&mut self, window: WorkspaceWindow, appearance: WindowAppearance) -> Change {
+        if window.window_id().is_some() && !self.snapshot().contains(&window) {
+            return Change::None;
+        }
+        let previous = if appearance.is_empty() {
+            self.appearance.remove(&window)
+        } else {
+            self.appearance.insert(window, appearance.clone())
+        };
+        if previous.unwrap_or_default() == appearance {
+            Change::None
+        } else {
+            Change::Appearance
+        }
+    }
+
+    /// What `window` is called, and its color; empty when it was never named.
+    fn appearance_of(&self, window: WorkspaceWindow) -> WindowAppearance {
+        self.appearance.get(&window).cloned().unwrap_or_default()
     }
 
     /// Fold what `window` looks like now into its bounds. A window that left
@@ -473,15 +561,15 @@ impl WorkspaceWindowSession {
     }
 
     /// Apply one event, and say what it changed — `Change::None` once
-    /// quitting. A membership change during a restore reads as an order
-    /// change: the list is not written until the restore is over.
+    /// quitting. A membership or appearance change during a restore reads as
+    /// an order change: the list is not written until the restore is over.
     fn apply_change(&self, event: impl FnOnce(&mut SessionState) -> Change) -> Change {
         let mut state = self.lock();
         if state.frozen {
             return Change::None;
         }
         match event(&mut state) {
-            Change::Membership if state.restoring => Change::Order,
+            Change::Membership | Change::Appearance if state.restoring => Change::Order,
             change => change,
         }
     }
@@ -554,6 +642,8 @@ fn record(app: &AppHandle, event: impl FnOnce(&mut SessionState) -> Change) {
             schedule_write(app);
             schedule_settled_write(app);
         }
+        // A window named or colored: written now.
+        Change::Appearance => schedule_write(app),
     }
 }
 
@@ -810,6 +900,9 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             if window.is_visible().unwrap_or(false) {
                 note_opened(window.app_handle(), workspace);
             }
+            // A window shown again may have been put back into the Window
+            // menu without its color dot.
+            schedule_window_menu_marks(window.app_handle());
         }
         tauri::WindowEvent::Destroyed => {
             let app = window.app_handle();
@@ -879,6 +972,9 @@ pub struct Restore {
     /// Where the windows sat ([`merge_bounds`]); handed to the session by
     /// [`adopt_remembered_bounds`].
     bounds: HashMap<WorkspaceWindow, WindowBounds>,
+    /// What the windows are called ([`merge_appearance`]); handed over with
+    /// the bounds.
+    appearance: HashMap<WorkspaceWindow, WindowAppearance>,
 }
 
 impl Restore {
@@ -1001,6 +1097,9 @@ pub async fn load_restore(
     let bounds = merge_bounds(&remembered, legacy, displays, |id| {
         !connections_known || connections.contains_key(&id)
     });
+    let appearance = merge_appearance(&remembered, |id| {
+        !connections_known || connections.contains_key(&id)
+    });
     let extra_connections = plan
         .extras
         .iter()
@@ -1017,6 +1116,7 @@ pub async fn load_restore(
         connections,
         extra_connections,
         bounds,
+        appearance,
     }
 }
 
@@ -1048,16 +1148,20 @@ pub fn read_legacy_bounds(app: &AppHandle) -> HashMap<String, LegacyWindowState>
     }
 }
 
-/// Hand the remembered bounds to the session, before any workspace window is
-/// built: every one is built where it sat ([`remembered_bounds`]), `main`
-/// included. Also on a windowless launch, for the `main` a Dock click builds
-/// later.
+/// Hand the remembered bounds and names to the session, before any workspace
+/// window is built: every one is built where it sat ([`remembered_bounds`]),
+/// `main` included, and its page finds its name
+/// ([`get_workspace_window_appearance`]). Also on a windowless launch, for the
+/// `main` a Dock click builds later.
 pub fn adopt_remembered_bounds(app: &AppHandle, restore: &mut Restore) {
     let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
         return;
     };
     let bounds = std::mem::take(&mut restore.bounds);
-    session.lock().bounds = bounds;
+    let appearance = std::mem::take(&mut restore.appearance);
+    let mut state = session.lock();
+    state.bounds = bounds;
+    state.appearance = appearance;
 }
 
 /// Start reopening what `restore` lists. Called by the setup hook once `main`
@@ -1071,9 +1175,13 @@ pub fn begin_restore(app: &AppHandle, restore: Restore) {
         connections,
         extra_connections,
         bounds,
+        appearance,
     } = restore;
     if !bounds.is_empty() {
         session.lock().bounds = bounds;
+    }
+    if !appearance.is_empty() {
+        session.lock().appearance = appearance;
     }
     let extras = plan.extras.clone();
     {
@@ -1492,7 +1600,39 @@ const DROP_OFFSET: (f64, f64) = (160.0, 18.0);
 pub(crate) fn follow_document_title(window: tauri::WebviewWindow, title: String) {
     if !title.trim().is_empty() {
         let _ = window.set_title(&title);
+        schedule_window_menu_marks(window.app_handle());
     }
+}
+
+/// Put each named window's color dot on its entry in the Window menu (macOS:
+/// the system keeps that list, by window title). Shortly, on the main thread:
+/// a title is set asynchronously, and the system may rebuild an entry when it
+/// changes, so the dots are put back once it has.
+#[cfg(target_os = "macos")]
+fn schedule_window_menu_marks(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || crate::app_menu::paint_window_marks(&handle));
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn schedule_window_menu_marks(_app: &AppHandle) {}
+
+/// The color of each workspace window that has one, by label: for the Window
+/// menu's dots.
+pub(crate) fn window_colors(app: &AppHandle) -> HashMap<String, String> {
+    let Some(session) = app.try_state::<WorkspaceWindowSession>() else {
+        return HashMap::new();
+    };
+    let state = session.lock();
+    state
+        .appearance
+        .iter()
+        .filter_map(|(window, appearance)| Some((window.label(), appearance.color.clone()?)))
+        .collect()
 }
 
 /// Build the extra window `window` (an extra window of the local workspace or
@@ -1718,6 +1858,10 @@ pub struct ListedWorkspaceWindow {
     pub label: String,
     pub remote_connection_id: Option<i32>,
     pub window_id: Option<u32>,
+    /// What the user called it; empty when unnamed.
+    pub name: String,
+    /// Its color, one of the tab groups' palette; `None` when it has none.
+    pub color: Option<String>,
 }
 
 /// The workspace windows that exist — open, or remembered and still being
@@ -1725,8 +1869,9 @@ pub struct ListedWorkspaceWindow {
 /// windows that are not listed.
 #[tauri::command]
 pub fn list_workspace_windows(app: AppHandle) -> Vec<ListedWorkspaceWindow> {
-    let mut windows: Vec<WorkspaceWindow> = app
-        .try_state::<WorkspaceWindowSession>()
+    let session = app.try_state::<WorkspaceWindowSession>();
+    let mut windows: Vec<WorkspaceWindow> = session
+        .as_ref()
         .map(|session| session.lock().snapshot())
         .unwrap_or_default();
     for label in app.webview_windows().keys() {
@@ -1738,12 +1883,101 @@ pub fn list_workspace_windows(app: AppHandle) -> Vec<ListedWorkspaceWindow> {
     }
     windows
         .into_iter()
-        .map(|window| ListedWorkspaceWindow {
-            label: window.label(),
-            remote_connection_id: window.connection_id(),
-            window_id: window.window_id(),
+        .map(|window| {
+            let appearance = session
+                .as_ref()
+                .map(|session| session.lock().appearance_of(window))
+                .unwrap_or_default();
+            ListedWorkspaceWindow {
+                label: window.label(),
+                remote_connection_id: window.connection_id(),
+                window_id: window.window_id(),
+                name: appearance.name,
+                color: appearance.color,
+            }
         })
         .collect()
+}
+
+/// What the calling workspace window is called, and its color: read by its
+/// page when it starts, to title and tint the window.
+#[tauri::command]
+pub fn get_workspace_window_appearance(
+    window: tauri::WebviewWindow,
+    session: tauri::State<'_, WorkspaceWindowSession>,
+) -> Result<WindowAppearance, AppCommandError> {
+    let workspace = WorkspaceWindow::from_label(window.label()).ok_or_else(|| {
+        AppCommandError::invalid_input(format!("{} is not a workspace window", window.label()))
+    })?;
+    Ok(session.lock().appearance_of(workspace))
+}
+
+/// Name and color the calling workspace window (Window › Name Window…): kept
+/// with the window in the remembered list, so it comes back with them. An
+/// empty name and no color clear both. Returns what is kept: the name on one
+/// line, at most 60 characters; the color only when it is one of the palette.
+#[tauri::command]
+pub fn set_workspace_window_appearance(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    name: String,
+    color: Option<String>,
+) -> Result<WindowAppearance, AppCommandError> {
+    let workspace = WorkspaceWindow::from_label(window.label()).ok_or_else(|| {
+        AppCommandError::invalid_input(format!("{} is not a workspace window", window.label()))
+    })?;
+    let appearance = WindowAppearance::normalized(&name, color.as_deref());
+    let kept = appearance.clone();
+    record(&app, move |state| state.set_appearance(workspace, appearance));
+    schedule_window_menu_marks(&app);
+    Ok(kept)
+}
+
+/// Sent to a workspace window to open its Name Window… dialog: the Window
+/// menu's item, for the key window. Mirrored by `NAME_WINDOW_EVENT` in
+/// `src/lib/window-appearance.ts`.
+pub const NAME_WINDOW_EVENT: &str = "workspace://name-window";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NameWindowRequest {
+    /// The window whose dialog opens. Every webview hears the event; this
+    /// is what each one checks.
+    window: String,
+}
+
+/// Window › Name Window…: the key window's dialog, or — when the key window
+/// is no workspace (Settings, a commit window) — the most recently used
+/// workspace window's, brought forward first.
+pub(crate) fn name_window_from_menu(app: &AppHandle, key_label: Option<String>) {
+    let from_key = key_label.as_deref().and_then(WorkspaceWindow::from_label);
+    let target = from_key.or_else(|| {
+        app.try_state::<WorkspaceWindowSession>().and_then(|session| {
+            session
+                .lock()
+                .open
+                .iter()
+                .rev()
+                .copied()
+                .find(|w| app.get_webview_window(&w.label()).is_some())
+        })
+    });
+    let Some(target) = target else {
+        return;
+    };
+    let label = target.label();
+    if from_key.is_none() {
+        windows::show_and_focus_window(app, &label);
+    }
+    if let Err(err) = app.emit_to(
+        label.as_str(),
+        NAME_WINDOW_EVENT,
+        NameWindowRequest {
+            window: label.clone(),
+        },
+    ) {
+        tracing::warn!("[workspace-windows] Name Window… could not reach {label}: {err}");
+    }
 }
 
 /// Bring the workspace window `label` forward: the window that already shows
@@ -2053,10 +2287,10 @@ mod tests {
     #[test]
     fn stored_list_round_trips() {
         let windows = [remote(4), LOCAL, remote(2)];
-        let raw = encode_session(&windows, &HashMap::new()).unwrap();
+        let raw = encode_session(&windows, &HashMap::new(), &HashMap::new()).unwrap();
         assert_eq!(
             raw,
-            r#"{"version":2,"windows":[{"kind":"remote","connection_id":4,"label":"remote-workspace-4"},{"kind":"local","label":"main"},{"kind":"remote","connection_id":2,"label":"remote-workspace-2"}],"bounds":{}}"#
+            r#"{"version":3,"windows":[{"kind":"remote","connection_id":4,"label":"remote-workspace-4"},{"kind":"local","label":"main"},{"kind":"remote","connection_id":2,"label":"remote-workspace-2"}],"bounds":{}}"#
         );
         assert_eq!(decode_session(&raw).windows, windows);
     }
@@ -2734,7 +2968,7 @@ mod tests {
     #[test]
     fn the_stored_list_keeps_extra_windows() {
         let windows = [LOCAL, local_extra(5), remote(1), remote_extra(1, 9)];
-        let raw = encode_session(&windows, &HashMap::new()).unwrap();
+        let raw = encode_session(&windows, &HashMap::new(), &HashMap::new()).unwrap();
         assert_eq!(decode_session(&raw).windows, windows);
         assert!(raw.contains(r#"{"kind":"local_extra","window_id":5,"label":"workspace-5"}"#));
     }
@@ -3036,8 +3270,8 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let raw = encode_session(&windows, &bounds).unwrap();
-        assert!(raw.starts_with(r#"{"version":2,"#), "{raw}");
+        let raw = encode_session(&windows, &bounds, &HashMap::new()).unwrap();
+        assert!(raw.starts_with(r#"{"version":3,"#), "{raw}");
         assert!(
             raw.contains(r#""remote-workspace-1-9":{"x":10.0,"y":40.0,"width":1000.0,"height":700.0,"maximized":true"#),
             "{raw}"
@@ -3047,6 +3281,7 @@ mod tests {
             Remembered {
                 windows: windows.to_vec(),
                 bounds,
+                ..Remembered::default()
             }
         );
     }
@@ -3060,7 +3295,7 @@ mod tests {
             decode_session(raw),
             Remembered {
                 windows: vec![LOCAL, remote(1)],
-                bounds: HashMap::new(),
+                ..Remembered::default()
             }
         );
     }
@@ -3069,7 +3304,7 @@ mod tests {
     /// it reads the window by its kind and ids, and ignores the label.
     #[test]
     fn a_version_2_entry_still_reads_as_a_window_for_an_older_build() {
-        let raw = encode_session(&[remote_extra(3, 7)], &HashMap::new()).unwrap();
+        let raw = encode_session(&[remote_extra(3, 7)], &HashMap::new(), &HashMap::new()).unwrap();
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let entry = value["windows"][0].clone();
         assert_eq!(
@@ -3093,7 +3328,7 @@ mod tests {
 
         let empty: HashMap<WorkspaceWindow, WindowBounds> =
             [(LOCAL, at(0.0, 0.0, 0.0, 0.0))].into_iter().collect();
-        let raw = encode_session(&[LOCAL], &empty).unwrap();
+        let raw = encode_session(&[LOCAL], &empty, &HashMap::new()).unwrap();
         assert!(raw.ends_with(r#""bounds":{}}"#), "{raw}");
     }
 
@@ -3165,6 +3400,7 @@ mod tests {
             bounds: [(LOCAL, at(100.0, 60.0, 1200.0, 800.0))]
                 .into_iter()
                 .collect(),
+            ..Remembered::default()
         };
         let plugin: HashMap<String, LegacyWindowState> =
             [("main".to_string(), legacy(0, 0, 3000, 2000))]
@@ -3385,5 +3621,245 @@ mod tests {
         assert_eq!(ids, vec![two.id, one.id]);
         assert_eq!(restore.plan.front, remote(one.id));
         assert!(restore.show_local());
+    }
+
+    // --- what the windows are called ---------------------------------------
+
+    fn named(name: &str, color: Option<&str>) -> WindowAppearance {
+        WindowAppearance::normalized(name, color)
+    }
+
+    #[test]
+    fn the_stored_list_keeps_what_each_window_is_called() {
+        let windows = [LOCAL, remote(1), local_extra(5)];
+        let appearance: HashMap<WorkspaceWindow, WindowAppearance> = [
+            (LOCAL, named("Projects A", Some("blue"))),
+            (local_extra(5), named("Needs C", None)),
+            (remote(1), named("", Some("orange"))),
+        ]
+        .into_iter()
+        .collect();
+        let raw = encode_session(&windows, &HashMap::new(), &appearance).unwrap();
+        assert!(raw.starts_with(r#"{"version":3,"#), "{raw}");
+        assert!(
+            raw.contains(r#""appearance":{"main":{"name":"Projects A","color":"blue"},"remote-workspace-1":{"name":"","color":"orange"},"workspace-5":{"name":"Needs C","color":null}}"#),
+            "{raw}"
+        );
+        assert_eq!(
+            decode_session(&raw),
+            Remembered {
+                windows: windows.to_vec(),
+                appearance,
+                ..Remembered::default()
+            }
+        );
+    }
+
+    /// Nobody named a window: the row reads as it did before names existed.
+    #[test]
+    fn no_names_leave_no_trace_in_the_stored_list() {
+        let empty: HashMap<WorkspaceWindow, WindowAppearance> =
+            [(LOCAL, WindowAppearance::default())].into_iter().collect();
+        let raw = encode_session(&[LOCAL], &HashMap::new(), &empty).unwrap();
+        assert!(!raw.contains("appearance"), "{raw}");
+        assert!(raw.ends_with(r#""bounds":{}}"#), "{raw}");
+    }
+
+    /// The list fork.263 wrote (version 2, no names) loads as before: every
+    /// window, every frame, no names.
+    #[test]
+    fn a_version_2_list_reads_as_windows_without_names() {
+        let raw = r#"{"version":2,"windows":[{"kind":"local","label":"main"},{"kind":"local_extra","window_id":5,"label":"workspace-5"}],"bounds":{
+            "main":{"x":1,"y":2,"width":300,"height":400}
+        }}"#;
+        let remembered = decode_session(raw);
+        assert_eq!(remembered.windows, vec![LOCAL, local_extra(5)]);
+        assert_eq!(remembered.bounds.len(), 1);
+        assert!(remembered.appearance.is_empty());
+    }
+
+    /// What a build that knows only version 2 does with a version 3 row: the
+    /// windows and their frames, the names ignored.
+    #[test]
+    fn a_version_3_list_still_reads_for_a_version_2_build() {
+        #[derive(Deserialize)]
+        struct Version2 {
+            windows: Vec<WorkspaceWindow>,
+            bounds: HashMap<String, WindowBounds>,
+        }
+        let appearance: HashMap<WorkspaceWindow, WindowAppearance> =
+            [(LOCAL, named("Projects A", Some("red")))].into_iter().collect();
+        let bounds: HashMap<WorkspaceWindow, WindowBounds> =
+            [(LOCAL, at(100.0, 60.0, 1200.0, 800.0))].into_iter().collect();
+        let raw = encode_session(&[LOCAL], &bounds, &appearance).unwrap();
+        let old: Version2 = serde_json::from_str(&raw).unwrap();
+        assert_eq!(old.windows, vec![LOCAL]);
+        assert_eq!(old.bounds["main"], at(100.0, 60.0, 1200.0, 800.0));
+    }
+
+    #[test]
+    fn names_that_cannot_be_read_are_skipped_and_the_rest_cleaned() {
+        let raw = r#"{"version":3,"windows":[{"kind":"local","label":"main"}],"bounds":{},"appearance":{
+            "main":{"name":"  Projects\nA ","color":"chartreuse"},
+            "settings":{"name":"Not a workspace"},
+            "remote-workspace-2":"blue",
+            "workspace-5":{"name":"   ","color":null}
+        }}"#;
+        let remembered = decode_session(raw);
+        assert_eq!(remembered.appearance.len(), 1);
+        assert_eq!(remembered.appearance[&LOCAL], named("Projects A", None));
+    }
+
+    #[test]
+    fn naming_a_window_is_written_and_clearing_it_forgets_it() {
+        let mut state = SessionState::default();
+        state.mark_open(LOCAL);
+        assert_eq!(
+            state.set_appearance(LOCAL, named("Projects A", Some("blue"))),
+            Change::Appearance
+        );
+        // The same again changes nothing, so nothing is written.
+        assert_eq!(
+            state.set_appearance(LOCAL, named("Projects A", Some("blue"))),
+            Change::None
+        );
+        assert_eq!(state.appearance_of(LOCAL), named("Projects A", Some("blue")));
+        assert_eq!(
+            state.set_appearance(LOCAL, named("Projects A", Some("green"))),
+            Change::Appearance
+        );
+        assert_eq!(
+            state.set_appearance(LOCAL, WindowAppearance::default()),
+            Change::Appearance
+        );
+        assert!(state.appearance.is_empty());
+        assert_eq!(state.appearance_of(LOCAL), WindowAppearance::default());
+        assert_eq!(
+            state.set_appearance(LOCAL, WindowAppearance::default()),
+            Change::None
+        );
+    }
+
+    /// Like its place: a primary window keeps its name while closed, so it
+    /// comes back named when opened again; an extra window never comes back,
+    /// so its name goes — and a late write cannot bring it back.
+    #[test]
+    fn a_closed_primary_window_keeps_its_name_and_an_extra_one_does_not() {
+        let mut state = SessionState::default();
+        for window in [LOCAL, remote(1), local_extra(5)] {
+            state.mark_open(window);
+            state.set_appearance(window, named("Named", Some("cyan")));
+        }
+        state.mark_closed(LOCAL);
+        state.mark_closed(remote(1));
+        state.mark_closed(local_extra(5));
+        assert_eq!(state.appearance_of(LOCAL), named("Named", Some("cyan")));
+        assert_eq!(state.appearance_of(remote(1)), named("Named", Some("cyan")));
+        assert_eq!(state.appearance_of(local_extra(5)), WindowAppearance::default());
+        assert_eq!(
+            state.set_appearance(local_extra(5), named("Late", None)),
+            Change::None
+        );
+        assert!(!state.appearance.contains_key(&local_extra(5)));
+    }
+
+    #[test]
+    fn naming_waits_for_a_restore_and_stops_at_quit() {
+        let session = WorkspaceWindowSession::new();
+        session.lock().restoring = true;
+        session.apply(|state| state.mark_open(LOCAL));
+        assert_eq!(
+            session.apply_change(|state| state.set_appearance(LOCAL, named("A", None))),
+            Change::Order
+        );
+        session.lock().complete_restore();
+        assert_eq!(
+            session.apply_change(|state| state.set_appearance(LOCAL, named("B", None))),
+            Change::Appearance
+        );
+        assert!(session.freeze());
+        assert_eq!(
+            session.apply_change(|state| state.set_appearance(LOCAL, named("C", None))),
+            Change::None
+        );
+        // At quit the windows go away, but not their names: they come back.
+        session.apply(|state| state.mark_closed(LOCAL));
+        assert_eq!(session.lock().appearance_of(LOCAL), named("B", None));
+    }
+
+    /// A launch starts from the names of the windows that come back, and of
+    /// the closed primary windows; not from those of extra windows that are
+    /// gone, nor of connections deleted since.
+    #[test]
+    fn a_launch_keeps_the_names_of_windows_that_can_come_back() {
+        let remembered = Remembered {
+            windows: vec![LOCAL, local_extra(5), remote_extra(1, 9)],
+            appearance: [
+                (LOCAL, named("Projects A", Some("blue"))),
+                (remote(1), named("Box", None)),
+                (remote(2), named("Deleted box", None)),
+                (local_extra(5), named("Needs C", Some("green"))),
+                (local_extra(6), named("Closed before", None)),
+                (remote_extra(1, 9), named("Box B", None)),
+            ]
+            .into_iter()
+            .collect(),
+            ..Remembered::default()
+        };
+        let merged = merge_appearance(&remembered, |id| id == 1);
+        let mut kept: Vec<String> = merged.keys().map(|w| w.label()).collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            vec![
+                "main",
+                "remote-workspace-1",
+                "remote-workspace-1-9",
+                "workspace-5"
+            ]
+        );
+    }
+
+    /// Named windows come back named after a quit and a launch, through the
+    /// database.
+    #[tokio::test]
+    async fn names_come_back_with_their_windows() {
+        let db = fresh_in_memory_db().await;
+        let box_ = remote_workspace_connection_service::create(
+            &db.conn,
+            "box",
+            "http://box.example:3080",
+            "t",
+            &[],
+        )
+        .await
+        .unwrap();
+        let session = WorkspaceWindowSession::new();
+        session.apply(|state| state.mark_open(LOCAL));
+        session.apply(|state| state.mark_open(remote_extra(box_.id, 77)));
+        session.apply(|state| state.mark_open(local_extra(3)));
+        session.apply_change(|state| state.set_appearance(LOCAL, named("Projects A", Some("blue"))));
+        session.apply_change(|state| {
+            state.set_appearance(remote_extra(box_.id, 77), named("Projects B", Some("purple")))
+        });
+        session.apply_change(|state| state.set_appearance(local_extra(3), named("Needs C", None)));
+        session.write_latest(&db.conn).await;
+
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
+        assert_eq!(restore.appearance.len(), 3);
+        assert_eq!(restore.appearance[&LOCAL], named("Projects A", Some("blue")));
+        assert_eq!(
+            restore.appearance[&remote_extra(box_.id, 77)],
+            named("Projects B", Some("purple"))
+        );
+        assert_eq!(restore.appearance[&local_extra(3)], named("Needs C", None));
+
+        // The connection deleted: its windows' names go with it.
+        remote_workspace_connection_service::delete(&db.conn, box_.id)
+            .await
+            .unwrap();
+        let restore = load_restore(&db.conn, false, true, &HashMap::new(), &[]).await;
+        assert_eq!(restore.appearance.len(), 2);
+        assert!(!restore.appearance.contains_key(&remote_extra(box_.id, 77)));
     }
 }

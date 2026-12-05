@@ -169,6 +169,9 @@ pub mod workspace_search;
 pub mod workspace_state;
 /// Which workspace window a label names (every runtime).
 pub mod workspace_window_kind;
+/// What the user calls a workspace window, and its color (desktop).
+#[cfg(feature = "tauri-runtime")]
+pub mod workspace_window_appearance;
 /// Where a workspace window sits, and where it goes back to (desktop).
 #[cfg(feature = "tauri-runtime")]
 pub mod workspace_window_bounds;

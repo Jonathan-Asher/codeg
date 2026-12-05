@@ -26,7 +26,10 @@
 //! any other window.
 //!
 //! The Window menu opens a new window of the key window's workspace (⇧⌘N),
-//! with tabs of its own; macOS lists every window there by its title.
+//! with tabs of its own; macOS lists every window there by its title. "Name
+//! Window…" names and colors the key window, as a browser does: the page
+//! leads its title with the name, and the window's entry in that list gets a
+//! dot of its color ([`paint_window_marks`]).
 //!
 //! The Window menu also opens the local workspace (`main`), which a launch
 //! that brings back only remote workspaces leaves hidden. The menu bar is
@@ -36,11 +39,14 @@
 //! Windows and Linux have no application menu, so nothing there turns an
 //! unclaimed Ctrl+W into closing the window.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 
 use objc2::rc::Retained;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSWindow};
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{NSApplication, NSImage, NSWindow};
+use objc2_foundation::{NSData, NSSize};
 use serde::Serialize;
 use tauri::menu::{
     AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
@@ -57,6 +63,9 @@ const OPEN_LOCAL_WORKSPACE_ID: &str = "app-menu:open-local-workspace";
 /// The Window menu's "New Window" (⇧⌘N): another window of the key window's
 /// workspace, with tabs of its own.
 const NEW_WINDOW_ID: &str = "app-menu:new-window";
+/// The Window menu's "Name Window…": the key workspace window's name and
+/// color dialog.
+const NAME_WINDOW_ID: &str = "app-menu:name-window";
 
 /// Sent to a workspace window when ⌘W reached the menu while it was the key
 /// window. Mirrored by `CLOSE_SHORTCUT_EVENT` in `src/lib/menu-close-shortcut.ts`.
@@ -108,6 +117,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         true,
         Some("CmdOrCtrl+Shift+N"),
     )?;
+    let name_window = MenuItem::with_id(app, NAME_WINDOW_ID, "Name Window…", true, None::<&str>)?;
     Menu::with_items(
         app,
         &[
@@ -154,6 +164,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 true,
                 &[
                     &new_window,
+                    &name_window,
                     &open_local_workspace,
                     &PredefinedMenuItem::separator(app)?,
                     &PredefinedMenuItem::minimize(app, None)?,
@@ -175,14 +186,10 @@ pub fn handle_event(app: &AppHandle, id: &str) -> bool {
             crate::commands::workspace_windows::show_local_workspace_window(app)
         }
         NEW_WINDOW_ID => {
-            let key_label = key_window().and_then(|key| {
-                let key_ptr = Retained::as_ptr(&key) as *mut c_void;
-                app.webview_windows()
-                    .into_values()
-                    .find(|window| window.ns_window().is_ok_and(|ptr| ptr == key_ptr))
-                    .map(|window| window.label().to_string())
-            });
-            crate::commands::workspace_windows::open_new_window_from_menu(app, key_label);
+            crate::commands::workspace_windows::open_new_window_from_menu(app, key_label(app));
+        }
+        NAME_WINDOW_ID => {
+            crate::commands::workspace_windows::name_window_from_menu(app, key_label(app));
         }
         CLOSE_ID => close_shortcut(app),
         CLOSE_WINDOW_ID => {
@@ -197,6 +204,111 @@ pub fn handle_event(app: &AppHandle, id: &str) -> bool {
 
 fn key_window() -> Option<Retained<NSWindow>> {
     NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()
+}
+
+/// The label of the key window, when it is one of ours.
+fn key_label(app: &AppHandle) -> Option<String> {
+    let key = key_window()?;
+    let key_ptr = Retained::as_ptr(&key) as *mut c_void;
+    app.webview_windows()
+        .into_values()
+        .find(|window| window.ns_window().is_ok_and(|ptr| ptr == key_ptr))
+        .map(|window| window.label().to_string())
+}
+
+/// Put a dot of its color on each colored workspace window's entry in the
+/// Window menu, and take it off the others. macOS keeps that list itself —
+/// one entry per window, by its title, targeting the window — so the entries
+/// are found by their target. Main thread only (menu events and
+/// `run_on_main_thread` are).
+pub(crate) fn paint_window_marks(app: &AppHandle) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Some(menu) = NSApplication::sharedApplication(mtm).windowsMenu() else {
+        return;
+    };
+    let colors = crate::commands::workspace_windows::window_colors(app);
+    let workspace: Vec<(*mut c_void, Option<String>)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| is_workspace_window(label))
+        .filter_map(|(label, window)| {
+            let ptr = window.ns_window().ok()?;
+            Some((ptr, colors.get(&label).cloned()))
+        })
+        .collect();
+    for index in 0..menu.numberOfItems() {
+        let Some(item) = menu.itemAtIndex(index) else {
+            continue;
+        };
+        let Some(target) = item.target() else {
+            continue;
+        };
+        let target_ptr = Retained::as_ptr(&target) as *mut c_void;
+        let Some((_, color)) = workspace.iter().find(|(ptr, _)| *ptr == target_ptr) else {
+            continue;
+        };
+        let dot = color.as_deref().and_then(color_dot);
+        item.setImage(dot.as_deref());
+    }
+}
+
+thread_local! {
+    /// The dot images, by color: made once, on the main thread.
+    static DOTS: RefCell<HashMap<String, Retained<NSImage>>> = RefCell::new(HashMap::new());
+}
+
+/// Side of a dot, in points, and the pixels it is drawn at (Retina).
+const DOT_POINTS: f64 = 10.0;
+const DOT_PIXELS: u32 = 20;
+
+/// The tone a color's dot takes in the menu, which is light or dark with the
+/// system: the middle of each palette color, readable on both. Mirrors the
+/// palette of `src/lib/manual-tab-groups.ts`.
+fn menu_tone(color: &str) -> Option<[u8; 3]> {
+    Some(match color {
+        "grey" => [0x9a, 0xa0, 0xa6],
+        "blue" => [0x42, 0x85, 0xf4],
+        "red" => [0xea, 0x43, 0x35],
+        "yellow" => [0xfb, 0xbc, 0x04],
+        "green" => [0x34, 0xa8, 0x53],
+        "pink" => [0xe5, 0x25, 0x92],
+        "purple" => [0xa1, 0x42, 0xf4],
+        "cyan" => [0x24, 0xc1, 0xe0],
+        "orange" => [0xfa, 0x90, 0x3e],
+        _ => return None,
+    })
+}
+
+fn color_dot(color: &str) -> Option<Retained<NSImage>> {
+    if let Some(known) = DOTS.with(|dots| dots.borrow().get(color).cloned()) {
+        return Some(known);
+    }
+    let png = dot_png(menu_tone(color)?)?;
+    let data = NSData::with_bytes(&png);
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    image.setSize(NSSize::new(DOT_POINTS, DOT_POINTS));
+    DOTS.with(|dots| dots.borrow_mut().insert(color.to_string(), image.clone()));
+    Some(image)
+}
+
+/// A filled circle of `rgb`, edges smoothed, on a transparent square: PNG.
+fn dot_png(rgb: [u8; 3]) -> Option<Vec<u8>> {
+    let size = DOT_PIXELS;
+    let center = size as f64 / 2.0;
+    let radius = center - 1.0;
+    let image = image::RgbaImage::from_fn(size, size, |x, y| {
+        let dx = x as f64 + 0.5 - center;
+        let dy = y as f64 + 0.5 - center;
+        let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+        image::Rgba([rgb[0], rgb[1], rgb[2], (coverage * 255.0).round() as u8])
+    });
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
 }
 
 fn close_shortcut(app: &AppHandle) {
@@ -241,6 +353,20 @@ fn focused_surface(_window: &NSWindow) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_palette_color_has_a_menu_dot() {
+        for color in crate::commands::workspace_window_appearance::WINDOW_COLORS {
+            let png = dot_png(menu_tone(color).expect(color)).expect(color);
+            let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), (DOT_PIXELS, DOT_PIXELS));
+            // Solid in the middle, clear in the corners.
+            let middle = DOT_PIXELS / 2;
+            assert_eq!(decoded.get_pixel(middle, middle)[3], 255, "{color}");
+            assert_eq!(decoded.get_pixel(0, 0)[3], 0, "{color}");
+        }
+        assert!(menu_tone("plaid").is_none());
+    }
 
     #[test]
     fn workspace_windows_are_main_and_remote_workspaces() {

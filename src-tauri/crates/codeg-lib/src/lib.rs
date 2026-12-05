@@ -2613,6 +2613,8 @@ mod tauri_app {
                 workspace_windows::open_workspace_window,
                 workspace_windows::take_workspace_window_handoff,
                 workspace_windows::list_workspace_windows,
+                workspace_windows::get_workspace_window_appearance,
+                workspace_windows::set_workspace_window_appearance,
                 workspace_windows::focus_workspace_window,
                 workspace_windows::resolve_tab_drop,
                 remote_proxy_commands::remote_http_call,
