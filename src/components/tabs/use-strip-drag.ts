@@ -14,10 +14,17 @@ import {
   type TabDragPlan,
 } from "@/lib/tab-strip-drag"
 import {
+  isOutsideViewport,
   isOutsideWindow,
   tabTearOffHandler,
   type TabTearOffRequest,
 } from "@/lib/tab-tear-off"
+import {
+  startTabDragTrace,
+  type TabDragEnd,
+  type TabDragResult,
+  type TabDragTrace,
+} from "@/lib/tab-drag-trace"
 import { tabDropBadge, type TabDropBadgeContent } from "./tab-drop-badge"
 
 /**
@@ -37,6 +44,15 @@ import { tabDropBadge, type TabDropBadgeContent } from "./tab-drop-badge"
  * `external` targets (another split group's strip, a view to split); outside
  * the WINDOW it is the tear-off handler's (`lib/tab-tear-off`), when one is
  * registered.
+ *
+ * In the desktop app a frame never waits on the app: "outside the window" is
+ * read from the pointer against the viewport measured at the start, the
+ * tear-off handler is asked once each time the pointer goes past the edge,
+ * and the app itself is asked only on the drop. A drag also always ends —
+ * on the release, and when the release cannot have been seen: the window
+ * losing focus or being hidden, the strip losing the pointer, a move with the
+ * button already up, a new press. Every drag writes one summary line to the
+ * app's log (`lib/tab-drag-trace`).
  */
 
 export type StripLift =
@@ -64,9 +80,12 @@ export type StripDrop =
 /** Something outside the strip a lifted tab can be dropped on. */
 export interface StripExternalTargets<T> {
   /** What is under the pointer, or null. Called once a frame while the
-   *  pointer is off the strip (inside the window). */
+   *  pointer is off the strip (inside the window), before the frame writes
+   *  anything, so a hit test reads the layout the last frame left. */
   resolve: (slot: StripSlot, clientX: number, clientY: number) => T | null
-  /** Every frame off the strip, with what `resolve` found. */
+  /** Every frame off the strip (inside the window), with what `resolve`
+   *  found; once with null when the pointer leaves that area. It must not
+   *  write a store every frame: only when the target changes. */
   move: (
     slot: StripSlot,
     clientX: number,
@@ -155,17 +174,30 @@ interface Drag {
   stripBottom: number
   /** Where the strip's visible row ends (its pinned buttons start). */
   visibleRight: number
+  /** The window's viewport when the drag started: "outside the window" is
+   *  read against it, so a frame reads nothing from the window. */
+  viewWidth: number
+  viewHeight: number
   startContentX: number
   shifts: number[]
   translate: number
   offStrip: boolean
   outside: boolean
+  /** Over the window, off the strip: the external targets are live. */
+  overExternal: boolean
   tearOff: boolean
+  /** What the tear-off handler said about this excursion past the window's
+   *  edge (null: not asked yet, or back inside). */
+  canLeave: boolean | null
   external: unknown | null
   lastDrop: StripDrop | null
   blocked: boolean
   raf: number | null
+  trace: TabDragTrace
 }
+
+const now = () =>
+  typeof performance !== "undefined" ? performance.now() : Date.now()
 
 function isEditable(target: EventTarget | null): boolean {
   const el = target as Element | null
@@ -247,9 +279,38 @@ class StripDragController<T> {
     const strip = this.opts.stripRef.current
     if (!press || !drag || !strip) return
     drag.raf = null
+    const began = now()
+    try {
+      this.draw(press, drag, strip)
+    } finally {
+      drag.trace.work(now() - began)
+    }
+  }
+
+  /** What a drop outside the window would hand the tear-off handler, at the
+   *  pointer's current position. */
+  private tearOffRequest(press: Press, drag: Drag): TabTearOffRequest | null {
+    const build = this.opts.tearOffRequest
+    if (!build) return null
+    return build(
+      {
+        kind: drag.lift.kind === "tab" ? "tab" : "run",
+        slot: drag.model.slots[drag.from],
+        count: drag.count,
+      },
+      {
+        clientX: press.x,
+        clientY: press.y,
+        screenX: press.screenX,
+        screenY: press.screenY,
+      }
+    )
+  }
+
+  private draw(press: Press, drag: Drag, strip: HTMLDivElement) {
     const opts = this.opts
     const { x, y } = press
-    const outside = isOutsideWindow(x, y)
+    const outside = isOutsideWindow(x, y, drag.viewWidth, drag.viewHeight)
     // Off the strip: above or below it, or past either end (a split group
     // beside it has its own strip at the same height).
     const offStrip =
@@ -258,6 +319,16 @@ class StripDragController<T> {
       y > drag.stripBottom + OFF_STRIP_PX ||
       x < drag.stripLeft - OFF_STRIP_PX ||
       x > drag.stripRight + OFF_STRIP_PX
+
+    // Off the strip, over the window: what is under the pointer (another
+    // split group, a view to split). Hit-tested before this frame writes
+    // anything, so it reads the layout the last frame left instead of forcing
+    // a style pass over what was just moved.
+    const slot = drag.model.slots[drag.from]
+    const external = opts.external
+    const overExternal =
+      offStrip && !outside && drag.lift.kind === "tab" && external != null
+    const target = overExternal ? external.resolve(slot, x, y) : null
 
     // Near an end of a strip that scrolls, scroll it.
     let scroll = strip.scrollLeft
@@ -353,38 +424,41 @@ class StripDragController<T> {
       )
     }
 
-    // Off the strip: other targets, or out of the window.
-    const slot = drag.model.slots[drag.from]
-    const external = opts.external
-    if (offStrip && !outside && drag.lift.kind === "tab" && external) {
-      const target = external.resolve(slot, x, y)
+    // Off the strip, over the window: the other targets.
+    if (overExternal) {
       drag.external = target
       external.move(slot, x, y, target)
-    } else if (drag.external != null || (offStrip && external)) {
+    } else if (drag.overExternal) {
       drag.external = null
       external?.move(slot, x, y, null)
     }
+    drag.overExternal = overExternal
+
+    // Out of the window: the tear-off handler, once past the edge's margin.
+    // It is asked whether the tabs may leave once per trip out there, and
+    // follows the pointer only if it wants to (`move`).
     const handler = tabTearOffHandler()
-    const request =
-      outside && handler && opts.tearOffRequest
-        ? opts.tearOffRequest(
-            {
-              kind: drag.lift.kind === "tab" ? "tab" : "run",
-              slot,
-              count: drag.count,
-            },
-            {
-              clientX: x,
-              clientY: y,
-              screenX: press.screenX,
-              screenY: press.screenY,
-            }
-          )
-        : null
-    const tearOff =
-      request != null && handler != null && (handler.accepts?.(request) ?? true)
-    if (tearOff && request) handler!.move?.(request)
-    else if (drag.tearOff) handler?.cancel?.()
+    let tearOff = false
+    if (
+      outside &&
+      handler &&
+      opts.tearOffRequest &&
+      isOutsideViewport(x, y, drag.viewWidth, drag.viewHeight)
+    ) {
+      let request: TabTearOffRequest | null = null
+      if (drag.canLeave == null) {
+        request = this.tearOffRequest(press, drag)
+        drag.canLeave = request != null && (handler.accepts?.(request) ?? true)
+      }
+      tearOff = drag.canLeave
+      if (tearOff && handler.move) {
+        request ??= this.tearOffRequest(press, drag)
+        if (request) handler.move(request)
+      }
+    } else {
+      drag.canLeave = null
+    }
+    if (!tearOff && drag.tearOff) handler?.cancel?.()
     drag.tearOff = tearOff
     drag.outside = outside
 
@@ -428,10 +502,12 @@ class StripDragController<T> {
   }
 
   /** Commit, then let every slot glide from where it is shown to where the
-   *  new order puts it. */
+   *  new order puts it. A commit that throws still leaves the strip at
+   *  rest. */
   private commitWithGlide(drag: Drag, commit: () => void) {
     const strip = this.opts.stripRef.current
     if (!strip) {
+      this.putBack(drag)
       commit()
       return
     }
@@ -439,7 +515,12 @@ class StripDragController<T> {
     for (const el of strip.querySelectorAll<HTMLElement>("[data-strip-slot]")) {
       before.set(el.dataset.stripSlot ?? "", el.getBoundingClientRect().left)
     }
-    flushSync(commit)
+    try {
+      flushSync(commit)
+    } catch (err) {
+      this.putBack(drag)
+      throw err
+    }
     const els = Array.from(
       strip.querySelectorAll<HTMLElement>("[data-strip-slot]")
     )
@@ -468,15 +549,30 @@ class StripDragController<T> {
     this.settleLater([...new Set([...drag.els, ...els])])
   }
 
-  private finish(commit: boolean) {
+  /**
+   * End the press: `commit` for a release (the drop happens where it was
+   * let go), not for a cancel. Everything the drag set up is undone first,
+   * so whatever the drop then does (or throws), nothing stays lifted, the
+   * listeners are gone and the next press starts afresh.
+   */
+  private finish(commit: boolean, end: TabDragEnd) {
     const press = this.press
     if (!press) return
     const drag = press.drag
+    const releasedAt = now()
     if (drag) {
+      drag.trace.release(end)
       // The release's own position counts, whatever frame is pending.
       if (drag.raf != null) cancelAnimationFrame(drag.raf)
       drag.raf = null
-      if (commit) this.frame()
+      if (commit) {
+        try {
+          this.frame()
+        } catch (err) {
+          console.error("[tab-strip] the release's frame failed:", err)
+          commit = false
+        }
+      }
       if (drag.raf != null) cancelAnimationFrame(drag.raf)
       drag.raf = null
     }
@@ -485,8 +581,7 @@ class StripDragController<T> {
     if (press.longPress) clearTimeout(press.longPress)
     press.touchGuard?.()
     if (!drag) return
-    const opts = this.opts
-    const strip = opts.stripRef.current
+    const strip = this.opts.stripRef.current
     tabDropBadge.set(null)
     document.removeEventListener("selectstart", preventSelect, true)
     if (strip) {
@@ -499,44 +594,48 @@ class StripDragController<T> {
         /* already released */
       }
     }
-    suppressNextClick(strip)
+    if (commit) suppressNextClick(strip)
+    let result: TabDragResult = "back"
+    try {
+      result = this.drop(press, drag, commit)
+    } finally {
+      drag.trace.dropped(result, now() - releasedAt)
+    }
+  }
+
+  /** What the release does, once the drag is torn down. */
+  private drop(press: Press, drag: Drag, commit: boolean): TabDragResult {
+    const opts = this.opts
     const slot = drag.model.slots[drag.from]
     const handler = tabTearOffHandler()
     if (commit && drag.tearOff && handler && opts.tearOffRequest) {
       // Out of the window: the tear-off handler's (see `lib/tab-tear-off`).
-      const request = opts.tearOffRequest(
-        {
-          kind: drag.lift.kind === "tab" ? "tab" : "run",
-          slot,
-          count: drag.count,
-        },
-        {
-          clientX: press.x,
-          clientY: press.y,
-          screenX: press.screenX,
-          screenY: press.screenY,
-        }
-      )
+      const request = this.tearOffRequest(press, drag)
       this.putBack(drag)
-      opts.external?.end()
-      if (request) handler.drop(request)
-      return
+      endExternal(opts)
+      if (!request) return "back"
+      handler.drop(request)
+      return "tear-off"
     }
     if (drag.tearOff) handler?.cancel?.()
     if (commit && drag.external != null && opts.external) {
       const target = drag.external as T
       this.putBack(drag)
-      opts.external.drop(slot, press.x, press.y, target)
-      opts.external.end()
-      return
+      try {
+        opts.external.drop(slot, press.x, press.y, target)
+      } finally {
+        endExternal(opts)
+      }
+      return "external"
     }
-    opts.external?.end()
+    endExternal(opts)
     const drop = commit && !drag.offStrip ? drag.lastDrop : null
     if (drop && drop.plan.changed) {
       this.commitWithGlide(drag, () => opts.onDrop(drop))
-      return
+      return "reorder"
     }
     this.putBack(drag)
+    return "back"
   }
 
   // ── Start ────────────────────────────────────────────────────────────────
@@ -605,16 +704,21 @@ class StripDragController<T> {
       stripTop: stripRect.top,
       stripBottom: stripRect.bottom,
       visibleRight,
+      viewWidth: window.innerWidth,
+      viewHeight: window.innerHeight,
       startContentX: press.startX - stripRect.left + scroll,
       shifts: new Array<number>(els.length).fill(0),
       translate: 0,
       offStrip: false,
       outside: false,
+      overExternal: false,
       tearOff: false,
+      canLeave: null,
       external: null,
       lastDrop: null,
       blocked: false,
       raf: null,
+      trace: startTabDragTrace({ slots: model.slots.length }),
     }
     strip.setAttribute("data-strip-dragging", "")
     try {
@@ -632,11 +736,19 @@ class StripDragController<T> {
   private onPointerMove = (event: PointerEvent) => {
     const press = this.press
     if (!press || event.pointerId !== press.pointerId) return
+    // A mouse moving with no button down was released where this page could
+    // not see it (another window, a menu, a native drag took the release):
+    // the press is over, wherever it was.
+    if (press.pointerType === "mouse" && event.buttons === 0) {
+      this.finish(false, "released")
+      return
+    }
     press.x = event.clientX
     press.y = event.clientY
     press.screenX = event.screenX
     press.screenY = event.screenY
     if (press.drag) {
+      press.drag.trace.move()
       this.schedule()
       return
     }
@@ -644,7 +756,7 @@ class StripDragController<T> {
     const dy = event.clientY - press.startY
     if (press.pointerType !== "mouse") {
       // Moving before the long press is up: a scroll, not a drag.
-      if (Math.hypot(dx, dy) > TOUCH_SLOP_PX) this.finish(false)
+      if (Math.hypot(dx, dy) > TOUCH_SLOP_PX) this.finish(false, "cancel")
       return
     }
     if (Math.hypot(dx, dy) < MOUSE_SLOP_PX) return
@@ -653,7 +765,7 @@ class StripDragController<T> {
     if (Math.abs(dx) >= BLOCKED_SLOP_PX) {
       const opts = this.opts
       const slot = opts.getModel().slots.find((s) => s.key === press.slotKey)
-      this.finish(false)
+      this.finish(false, "cancel")
       if (slot) opts.onBlockedPress?.(slot)
     }
   }
@@ -663,34 +775,77 @@ class StripDragController<T> {
     if (!press || event.pointerId !== press.pointerId) return
     press.x = event.clientX
     press.y = event.clientY
-    this.finish(true)
+    this.finish(true, "up")
   }
 
   private onPointerCancel = (event: PointerEvent) => {
     const press = this.press
     if (!press || event.pointerId !== press.pointerId) return
-    this.finish(false)
+    this.finish(false, "cancel")
+  }
+
+  /** The strip lost the pointer mid-drag (its release went unseen, or
+   *  something took the capture): the drag cannot go on reliably. A release
+   *  the strip saw has ended the press before this arrives. */
+  private onLostCapture = (event: PointerEvent) => {
+    const press = this.press
+    if (!press?.drag || event.pointerId !== press.pointerId) return
+    if (event.target !== this.opts.stripRef.current) return
+    this.finish(false, "lost-capture")
   }
 
   private onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !this.press?.drag) return
     event.preventDefault()
     event.stopPropagation()
-    this.finish(false)
+    this.finish(false, "escape")
+  }
+
+  /** A press anywhere while this one is open: a mouse is pressed once at a
+   *  time, so this one's release went unseen. (Listened to from the press
+   *  on, so the press itself never sees its own event here.) */
+  private onAnyPointerDown = (event: PointerEvent) => {
+    const press = this.press
+    if (!press) return
+    if (
+      (event.pointerType || "mouse") === "mouse" ||
+      event.pointerId === press.pointerId
+    ) {
+      this.finish(false, "stale")
+    }
+  }
+
+  /** The window lost focus: its release may go to whatever took it. */
+  private onBlur = () => {
+    if (this.press) this.finish(false, "blur")
+  }
+
+  private onVisibilityChange = () => {
+    if (this.press && document.visibilityState === "hidden") {
+      this.finish(false, "hidden")
+    }
   }
 
   private attach() {
+    window.addEventListener("pointerdown", this.onAnyPointerDown, true)
     window.addEventListener("pointermove", this.onPointerMove, true)
     window.addEventListener("pointerup", this.onPointerUp, true)
     window.addEventListener("pointercancel", this.onPointerCancel, true)
+    window.addEventListener("lostpointercapture", this.onLostCapture, true)
     window.addEventListener("keydown", this.onKeyDown, true)
+    window.addEventListener("blur", this.onBlur)
+    document.addEventListener("visibilitychange", this.onVisibilityChange)
   }
 
   private detach() {
+    window.removeEventListener("pointerdown", this.onAnyPointerDown, true)
     window.removeEventListener("pointermove", this.onPointerMove, true)
     window.removeEventListener("pointerup", this.onPointerUp, true)
     window.removeEventListener("pointercancel", this.onPointerCancel, true)
+    window.removeEventListener("lostpointercapture", this.onLostCapture, true)
     window.removeEventListener("keydown", this.onKeyDown, true)
+    window.removeEventListener("blur", this.onBlur)
+    document.removeEventListener("visibilitychange", this.onVisibilityChange)
   }
 
   /** A touch held still: keep the page from scrolling while it waits and
@@ -720,7 +875,16 @@ class StripDragController<T> {
   }
 
   onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button !== 0 || this.press) return
+    const pointerType = event.pointerType || "mouse"
+    if (this.press) {
+      // A mouse is pressed once at a time, so a new press means the last
+      // one's release went unseen: let go of it. A second finger is ignored.
+      if (pointerType !== "mouse" && event.pointerId !== this.press.pointerId) {
+        return
+      }
+      this.finish(false, "stale")
+    }
+    if (event.button !== 0) return
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
       return
     }
@@ -732,11 +896,11 @@ class StripDragController<T> {
     if (!strip || !slotEl || !strip.contains(slotEl)) return
     const slotKey = slotEl.getAttribute("data-strip-slot")
     if (!slotKey) return
-    const touch = !!event.pointerType && event.pointerType !== "mouse"
+    const touch = pointerType !== "mouse"
     if (touch && !this.opts.isCoarsePointer) return
     const press: Press = {
       pointerId: event.pointerId,
-      pointerType: event.pointerType || "mouse",
+      pointerType,
       slotKey,
       startX: event.clientX,
       startY: event.clientY,
@@ -755,16 +919,24 @@ class StripDragController<T> {
       press.longPress = setTimeout(() => {
         press.longPress = null
         if (this.press !== press) return
-        if (!this.start()) this.finish(false)
+        if (!this.start()) this.finish(false, "cancel")
       }, LONG_PRESS_MS)
     }
   }
 
   /** The strip went away mid-drag: let go of everything. */
   dispose() {
-    if (this.press) this.finish(false)
+    if (this.press) this.finish(false, "unmount")
     if (this.settleTimer) clearTimeout(this.settleTimer)
     this.settleTimer = null
+  }
+}
+
+function endExternal<T>(opts: StripDragOptions<T>) {
+  try {
+    opts.external?.end()
+  } catch (err) {
+    console.error("[tab-strip] ending the drag's external targets failed:", err)
   }
 }
 

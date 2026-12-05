@@ -351,6 +351,7 @@ describe("dragging and the groups", () => {
       pointerId: 1,
       pointerType: "mouse",
       button: 0,
+      buttons: 1,
       clientX: x,
       clientY: 20,
     })
