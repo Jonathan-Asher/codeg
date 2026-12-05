@@ -327,19 +327,22 @@ async fn an_unknown_section_is_not_pushed() {
 // ── Pushing: how a server's answer is read ──
 
 type Sent = Arc<Mutex<Vec<(String, Value)>>>;
+/// A scripted answer: a status and a JSON body, or why there was none.
+type Answer = Result<(u16, Value), String>;
+type Reply = Result<SyncHttpReply, String>;
+type BoxedReply<'a> = std::pin::Pin<Box<dyn Future<Output = Reply> + 'a>>;
 
 /// A `send` that records each call and answers by command. A server's answer
 /// depends on the endpoint, not on the order the sections go out in (which
 /// follows the JSON map's order and may differ between builds).
 fn routed(
-    answers: Vec<(&'static str, Result<(u16, Value), String>)>,
+    answers: Vec<(&'static str, Answer)>,
 ) -> (
     Sent,
-    impl Fn(&'static str, Value) -> std::future::Ready<Result<SyncHttpReply, String>>,
+    impl Fn(&'static str, Value) -> std::future::Ready<Reply>,
 ) {
     let sent: Sent = Arc::default();
-    let answers: HashMap<&'static str, Result<(u16, Value), String>> =
-        answers.into_iter().collect();
+    let answers: HashMap<&'static str, Answer> = answers.into_iter().collect();
     let seen = sent.clone();
     let send = move |command: &'static str, body: Value| {
         seen.lock().unwrap().push((command.to_string(), body));
@@ -370,7 +373,7 @@ fn two_sections() -> Map<String, Value> {
     }))
 }
 
-fn not_implemented() -> Result<(u16, Value), String> {
+fn not_implemented() -> Answer {
     Ok((
         501,
         json!({ "code": "not_implemented", "message": "API endpoint is not available" }),
@@ -584,13 +587,7 @@ fn current_server(state: &Arc<AppState>, static_dir: &tempfile::TempDir) -> Test
 }
 
 /// `send` over a test server, with the token a saved connection carries.
-fn over_http(
-    server: &TestServer,
-) -> impl Fn(
-    &'static str,
-    Value,
-) -> std::pin::Pin<Box<dyn Future<Output = Result<SyncHttpReply, String>> + '_>>
-       + '_ {
+fn over_http(server: &TestServer) -> impl Fn(&'static str, Value) -> BoxedReply<'_> + '_ {
     move |command: &'static str, body: Value| {
         let request = server
             .post(&format!("/api/{command}"))
