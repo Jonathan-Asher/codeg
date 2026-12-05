@@ -10,8 +10,8 @@ import {
 
 const h = vi.hoisted(() => ({
   epoch: 0,
-  find: null as unknown as ReturnType<typeof vi.fn>,
-  switchTo: null as unknown as ReturnType<typeof vi.fn>,
+  find: null as unknown as Mock<(...args: unknown[]) => unknown>,
+  switchTo: null as unknown as Mock<(...args: unknown[]) => unknown>,
   posts: [] as unknown[],
 }))
 
@@ -155,8 +155,10 @@ describe("openSessionInItsSpace", () => {
   beforeEach(() => {
     h.epoch = 0
     h.posts = []
-    h.find = vi.fn(async () => [])
-    h.switchTo = vi.fn(async () => ({ kind: "switched" }))
+    h.find = vi.fn<(...args: unknown[]) => unknown>(async () => [])
+    h.switchTo = vi.fn<(...args: unknown[]) => unknown>(async () => ({
+      kind: "switched",
+    }))
     open = vi.fn<() => void>()
     resetSpacesStore()
     useSpacesStore.setState({ supported: true, spaces: BAR })

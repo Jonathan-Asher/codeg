@@ -476,7 +476,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                   TOP-edge strips re-create the corner reserves themselves (see
                   SplitStripCornerReserve in conversation-detail-panel). */}
                 {!isConvSplit && (
-                  <div className="space-chrome flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+                  <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg space-chrome">
                     <ChromeReserve width={leftCornerWidth} />
                     <div className="flex min-w-0 flex-1 items-stretch">
                       {showConvStrip ? (
@@ -602,7 +602,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                     hairline bottom border (ws-strip-line) sits under the reserves
                     and inactive tabs, arching over the active tab (the active
                     browser-tab-item's `::after`) — same as the conversation column. */}
-                <div className="space-chrome flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg">
+                <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg space-chrome">
                   {fileHoldsLeft && <ChromeReserve width={leftCornerWidth} />}
                   <div className="flex min-w-0 flex-1 items-stretch">
                     <FileWorkspaceTabBar />
