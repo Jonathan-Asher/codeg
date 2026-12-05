@@ -108,8 +108,11 @@ export function useRequiredOptionsGate({
       ? probe.snapshot
       : null
   const agentSnapshotRows = useMemo(
-    () => (agentSnapshot ? buildOptionRows(agentSnapshot, vocabulary) : null),
-    [agentSnapshot, vocabulary]
+    () =>
+      agentSnapshot
+        ? buildOptionRows(agentSnapshot, vocabulary, agentType)
+        : null,
+    [agentSnapshot, vocabulary, agentType]
   )
   const freshModelRow = agentSnapshotRows
     ? findModelRow(agentSnapshotRows)

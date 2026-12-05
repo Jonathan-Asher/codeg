@@ -19,6 +19,7 @@ import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 
 import { AgentIcon } from "@/components/agent-icon"
+import { ProviderModelSelect } from "@/components/settings/provider-model-select"
 import { Badge } from "@/components/ui/badge"
 import {
   Select,
@@ -38,6 +39,13 @@ import {
   modelListGroups,
   type ModelOptionGroup,
 } from "@/lib/model-config-groups"
+import {
+  agentShowsModelProvider,
+  formatProviderModel,
+  providerModelName,
+  withProviderLabels,
+} from "@/lib/model-provider"
+import { providerPanes, type ProviderPane } from "@/lib/model-provider-panes"
 import type {
   AcpAgentInfo,
   AgentOptionsSnapshot,
@@ -73,6 +81,15 @@ type SelectRow = {
   /** Advertised with no values at all: shown, but nothing can be picked
    *  (and nothing is required or stored for it). */
   empty: boolean
+  /** The model row of an agent that serves models through several providers,
+   *  split by provider: it is picked provider first (`ProviderModelSelect`)
+   *  rather than from one long list. `null` for every other row. */
+  providerPanes: ProviderPane[] | null
+  /** The model row of an agent whose model values name their provider (Pi):
+   *  its values read "GLM 5.3 · Mistral". */
+  namesProvider: boolean
+  /** Whose options these are (the provider picker remembers per agent). */
+  agentType: AgentType | null
 }
 
 export type OptionRow =
@@ -121,7 +138,8 @@ export function findModelRow(rows: readonly OptionRow[]): OptionRow | null {
  */
 export function buildOptionRows(
   snapshot: AgentOptionsSnapshot,
-  vocabulary: Vocabulary
+  vocabulary: Vocabulary,
+  agentType: AgentType | null = null
 ): OptionRow[] {
   const modes = snapshot.modes?.available_modes ?? []
   const hasOptions = snapshot.config_options.length > 0
@@ -144,13 +162,20 @@ export function buildOptionRows(
       })
       continue
     }
-    const groups = modelListGroups(option)
+    const isModel = isModelConfigOption(option)
+    // Pi's model headers name their providers as the composer's do.
+    const namesProvider = isModel && agentShowsModelProvider(agentType)
+    const listed = modelListGroups(option)
+    const groups = namesProvider ? withProviderLabels(listed) : listed
     rows.push({
       kind: "select",
       id: option.id,
       option: option as SelectOption,
       groups,
       empty: groups.every((g) => g.options.length === 0),
+      providerPanes: isModel ? providerPanes(groups) : null,
+      namesProvider,
+      agentType,
     })
   }
   const model = findModelRow(rows)
@@ -164,8 +189,8 @@ export function useOptionRows(
 ): OptionRow[] | null {
   const vocabulary = useAgentVocabulary(agentType)
   return useMemo(
-    () => (snapshot ? buildOptionRows(snapshot, vocabulary) : null),
-    [snapshot, vocabulary]
+    () => (snapshot ? buildOptionRows(snapshot, vocabulary, agentType) : null),
+    [snapshot, vocabulary, agentType]
   )
 }
 
@@ -187,7 +212,11 @@ export function optionValueLabel(
     case "select":
       for (const group of row.groups) {
         const hit = group.options.find((o) => o.value === value)
-        if (hit) return hit.name
+        if (!hit) continue
+        const parts = row.namesProvider
+          ? providerModelName(value, hit.name)
+          : null
+        return parts ? formatProviderModel(parts) : hit.name
       }
       return null
   }
@@ -223,12 +252,16 @@ export function rowName(row: OptionRow, modeLabel: string): string {
  */
 function agentDefaultHintLabel(
   option: SessionConfigOptionInfo,
-  value: string
+  value: string,
+  namesProvider = false
 ): string {
   if (option.kind.type !== "select") return value
   const options = option.kind.options
   const own = options.find((o) => o.value === value)
   if (!own) return value
+  // Pi: "GLM 5.3 · Mistral", as the composer's chip reads.
+  const parts = namesProvider ? providerModelName(value, own.name) : null
+  if (parts) return formatProviderModel(parts)
   const sharedName = options.some(
     (o) => o.value !== value && o.name === own.name
   )
@@ -401,11 +434,16 @@ export function OverrideOptionRow({
       break
     case "select": {
       const agentDefault = row.option.kind.current_value
-      hintDefault = agentDefaultHintLabel(row.option, agentDefault)
-      itemDefault =
-        row.groups
-          .flatMap((group) => group.options)
-          .find((o) => o.value === agentDefault)?.name ?? hintDefault
+      hintDefault = agentDefaultHintLabel(
+        row.option,
+        agentDefault,
+        row.namesProvider
+      )
+      itemDefault = row.namesProvider
+        ? hintDefault
+        : (row.groups
+            .flatMap((group) => group.options)
+            .find((o) => o.value === agentDefault)?.name ?? hintDefault)
       break
     }
   }
@@ -413,6 +451,34 @@ export function OverrideOptionRow({
   // still says what is stored (the list has no item to name it), and the mark
   // says it is gone.
   const withdrawn = value !== null && !rowOffers(row, value)
+
+  if (row.kind === "select" && row.providerPanes) {
+    return (
+      <RowShell
+        label={label}
+        hint={t("agentDefaultHint", { value: hintDefault })}
+        badges={withdrawn ? <UnavailableMark label={value} /> : null}
+      >
+        <ProviderModelSelect
+          panes={row.providerPanes}
+          value={value}
+          defaultValue={row.option.kind.current_value}
+          onChange={onChange}
+          valueLabel={
+            value === null || withdrawn
+              ? value
+              : optionValueLabel(row, value, booleanLabels)
+          }
+          defaultLabel={t("defaultOptionLabel", { value: itemDefault })}
+          placeholder={t("defaultOptionLabel", { value: itemDefault })}
+          label={label}
+          agentType={row.agentType}
+          className={OPTION_CONTROL_CLASS}
+          disabled={disabled}
+        />
+      </RowShell>
+    )
+  }
 
   return (
     <RowShell
@@ -531,6 +597,34 @@ export function RequiredOptionRow({
       ) : null}
     </>
   )
+
+  if (row.kind === "select" && row.providerPanes) {
+    return (
+      <RowShell label={label} hint={description} badges={badges}>
+        <ProviderModelSelect
+          panes={row.providerPanes}
+          value={value}
+          onChange={(next) => {
+            if (next !== null) onChange(next)
+          }}
+          valueLabel={
+            value === null
+              ? null
+              : (optionValueLabel(row, value, booleanLabels) ?? value)
+          }
+          placeholder={ta("selectPlaceholder")}
+          label={label}
+          agentType={row.agentType}
+          recommendedValue={row.option.recommended_value}
+          recommendedLabel={ta("recommended")}
+          className={OPTION_CONTROL_CLASS}
+          disabled={disabled}
+          invalid={invalid}
+          triggerRef={triggerRef}
+        />
+      </RowShell>
+    )
+  }
 
   return (
     <RowShell label={label} hint={description} badges={badges}>
