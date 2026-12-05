@@ -74,6 +74,36 @@
       "resultsLabel": "Réglages correspondants"
     }
   },
+  "SettingsSync": {
+    "title": "Identique sur tous mes serveurs",
+    "thisMac": "Ce Mac",
+    "thisComputer": "Cet ordinateur",
+    "descriptionOff": "Enregistré uniquement sur {machine}. Activez cette option pour l’enregistrer aussi sur {others} à chaque enregistrement ici.",
+    "descriptionOn": "Enregistré sur {machine}, et chaque enregistrement ici est aussi envoyé à {others}.",
+    "agentToolsNote": "Concerne Retour en direct, Poser une question à l’utilisateur et Obtenir les infos de session. Les interrupteurs du navigateur, du contrôle de l’ordinateur et de la création depuis le chat restent propres à chaque machine.",
+    "dictationKeyLocal": "La clé d’API enregistrée sur {machine} est copiée aussi : vous ne la saisissez qu’une fois.",
+    "dictationKeyRemote": "La clé enregistrée sur {machine} ne peut pas être relue, elle n’est donc pas copiée d’elle-même. Pour la copier, saisissez-la de nouveau ici et enregistrez.",
+    "copyNow": "Copier maintenant vers les autres",
+    "copyNowHint": "Enregistre sur {others} ce que {machine} contient maintenant",
+    "pending": "Pas encore copié sur {servers}.",
+    "retry": "Réessayer",
+    "copyingPending": "Copie des réglages qui ne sont pas encore arrivés sur {machine}…",
+    "targetHint": "Ces réglages sont enregistrés sur {machine}",
+    "switchLabel": "Modifier les réglages de",
+    "switchFailed": "Impossible d’ouvrir ces réglages : {message}",
+    "shortcutsLocalMac": "Les raccourcis appartiennent à l’app de ce Mac, pas à un serveur : ils sont les mêmes dans toutes ses fenêtres, y compris celles de vos serveurs.",
+    "shortcutsLocalComputer": "Les raccourcis appartiennent à l’app de cet ordinateur, pas à un serveur : ils sont les mêmes dans toutes ses fenêtres, y compris celles de vos serveurs.",
+    "result": {
+      "ok": "{name} : enregistré",
+      "partial": "{name} : enregistré, sauf ce que sa version plus ancienne ne connaît pas",
+      "unreachable": "{name} : injoignable. La copie se fera quand {name} se reconnectera.",
+      "outdated": "{name} : une version plus ancienne sans ces réglages. La copie se fera une fois {name} mis à jour.",
+      "unauthorized": "{name} : son jeton enregistré a été refusé. La copie se fera à la reconnexion.",
+      "failed": "{name} : non enregistré",
+      "failedWith": "{name} : non enregistré ({message})",
+      "skipped": "{name} : non copié, car l’enregistrement sur {machine} a échoué"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "Apparence du thème",
     "sectionDescription": "Choisissez clair, sombre ou suivre le système. Les paramètres sont enregistrés automatiquement.",

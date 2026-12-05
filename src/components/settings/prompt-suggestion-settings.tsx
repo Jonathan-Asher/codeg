@@ -22,10 +22,13 @@ import {
   updatePromptSuggestionSettings,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { useSettingsSync } from "@/hooks/use-settings-sync"
+import { SyncAcrossServers } from "@/components/settings/sync-across-servers"
 import type { PromptSuggestionStats } from "@/lib/types"
 
 export function PromptSuggestionSettingsSection() {
   const t = useTranslations("PromptSuggestionSettings")
+  const sync = useSettingsSync("promptSuggestions")
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [stats, setStats] = useState<PromptSuggestionStats | null>(null)
   const [saving, setSaving] = useState(false)
@@ -57,6 +60,9 @@ export function PromptSuggestionSettingsSection() {
       try {
         const result = await updatePromptSuggestionSettings({ enabled: next })
         setEnabled(result.enabled)
+        void sync.afterSave({
+          values: { prompt_suggestions: { enabled: result.enabled } },
+        })
       } catch (err) {
         setEnabled(prev)
         toast.error(t("saveFailed", { message: toErrorMessage(err) }))
@@ -64,7 +70,7 @@ export function PromptSuggestionSettingsSection() {
         setSaving(false)
       }
     },
-    [t]
+    [t, sync]
   )
 
   // Hidden until the stored value is known: a switch shown in a guessed
@@ -104,6 +110,11 @@ export function PromptSuggestionSettingsSection() {
           })}
         </p>
       )}
+      <SyncAcrossServers
+        sync={sync}
+        disabled={saving}
+        onCopyNow={() => void sync.copyNow({ prompt_suggestions: { enabled } })}
+      />
     </SettingsSection>
   )
 }

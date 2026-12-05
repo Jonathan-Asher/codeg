@@ -74,6 +74,36 @@
       "resultsLabel": "Passende Einstellungen"
     }
   },
+  "SettingsSync": {
+    "title": "Auf allen meinen Servern gleich",
+    "thisMac": "Dieser Mac",
+    "thisComputer": "Dieser Computer",
+    "descriptionOff": "Nur auf {machine} gespeichert. Einschalten, um es bei jedem Speichern hier auch auf {others} zu speichern.",
+    "descriptionOn": "Auf {machine} gespeichert, und jedes Speichern hier geht auch an {others}.",
+    "agentToolsNote": "Umfasst Live-Feedback, Benutzer fragen und Sitzungsinformationen abrufen. Die Schalter für Browser, Computersteuerung und Erstellen aus dem Chat bleiben pro Gerät.",
+    "dictationKeyLocal": "Der auf {machine} gespeicherte API-Schlüssel wird mitkopiert, du gibst ihn also nur einmal ein.",
+    "dictationKeyRemote": "Der auf {machine} gespeicherte Schlüssel lässt sich nicht zurücklesen und wird daher nicht von selbst kopiert. Gib ihn hier erneut ein und speichere, um ihn zu kopieren.",
+    "copyNow": "Jetzt auf die anderen kopieren",
+    "copyNowHint": "Speichert den aktuellen Stand von {machine} auf {others}",
+    "pending": "Noch nicht auf {servers} kopiert.",
+    "retry": "Erneut versuchen",
+    "copyingPending": "Einstellungen werden kopiert, die {machine} noch nicht erreicht haben…",
+    "targetHint": "Diese Einstellungen werden auf {machine} gespeichert",
+    "switchLabel": "Einstellungen ändern von",
+    "switchFailed": "Diese Einstellungen konnten nicht geöffnet werden: {message}",
+    "shortcutsLocalMac": "Tastenkürzel gehören zur App auf diesem Mac, nicht zu einem Server: Sie gelten in all ihren Fenstern, auch in denen deiner Server.",
+    "shortcutsLocalComputer": "Tastenkürzel gehören zur App auf diesem Computer, nicht zu einem Server: Sie gelten in all ihren Fenstern, auch in denen deiner Server.",
+    "result": {
+      "ok": "{name}: gespeichert",
+      "partial": "{name}: gespeichert, außer was die ältere Version nicht kennt",
+      "unreachable": "{name}: nicht erreichbar. Wird kopiert, sobald {name} wieder verbunden ist.",
+      "outdated": "{name}: eine ältere Version ohne diese Einstellungen. Wird kopiert, sobald {name} aktualisiert ist.",
+      "unauthorized": "{name}: das gespeicherte Token wurde abgelehnt. Wird kopiert, sobald die Verbindung wieder steht.",
+      "failed": "{name}: nicht gespeichert",
+      "failedWith": "{name}: nicht gespeichert ({message})",
+      "skipped": "{name}: nicht kopiert, weil das Speichern auf {machine} fehlgeschlagen ist"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "Design-Erscheinungsbild",
     "sectionDescription": "Wähle hell, dunkel oder Systemvorgabe. Einstellungen werden automatisch gespeichert.",

@@ -74,6 +74,36 @@
       "resultsLabel": "一致する設定"
     }
   },
+  "SettingsSync": {
+    "title": "すべてのサーバーで同じにする",
+    "thisMac": "この Mac",
+    "thisComputer": "このコンピューター",
+    "descriptionOff": "{machine} にのみ保存されています。オンにすると、ここで保存するたびに {others} にも保存します。",
+    "descriptionOn": "{machine} に保存され、ここでの保存は {others} にも送られます。",
+    "agentToolsNote": "ライブフィードバック、ユーザーに質問、セッション情報の取得が対象です。ブラウザー、コンピューター操作、チャットからの作成のスイッチはマシンごとのままです。",
+    "dictationKeyLocal": "{machine} に保存された API キーも一緒にコピーされるので、入力は一度だけです。",
+    "dictationKeyRemote": "{machine} に保存されたキーは読み戻せないため、自動ではコピーされません。コピーするには、ここで再入力して保存してください。",
+    "copyNow": "今すぐ他のサーバーにコピー",
+    "copyNowHint": "{machine} の現在の設定を {others} に保存します",
+    "pending": "{servers} にはまだコピーされていません。",
+    "retry": "再試行",
+    "copyingPending": "{machine} にまだ届いていない設定をコピーしています…",
+    "targetHint": "これらの設定は {machine} に保存されます",
+    "switchLabel": "設定を変更するマシン",
+    "switchFailed": "その設定を開けませんでした: {message}",
+    "shortcutsLocalMac": "ショートカットはサーバーではなくこの Mac のアプリに属します。サーバーのウィンドウを含め、すべてのウィンドウで同じです。",
+    "shortcutsLocalComputer": "ショートカットはサーバーではなくこのコンピューターのアプリに属します。サーバーのウィンドウを含め、すべてのウィンドウで同じです。",
+    "result": {
+      "ok": "{name}: 保存しました",
+      "partial": "{name}: 保存しました（古いバージョンにない項目を除く）",
+      "unreachable": "{name}: 接続できません。{name} が再接続したときにコピーします。",
+      "outdated": "{name}: これらの設定がない古いバージョンです。{name} を更新するとコピーします。",
+      "unauthorized": "{name}: 保存されたトークンが拒否されました。再接続したときにコピーします。",
+      "failed": "{name}: 保存されませんでした",
+      "failedWith": "{name}: 保存されませんでした（{message}）",
+      "skipped": "{name}: {machine} への保存に失敗したため、コピーしませんでした"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "テーマ外観",
     "sectionDescription": "ライト、ダーク、またはシステム追従を選択できます。設定は自動保存されます。",

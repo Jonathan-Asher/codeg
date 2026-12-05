@@ -72,6 +72,9 @@ import {
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { primeFeedbackEnabled } from "@/hooks/use-feedback-enabled"
+import { useSettingsSync } from "@/hooks/use-settings-sync"
+import type { SyncSectionId } from "@/lib/settings-sync/sections"
+import { SyncAcrossServers } from "@/components/settings/sync-across-servers"
 
 /** One field per switch, flattened across the five backend groups. */
 interface AgentToolValues {
@@ -132,9 +135,25 @@ const TOOL_ROWS = [
 const FIELD_OF_SLUG: Record<string, keyof AgentToolValues | undefined> =
   Object.fromEntries(TOOL_ROWS.map((row) => [row.slug, row.key]))
 
+/** The switches "Same on all my servers" carries, as sync sections. The
+ *  others reach this machine's browser, screen or task board and stay with
+ *  it. */
+function syncValuesOf(
+  values: Partial<AgentToolValues>
+): Partial<Record<SyncSectionId, unknown>> {
+  const out: Partial<Record<SyncSectionId, unknown>> = {}
+  if (values.feedback !== undefined) out.feedback = { enabled: values.feedback }
+  if (values.question !== undefined) out.question = { enabled: values.question }
+  if (values.sessionInfo !== undefined)
+    out.session_info = { enabled: values.sessionInfo }
+  return out
+}
+
 export function AgentToolsSettingsSection() {
   const t = useTranslations("AgentToolsSettings")
+  const tSync = useTranslations("SettingsSync")
   const tools = useTranslations(AGENT_TOOLS_NAMESPACE)
+  const sync = useSettingsSync("agentTools")
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [values, setValues] = useState<AgentToolValues>(DEFAULTS)
@@ -439,6 +458,8 @@ export function AgentToolsSettingsSection() {
       )
       setValues((prev) => ({ ...prev, ...applied }))
       setBaseline((prev) => ({ ...prev, ...applied }))
+      // What landed here goes to the other servers too, when synced.
+      void sync.afterSave({ values: syncValuesOf(applied) })
 
       const failures = results
         .filter((result) => result.status === "rejected")
@@ -451,7 +472,7 @@ export function AgentToolsSettingsSection() {
     } finally {
       setSaving(false)
     }
-  }, [values, baseline, t])
+  }, [values, baseline, t, sync])
 
   return (
     <SettingsSection
@@ -499,6 +520,15 @@ export function AgentToolsSettingsSection() {
           )
         })}
       </SettingCard>
+
+      <SyncAcrossServers
+        sync={sync}
+        note={tSync("agentToolsNote")}
+        // A group whose load failed shows a default, not what is stored:
+        // nothing to copy from until the panel has read them all.
+        disabled={loading || saving || loadError !== null}
+        onCopyNow={() => void sync.copyNow(syncValuesOf(baseline))}
+      />
 
       <SettingsSaveBar
         onSave={() => void save()}

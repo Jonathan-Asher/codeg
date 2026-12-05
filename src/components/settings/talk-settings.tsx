@@ -27,6 +27,8 @@ import {
 } from "@/components/ui/select"
 import { getTalkSettings, updateTalkSettings } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { useSettingsSync } from "@/hooks/use-settings-sync"
+import { SyncAcrossServers } from "@/components/settings/sync-across-servers"
 import {
   TALK_ADDRESSES,
   TALK_ADDRESS_LABEL_KEYS,
@@ -37,6 +39,7 @@ import type { TalkAddress, TalkLanguage, TalkSettings } from "@/lib/types"
 
 export function TalkSettingsSection() {
   const t = useTranslations("TalkSettings")
+  const sync = useSettingsSync("talk")
   const [settings, setSettings] = useState<TalkSettings | null>(null)
 
   useEffect(() => {
@@ -57,13 +60,15 @@ export function TalkSettingsSection() {
     async (next: TalkSettings, prev: TalkSettings) => {
       setSettings(next)
       try {
-        setSettings(await updateTalkSettings(next))
+        const saved = await updateTalkSettings(next)
+        setSettings(saved)
+        void sync.afterSave({ values: { talk: saved } })
       } catch (err) {
         setSettings(prev)
         toast.error(t("saveFailed", { message: toErrorMessage(err) }))
       }
     },
-    [t]
+    [t, sync]
   )
 
   // Hidden until the stored values are known, like the other backend-stored
@@ -143,6 +148,10 @@ export function TalkSettingsSection() {
           }
         />
       </SettingCard>
+      <SyncAcrossServers
+        sync={sync}
+        onCopyNow={() => void sync.copyNow({ talk: settings })}
+      />
     </SettingsSection>
   )
 }

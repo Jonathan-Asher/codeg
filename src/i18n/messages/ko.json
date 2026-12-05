@@ -74,6 +74,36 @@
       "resultsLabel": "일치하는 설정"
     }
   },
+  "SettingsSync": {
+    "title": "모든 서버에서 동일하게",
+    "thisMac": "이 Mac",
+    "thisComputer": "이 컴퓨터",
+    "descriptionOff": "{machine}에만 저장됩니다. 켜면 여기서 저장할 때마다 {others}에도 저장합니다.",
+    "descriptionOn": "{machine}에 저장되며, 여기서의 저장은 {others}에도 전달됩니다.",
+    "agentToolsNote": "라이브 피드백, 사용자에게 질문, 세션 정보 가져오기가 대상입니다. 브라우저, 컴퓨터 사용, 채팅에서 만들기 스위치는 기기별로 유지됩니다.",
+    "dictationKeyLocal": "{machine}에 저장된 API 키도 함께 복사되므로 한 번만 입력하면 됩니다.",
+    "dictationKeyRemote": "{machine}에 저장된 키는 다시 읽을 수 없어 자동으로 복사되지 않습니다. 복사하려면 여기서 다시 입력하고 저장하세요.",
+    "copyNow": "지금 다른 서버에 복사",
+    "copyNowHint": "{machine}의 현재 설정을 {others}에 저장합니다",
+    "pending": "아직 {servers}에 복사되지 않았습니다.",
+    "retry": "다시 시도",
+    "copyingPending": "{machine}에 아직 전달되지 않은 설정을 복사하는 중…",
+    "targetHint": "이 설정은 {machine}에 저장됩니다",
+    "switchLabel": "설정을 변경할 기기",
+    "switchFailed": "해당 설정을 열 수 없습니다: {message}",
+    "shortcutsLocalMac": "단축키는 서버가 아니라 이 Mac의 앱에 속합니다. 서버 창을 포함한 모든 창에서 동일합니다.",
+    "shortcutsLocalComputer": "단축키는 서버가 아니라 이 컴퓨터의 앱에 속합니다. 서버 창을 포함한 모든 창에서 동일합니다.",
+    "result": {
+      "ok": "{name}: 저장됨",
+      "partial": "{name}: 저장됨 (이전 버전에 없는 항목 제외)",
+      "unreachable": "{name}: 연결할 수 없습니다. {name}이(가) 다시 연결되면 복사합니다.",
+      "outdated": "{name}: 이 설정이 없는 이전 버전입니다. {name}을(를) 업데이트하면 복사합니다.",
+      "unauthorized": "{name}: 저장된 토큰이 거부되었습니다. 다시 연결되면 복사합니다.",
+      "failed": "{name}: 저장되지 않음",
+      "failedWith": "{name}: 저장되지 않음 ({message})",
+      "skipped": "{name}: {machine}에 저장하지 못해 복사하지 않았습니다"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "테마 모양",
     "sectionDescription": "라이트, 다크 또는 시스템 설정을 선택할 수 있습니다. 설정은 자동으로 저장됩니다.",

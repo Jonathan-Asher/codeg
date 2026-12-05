@@ -74,6 +74,36 @@
       "resultsLabel": "Matching settings"
     }
   },
+  "SettingsSync": {
+    "title": "Same on all my servers",
+    "thisMac": "This Mac",
+    "thisComputer": "This computer",
+    "descriptionOff": "Saved on {machine} only. Turn this on to also save it on {others} each time you save here.",
+    "descriptionOn": "Saved on {machine}, and each save here also goes to {others}.",
+    "agentToolsNote": "Covers Live Feedback, Ask user question and Get session info. The browser, computer use and create-from-chat switches stay per machine.",
+    "dictationKeyLocal": "The API key saved on {machine} goes along, so you enter it once.",
+    "dictationKeyRemote": "The key saved on {machine} can’t be read back, so it is not copied by itself. To copy it, enter it again here and save.",
+    "copyNow": "Copy to the others now",
+    "copyNowHint": "Save what {machine} has now on {others}",
+    "pending": "Not yet copied to {servers}.",
+    "retry": "Try again",
+    "copyingPending": "Copying settings that did not reach {machine} yet…",
+    "targetHint": "These settings are saved on {machine}",
+    "switchLabel": "Change the settings of",
+    "switchFailed": "Could not open those settings: {message}",
+    "shortcutsLocalMac": "Shortcuts belong to the app on this Mac, not to a server: they are the same in all its windows, your servers’ windows included.",
+    "shortcutsLocalComputer": "Shortcuts belong to the app on this computer, not to a server: they are the same in all its windows, your servers’ windows included.",
+    "result": {
+      "ok": "{name}: saved",
+      "partial": "{name}: saved, except what its older version does not have",
+      "unreachable": "{name}: not reachable. It is copied when {name} connects again.",
+      "outdated": "{name}: an older version without these settings. It is copied once {name} is updated.",
+      "unauthorized": "{name}: its saved token was refused. It is copied once it connects again.",
+      "failed": "{name}: not saved",
+      "failedWith": "{name}: not saved ({message})",
+      "skipped": "{name}: not copied, because saving on {machine} failed"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "Theme Appearance",
     "sectionDescription": "Choose light, dark, or follow system. Settings are saved automatically.",

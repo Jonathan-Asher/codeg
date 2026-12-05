@@ -21,6 +21,7 @@ import {
 } from "@/lib/keyboard-shortcuts"
 import { settingsAnchorForShortcut } from "@/lib/settings-search/registry"
 import { Button } from "@/components/ui/button"
+import { isDesktop } from "@/lib/transport"
 import { ScrollArea } from "@/components/ui/scroll-area"
 
 /** `ListFormat` is newer than the TypeScript lib this project targets. */
@@ -50,6 +51,7 @@ interface PendingTakeover {
 
 export function ShortcutSettings() {
   const t = useTranslations("ShortcutSettings")
+  const tSync = useTranslations("SettingsSync")
   const locale = useLocale()
   const { shortcuts, updateShortcut, takeOverShortcut, resetShortcuts } =
     useShortcutSettings()
@@ -208,6 +210,19 @@ export function ShortcutSettings() {
           <p className="text-xs text-muted-foreground leading-5">
             {t("recordInstruction")}
           </p>
+
+          {/* Shortcuts are this app's, not a server's: the same in every
+              window, a remote server's Settings window included. */}
+          {isDesktop() ? (
+            <p
+              className="text-xs text-muted-foreground leading-5"
+              data-testid="shortcuts-local-note"
+            >
+              {isMac
+                ? tSync("shortcutsLocalMac")
+                : tSync("shortcutsLocalComputer")}
+            </p>
+          ) : null}
 
           <div className="space-y-2">
             {SHORTCUT_DEFINITIONS.map((definition) => {

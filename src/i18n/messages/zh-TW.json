@@ -74,6 +74,36 @@
       "resultsLabel": "相符的設定"
     }
   },
+  "SettingsSync": {
+    "title": "在我所有的伺服器上保持一致",
+    "thisMac": "這台 Mac",
+    "thisComputer": "這台電腦",
+    "descriptionOff": "僅儲存在{machine}上。開啟後，每次在此儲存時也會儲存到{others}。",
+    "descriptionOn": "儲存在{machine}上，且在此的每次儲存也會同步到{others}。",
+    "agentToolsNote": "包括即時回饋、向使用者提問和取得工作階段資訊。瀏覽器、電腦操控與從聊天建立的開關仍依機器分別設定。",
+    "dictationKeyLocal": "儲存在{machine}上的 API 金鑰會一併複製，只需輸入一次。",
+    "dictationKeyRemote": "儲存在{machine}上的金鑰無法讀回，因此不會自動複製。如需複製，請在此重新輸入並儲存。",
+    "copyNow": "立即複製到其他伺服器",
+    "copyNowHint": "將{machine}目前的設定儲存到{others}",
+    "pending": "尚未複製到{servers}。",
+    "retry": "重試",
+    "copyingPending": "正在複製尚未到達{machine}的設定…",
+    "targetHint": "這些設定儲存在{machine}上",
+    "switchLabel": "變更以下機器的設定",
+    "switchFailed": "無法開啟這些設定：{message}",
+    "shortcutsLocalMac": "快速鍵屬於這台 Mac 上的應用程式，而不是伺服器：它們在應用程式的所有視窗中都相同，包括你的伺服器視窗。",
+    "shortcutsLocalComputer": "快速鍵屬於這台電腦上的應用程式，而不是伺服器：它們在應用程式的所有視窗中都相同，包括你的伺服器視窗。",
+    "result": {
+      "ok": "{name}：已儲存",
+      "partial": "{name}：已儲存，但其舊版本不支援的部分除外",
+      "unreachable": "{name}：無法連線。將在{name}重新連線時複製。",
+      "outdated": "{name}：版本較舊，不支援這些設定。將在{name}更新後複製。",
+      "unauthorized": "{name}：儲存的權杖被拒絕。將在重新連線後複製。",
+      "failed": "{name}：未儲存",
+      "failedWith": "{name}：未儲存（{message}）",
+      "skipped": "{name}：未複製，因為在{machine}上儲存失敗"
+    }
+  },
   "AppearanceSettings": {
     "sectionTitle": "主題外觀",
     "sectionDescription": "選擇淺色、深色或跟隨系統主題，設定會自動儲存。",
