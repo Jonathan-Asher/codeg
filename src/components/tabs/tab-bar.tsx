@@ -132,9 +132,11 @@ import {
   type StripDragModel,
   type StripDrop,
   type StripExternalTargets,
+  type StripLifted,
 } from "./use-strip-drag"
 import type { TabDropBadgeContent } from "./tab-drop-badge"
-import { moveTabDragGhost } from "./tab-drag-ghost"
+import { tabInsertMarker, type TabDetachGhostContent } from "./tab-detach-ghost"
+import { getAgentLabel } from "@/lib/custom-agents"
 
 /** i18n keys (Folder.tabs) for the view menu and the status band labels.
  *  `as const` keeps them literal: next-intl's `t` is typed against the
@@ -509,6 +511,44 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
       slot.tabId
         ? useTabStore.getState().tabs.find((tab) => tab.id === slot.tabId)
         : undefined
+    // Another group's strip under the pointer: where its tabs are, read once
+    // when it becomes the target, so the insert marker costs nothing a frame.
+    let measured: {
+      el: Element
+      mids: number[]
+      edges: number[]
+      top: number
+      height: number
+    } | null = null
+    const marker = (target: ExternalTarget | null, x: number) => {
+      if (!target || target.kind !== "group" || !target.strip) {
+        measured = null
+        tabInsertMarker.hide()
+        return
+      }
+      if (measured?.el !== target.el) {
+        const strip = target.el.getBoundingClientRect()
+        const rects = Array.from(target.el.querySelectorAll("[data-tab-id]"))
+          .map((tabEl) => tabEl.getBoundingClientRect())
+          .filter((rect) => rect.width > 0)
+        measured = {
+          el: target.el,
+          mids: rects.map((rect) => rect.left + rect.width / 2),
+          // The gap before each tab, and after the last.
+          edges: rects.length
+            ? [...rects.map((rect) => rect.left), rects[rects.length - 1].right]
+            : [strip.left + 8],
+          top: (rects[0]?.top ?? strip.top) + 4,
+          height: Math.max(12, (rects[0]?.height ?? strip.height) - 8),
+        }
+      }
+      const at = dropIndexFromMidpoints(x, measured.mids)
+      tabInsertMarker.show({
+        x: measured.edges[Math.min(at, measured.edges.length - 1)],
+        top: measured.top,
+        height: measured.height,
+      })
+    }
     return {
       resolve: (slot, x, y) => {
         const tab = tabOf(slot)
@@ -518,19 +558,23 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         const target = crossTargetFor(tab, x, y)
         return target ? { kind: "group", ...target } : null
       },
-      // Every frame off the strip: the chip follows the pointer by itself;
-      // the store hears only of a new target (it drives the highlights).
-      move: (slot, x, y, target) => {
+      // Every frame off the strip: the tab's card follows the pointer by
+      // itself (the strip's drag moves it); the store hears only of a new
+      // target (it drives the highlights); another group's strip shows where
+      // the tab would land.
+      move: (slot, x, _y, target) => {
         if (!target) {
+          marker(null, x)
           endTabDrag()
           return
         }
         const tab = tabOf(slot)
         if (!tab) {
+          marker(null, x)
           endTabDrag()
           return
         }
-        moveTabDragGhost(x, y)
+        marker(target, x)
         updateTabDrag({
           tabId: tab.id,
           title: tab.title,
@@ -561,7 +605,11 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           : Number.MAX_SAFE_INTEGER
         moveTabToGroup(tab.id, target.gid, { index })
       },
-      end: endTabDrag,
+      end: () => {
+        measured = null
+        tabInsertMarker.hide()
+        endTabDrag()
+      },
     }
   }, [
     crossTargetFor,
@@ -1124,6 +1172,10 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     sortIsManual,
     sortIsRecent,
     manualMembers: manualGroups.members,
+    // For the card of a tab pulled off the strip.
+    folderIndex,
+    runVisuals,
+    entries,
   }
   const dropContextRef = useRef(dropContext)
   useEffect(() => {
@@ -1447,6 +1499,69 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     [groupId, tTabs]
   )
 
+  // Pulled off the strip: the card that follows the pointer (the tab as it
+  // looks on the strip, with who runs it and where; a group by its name and
+  // color; how many tabs go).
+  const ghostOf = useCallback(
+    (lifted: StripLifted): TabDetachGhostContent | null => {
+      const st = useTabStore.getState()
+      const ctx = dropContextRef.current
+      if (lifted.kind === "tab") {
+        const id = lifted.slot.tabId
+        const tab = id ? st.tabs.find((t) => t.id === id) : undefined
+        if (!tab) return null
+        const partnerId = st.splitTabs[tab.id]?.partner
+        const partner = partnerId
+          ? st.tabs.find((t) => t.id === partnerId)
+          : undefined
+        const folder = ctx.folderIndex.get(tab.folderId)
+        const subagent = tab.kind === "subagent"
+        return {
+          kind: "tab",
+          count: 1 + lifted.along.length,
+          tab: {
+            title: tab.title,
+            agentType: subagent ? null : tab.agentType,
+            agentLabel: subagent ? null : getAgentLabel(tab.agentType),
+            status: tab.status,
+            folderName: folder
+              ? folder.isChat
+                ? tTabs("chatGroup")
+                : folder.alias || folder.name
+              : null,
+            subagent,
+            splitTitle: partner?.title ?? null,
+            preview: !tab.isPinned,
+          },
+        }
+      }
+      const runKey = lifted.slot.runKey
+      const label = ctx.entries.find(
+        (entry) => entry.kind === "label" && entry.run.key === runKey
+      )
+      const count =
+        label?.kind === "label" ? label.count : Math.max(1, lifted.count - 1)
+      const groupId = lifted.slot.manualGroupId
+      if (groupId) {
+        const group = st.manualGroups.groups[groupId]
+        return {
+          kind: "group",
+          name: group?.name || tTabs("unnamedGroup"),
+          tint: manualGroupTintVars(group?.color ?? "grey"),
+          count,
+        }
+      }
+      const visual = runKey ? ctx.runVisuals.get(runKey) : undefined
+      return {
+        kind: "group",
+        name: visual?.label ?? "",
+        tint: visual?.style,
+        count,
+      }
+    },
+    [tTabs]
+  )
+
   const { onPointerDown: handleStripPointerDown } = useStripDrag({
     stripRef: scrollRef,
     getModel: () => dragModelRef.current,
@@ -1455,6 +1570,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
     onBlockedPress: handleBlockedPress,
     describe: describeStripDrop,
     external,
+    ghostOf,
     tearOffRequest,
   })
 

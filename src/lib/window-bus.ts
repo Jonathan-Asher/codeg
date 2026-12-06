@@ -23,6 +23,16 @@ const WEB_CHANNEL = "codeg-window-bus"
 /** A window's open sessions, as `[conversationId, agentType]`. */
 export type PresenceConversation = [number, AgentType]
 
+/** Where a window's page is on screen, as its own pointer events report it
+ *  (`screenX - clientX`): the same space every window of the app measures
+ *  in, so another window can tell whether a pointer is over it. */
+export interface ScreenFrame {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface DropPoint {
   /** Client coordinates in the RECEIVING window, in logical pixels. */
   x: number
@@ -48,6 +58,12 @@ export type WindowBusMessage =
       spaceId?: number | null
       title: string
       conversations: PresenceConversation[]
+      /** Where its page is on screen (null: not known, or hidden). Absent
+       *  from a build that predates dragging a tab over another window. */
+      frame?: ScreenFrame | null
+      /** When it last took focus (epoch ms): of two windows under a
+       *  pointer, the later one is in front. */
+      focusedAt?: number
     }
   | { type: "gone"; from: string }
   | {

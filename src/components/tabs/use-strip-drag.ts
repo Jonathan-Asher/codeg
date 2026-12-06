@@ -17,8 +17,15 @@ import {
   isOutsideViewport,
   isOutsideWindow,
   tabTearOffHandler,
+  type TabTearOffPreview,
   type TabTearOffRequest,
 } from "@/lib/tab-tear-off"
+import {
+  collapseShifts,
+  isDetachedAt,
+  prefersReducedMotion,
+  type StripBand,
+} from "@/lib/tab-strip-detach"
 import {
   startTabDragTrace,
   type TabDragEnd,
@@ -26,6 +33,7 @@ import {
   type TabDragTrace,
 } from "@/lib/tab-drag-trace"
 import { tabDropBadge, type TabDropBadgeContent } from "./tab-drop-badge"
+import { tabDetachGhost, type TabDetachGhostContent } from "./tab-detach-ghost"
 
 /**
  * Dragging on the conversation tab strip: a tab, or a group's chip with the
@@ -44,6 +52,15 @@ import { tabDropBadge, type TabDropBadgeContent } from "./tab-drop-badge"
  * `external` targets (another split group's strip, a view to split); outside
  * the WINDOW it is the tear-off handler's (`lib/tab-tear-off`), when one is
  * registered.
+ *
+ * Pulled clearly off the strip (about a tab's height above or below it, past
+ * either end, out of the window: `lib/tab-strip-detach`), the lifted slots
+ * leave it, the way a browser detaches a tab: a card of them follows the
+ * pointer anywhere in the window (`tab-detach-ghost`, from `ghostOf`) while
+ * they wait unseen and the strip closes up behind them; back near the strip,
+ * they return to it and reorder again. The card says what a release outside
+ * the window would do (the tear-off handler's `preview`). A drop that takes
+ * them elsewhere leaves their slots empty until they are gone.
  *
  * A tab lifted with others selected (`alongWith`) takes them along: they stay
  * in place, dimmed, while it moves, and the drop (or the tear-off) gets them
@@ -92,6 +109,16 @@ export type StripDrop =
       plan: RunDragPlan
     }
 
+/** What a drag lifted: a tab (with the tabs selected along with it), or a
+ *  group's chip with the group's tabs. */
+export interface StripLifted {
+  kind: "tab" | "run"
+  slot: StripSlot
+  /** The slots lifted (a run's chip and tabs). */
+  count: number
+  along: readonly StripSlot[]
+}
+
 /** Something outside the strip a lifted tab can be dropped on. */
 export interface StripExternalTargets<T> {
   /** What is under the pointer, or null. Called once a frame while the
@@ -126,12 +153,13 @@ export interface StripDragOptions<T> {
   /** What the drop would do, for the badge beside the lifted tab. */
   describe?: (drop: StripDrop) => TabDropBadgeContent | null
   external?: StripExternalTargets<T>
+  /** The card the lifted slots show once they leave the strip, asked once
+   *  each time they do. Null (or omitted): they stay on the strip, faded,
+   *  while the pointer is off it. */
+  ghostOf?: (lifted: StripLifted) => TabDetachGhostContent | null
   /** What a drop outside the window would hand the tear-off handler. */
   tearOffRequest?: (
-    drop: Pick<StripDrop, "kind" | "slot"> & {
-      count: number
-      along: readonly StripSlot[]
-    },
+    drop: StripLifted,
     point: {
       clientX: number
       clientY: number
@@ -150,9 +178,6 @@ const BLOCKED_SLOP_PX = 12
 const LONG_PRESS_MS = 400
 /** …moving less than this meanwhile (more is a scroll). */
 const TOUCH_SLOP_PX = 10
-/** Further than this above, below or past the ends of the strip, the tab is
- *  off it. */
-const OFF_STRIP_PX = 28
 /** How far past where it may go a lifted slot still follows the pointer. */
 const EDGE_GIVE_PX = 16
 /** Near the strip's ends a drag scrolls it, up to this fast (px a frame). */
@@ -160,7 +185,13 @@ const AUTOSCROLL_EDGE_PX = 36
 const AUTOSCROLL_MAX_PX = 18
 const SHIFT_TRANSITION = "transform 160ms cubic-bezier(0.2, 0, 0, 1)"
 const SETTLE_TRANSITION = "transform 180ms cubic-bezier(0.2, 0, 0, 1)"
+const FADE_IN_TRANSITION = "opacity 140ms ease-out"
 const SETTLE_MS = 200
+/** A tab's height when the strip could not be measured. */
+const FALLBACK_TAB_PX = 32
+/** Slots a drop handed to another window stay empty at most this long; the
+ *  window normally takes them well before. */
+const HANDOFF_HOLD_MS = 4000
 
 interface Press {
   pointerId: number
@@ -198,10 +229,31 @@ interface Drag {
    *  read against it, so a frame reads nothing from the window. */
   viewWidth: number
   viewHeight: number
+  /** The strip and the lifted tab's height, for leaving it and coming back
+   *  (`lib/tab-strip-detach`). */
+  band: StripBand
+  /** Where the pointer holds the lifted slot, from its top left corner: the
+   *  card is held at the same spot. */
+  grab: { x: number; y: number }
+  /** How the other slots close up while the lifted ones are off the strip. */
+  collapse: number[]
+  /** The slots that leave the strip with it (lifted and taken along). */
+  leaving: number[]
+  /** The system asks for less motion: neighbours jump instead of gliding. */
+  reducedMotion: boolean
+  /** The strip's tail (the new-tab button), which follows the strip closing
+   *  up when the strip doesn't scroll (it is pinned to the edge when it
+   *  does), by `tailCollapse`; `tailShift` is where it is now. */
+  tail: HTMLElement | null
+  tailCollapse: number
+  tailShift: number
   startContentX: number
   shifts: number[]
   translate: number
+  /** Off the strip (see `lib/tab-strip-detach`). */
   offStrip: boolean
+  /** Off the strip with its card out: the lifted slots wait unseen. */
+  ghost: boolean
   outside: boolean
   /** Over the window, off the strip: the external targets are live. */
   overExternal: boolean
@@ -209,11 +261,23 @@ interface Drag {
   /** What the tear-off handler said about this excursion past the window's
    *  edge (null: not asked yet, or back inside). */
   canLeave: boolean | null
+  /** What it was asked with (once per excursion). */
+  tearOffBase: TabTearOffRequest | null
   external: unknown | null
   lastDrop: StripDrop | null
   blocked: boolean
   raf: number | null
   trace: TabDragTrace
+}
+
+/** Slots a drop took elsewhere, waiting to be gone (see `handOff`). */
+interface HandOff {
+  leaving: HTMLElement[]
+  /** The rest of the strip (its tail too), kept closed up meanwhile. */
+  others: HTMLElement[]
+  reducedMotion: boolean
+  timer: ReturnType<typeof setTimeout> | null
+  observer: MutationObserver | null
 }
 
 const now = () =>
@@ -252,6 +316,10 @@ function suppressNextClick(strip: HTMLElement | null) {
 class StripDragController<T> {
   private press: Press | null = null
   private settleTimer: ReturnType<typeof setTimeout> | null = null
+  /** Slots waiting to drop what the drag set inline (`settleLater`). */
+  private readonly settling = new Set<HTMLElement>()
+  /** Slots a drop took elsewhere, kept unseen until they are gone. */
+  private handOffState: HandOff | null = null
 
   constructor(private readonly optionsRef: RefObject<StripDragOptions<T>>) {}
 
@@ -308,39 +376,38 @@ class StripDragController<T> {
     }
   }
 
+  private lifted(drag: Drag): StripLifted {
+    return {
+      kind: drag.lift.kind === "tab" ? "tab" : "run",
+      slot: drag.model.slots[drag.from],
+      count: drag.count,
+      along: drag.along.map((i) => drag.model.slots[i]),
+    }
+  }
+
   /** What a drop outside the window would hand the tear-off handler, at the
    *  pointer's current position. */
   private tearOffRequest(press: Press, drag: Drag): TabTearOffRequest | null {
     const build = this.opts.tearOffRequest
     if (!build) return null
-    return build(
-      {
-        kind: drag.lift.kind === "tab" ? "tab" : "run",
-        slot: drag.model.slots[drag.from],
-        count: drag.count,
-        along: drag.along.map((i) => drag.model.slots[i]),
-      },
-      {
-        clientX: press.x,
-        clientY: press.y,
-        screenX: press.screenX,
-        screenY: press.screenY,
-      }
-    )
+    return build(this.lifted(drag), {
+      clientX: press.x,
+      clientY: press.y,
+      screenX: press.screenX,
+      screenY: press.screenY,
+    })
   }
 
   private draw(press: Press, drag: Drag, strip: HTMLDivElement) {
     const opts = this.opts
     const { x, y } = press
     const outside = isOutsideWindow(x, y, drag.viewWidth, drag.viewHeight)
-    // Off the strip: above or below it, or past either end (a split group
-    // beside it has its own strip at the same height).
-    const offStrip =
-      outside ||
-      y < drag.stripTop - OFF_STRIP_PX ||
-      y > drag.stripBottom + OFF_STRIP_PX ||
-      x < drag.stripLeft - OFF_STRIP_PX ||
-      x > drag.stripRight + OFF_STRIP_PX
+    // Off the strip: pulled clearly above or below it, past either end (a
+    // split group beside it has its own strip at the same height), or out of
+    // the window; back on it only once near it again (`lib/tab-strip-detach`).
+    const offStrip = outside || isDetachedAt(drag.offStrip, drag.band, x, y)
+    if (offStrip !== drag.offStrip) this.setOffStrip(drag, offStrip)
+    const ghost = drag.ghost
 
     // Off the strip, over the window: what is under the pointer (another
     // split group, a view to split). Hit-tested before this frame writes
@@ -397,19 +464,23 @@ class StripDragController<T> {
       )
     }
     drag.lastDrop = drop
-    drag.offStrip = offStrip
 
-    // The lifted slots follow the pointer.
-    const translate = Math.round((shownLeft - drag.liftedLeft) * 2) / 2
+    // The lifted slots follow the pointer along the strip; off it their card
+    // does, and they wait unseen in their own place.
+    const translate = ghost
+      ? 0
+      : Math.round((shownLeft - drag.liftedLeft) * 2) / 2
     if (translate !== drag.translate) {
       drag.translate = translate
       for (let i = drag.from; i < drag.from + drag.count; i++) {
-        drag.els[i].style.transform = `translate3d(${translate}px, 0, 0)`
+        drag.els[i].style.transform =
+          translate === 0 ? "" : `translate3d(${translate}px, 0, 0)`
       }
     }
-    // The rest make room where it would land.
-    const shifts =
-      drop && drop.plan.changed
+    // The rest make room where it would land, or close up behind the card.
+    const shifts = ghost
+      ? drag.collapse
+      : drop && drop.plan.changed
         ? slotShifts(
             n,
             drag.from,
@@ -426,6 +497,12 @@ class StripDragController<T> {
       drag.els[i].style.transform =
         shift === 0 ? "" : `translate3d(${shift}px, 0, 0)`
     }
+    const tailShift = ghost ? drag.tailCollapse : 0
+    if (drag.tail && tailShift !== drag.tailShift) {
+      drag.tailShift = tailShift
+      drag.tail.style.transform =
+        tailShift === 0 ? "" : `translate3d(${tailShift}px, 0, 0)`
+    }
     const blocked = drop?.kind === "tab" && drop.plan.blocked
     if (blocked !== drag.blocked) {
       drag.blocked = blocked
@@ -433,10 +510,17 @@ class StripDragController<T> {
       if (blocked) el.setAttribute("data-drag-blocked", "true")
       else el.removeAttribute("data-drag-blocked")
     }
-    const liftedOpacity = offStrip ? "0.55" : ""
+    const liftedOpacity = ghost ? "0" : offStrip ? "0.55" : ""
     for (let i = drag.from; i < drag.from + drag.count; i++) {
       if (drag.els[i].style.opacity !== liftedOpacity) {
         drag.els[i].style.opacity = liftedOpacity
+      }
+    }
+    // The tabs taken along leave with it (dimmed where they wait otherwise).
+    const alongOpacity = ghost ? "0" : ""
+    for (const i of drag.along) {
+      if (drag.els[i].style.opacity !== alongOpacity) {
+        drag.els[i].style.opacity = alongOpacity
       }
     }
 
@@ -465,34 +549,75 @@ class StripDragController<T> {
     drag.overExternal = overExternal
 
     // Out of the window: the tear-off handler, once past the edge's margin.
-    // It is asked whether the tabs may leave once per trip out there, and
-    // follows the pointer only if it wants to (`move`).
+    // It is asked whether the tabs may leave once per trip out there, follows
+    // the pointer only if it wants to (`move`), and says what a release would
+    // do for the card (`preview`).
     const handler = tabTearOffHandler()
     let tearOff = false
+    let preview: TabTearOffPreview | null = null
     if (
       outside &&
       handler &&
       opts.tearOffRequest &&
       isOutsideViewport(x, y, drag.viewWidth, drag.viewHeight)
     ) {
-      let request: TabTearOffRequest | null = null
       if (drag.canLeave == null) {
-        request = this.tearOffRequest(press, drag)
-        drag.canLeave = request != null && (handler.accepts?.(request) ?? true)
+        drag.tearOffBase = this.tearOffRequest(press, drag)
+        drag.canLeave =
+          drag.tearOffBase != null &&
+          (handler.accepts?.(drag.tearOffBase) ?? true)
       }
       tearOff = drag.canLeave
-      if (tearOff && handler.move) {
-        request ??= this.tearOffRequest(press, drag)
-        if (request) handler.move(request)
+      const base = drag.tearOffBase
+      if (tearOff && base && (handler.move || (ghost && handler.preview))) {
+        const request: TabTearOffRequest = {
+          ...base,
+          clientX: x,
+          clientY: y,
+          screenX: press.screenX,
+          screenY: press.screenY,
+        }
+        handler.move?.(request)
+        if (ghost) preview = handler.preview?.(request) ?? null
       }
     } else {
       drag.canLeave = null
+      drag.tearOffBase = null
     }
     if (!tearOff && drag.tearOff) handler?.cancel?.()
     drag.tearOff = tearOff
     drag.outside = outside
 
+    // The card: where the pointer is (inside the window), what a release
+    // out of it would do.
+    if (ghost) {
+      tabDetachGhost.move(x, y, drag.viewWidth, drag.viewHeight)
+      tabDetachGhost.badge(preview)
+    }
+
     if (scrolling) drag.raf = requestAnimationFrame(this.frame)
+  }
+
+  /** The lifted slots leave the strip (their card takes over, the strip
+   *  closes up), or come back to it. */
+  private setOffStrip(drag: Drag, offStrip: boolean) {
+    drag.offStrip = offStrip
+    if (!offStrip) {
+      if (drag.ghost) tabDetachGhost.hide()
+      drag.ghost = false
+      return
+    }
+    drag.trace.detach()
+    let content: TabDetachGhostContent | null = null
+    try {
+      content = this.opts.ghostOf?.(this.lifted(drag)) ?? null
+    } catch (err) {
+      console.error("[tab-strip] the dragged tab's card failed:", err)
+    }
+    // No card: they stay on the strip, faded, while the pointer is off it.
+    if (!content) return
+    drag.ghost = true
+    tabDetachGhost.show(content, drag.grab)
   }
 
   private schedule() {
@@ -514,22 +639,136 @@ class StripDragController<T> {
     }
   }
 
-  private settleLater(els: HTMLElement[]) {
+  /** Once they have glided home, the slots drop what the drag set inline. */
+  private settleLater(els: Iterable<HTMLElement>) {
+    for (const el of els) this.settling.add(el)
     if (this.settleTimer) clearTimeout(this.settleTimer)
     this.settleTimer = setTimeout(() => {
       this.settleTimer = null
-      this.clearInline(els)
+      const done = [...this.settling]
+      this.settling.clear()
+      this.clearInline(done)
     }, SETTLE_MS)
   }
 
-  /** Everything back to where it rests. */
+  /** Everything back to where it rests (a slot coming back from off the
+   *  strip fading in). */
   private putBack(drag: Drag) {
     for (const el of drag.els) {
-      el.style.transition = SETTLE_TRANSITION
+      el.style.transition = drag.reducedMotion
+        ? "none"
+        : el.style.opacity === "0"
+          ? `${SETTLE_TRANSITION}, ${FADE_IN_TRANSITION}`
+          : SETTLE_TRANSITION
       el.style.transform = ""
       el.style.opacity = ""
     }
-    this.settleLater(drag.els)
+    const tail = this.resetTail(drag)
+    this.settleLater(tail ? [...drag.els, tail] : drag.els)
+  }
+
+  /** The strip's tail (the new-tab button) back to where it rests. */
+  private resetTail(drag: Drag): HTMLElement | null {
+    const tail = drag.tail
+    if (!tail) return null
+    if (drag.tailShift !== 0) {
+      drag.tailShift = 0
+      tail.style.transition = drag.reducedMotion ? "none" : SETTLE_TRANSITION
+      tail.style.transform = ""
+    }
+    return tail
+  }
+
+  /**
+   * A drop took the slots that left the strip elsewhere (another split
+   * group, another window): they stay unseen and the strip stays closed up
+   * behind them until they are gone from it, the way a torn-off tab's place
+   * is gone at once. When they go, the rest drop their offsets in the same
+   * frame the layout catches up, so nothing moves on screen. If they stay
+   * instead (the handler says so; nothing took them within
+   * `HANDOFF_HOLD_MS`, or a settle's time when there is nothing to wait
+   * on), they come back as from any other drop.
+   */
+  private handOff(drag: Drag, outcome: void | Promise<boolean>) {
+    this.endHandOff("cancel")
+    const strip = this.opts.stripRef.current
+    const leaving = drag.ghost ? drag.leaving.map((i) => drag.els[i]) : []
+    if (leaving.length === 0 || !strip) {
+      this.putBack(drag)
+      return
+    }
+    const left = new Set(leaving)
+    const others = drag.els.filter((el) => !left.has(el))
+    if (drag.tail) others.push(drag.tail)
+    // Unseen and no longer lifted, in their own place.
+    for (const el of leaving) {
+      el.style.transition = "none"
+      el.style.transform = ""
+      el.style.zIndex = ""
+      el.style.willChange = ""
+      el.removeAttribute("data-strip-lifted")
+      el.removeAttribute("data-drag-blocked")
+      el.removeAttribute("data-strip-along")
+    }
+    const state: HandOff = {
+      leaving,
+      others,
+      reducedMotion: drag.reducedMotion,
+      timer: null,
+      observer: null,
+    }
+    this.handOffState = state
+    if (typeof MutationObserver !== "undefined") {
+      state.observer = new MutationObserver(() => {
+        if (leaving.every((el) => !el.isConnected)) {
+          this.endHandOff("gone", state)
+        }
+      })
+      state.observer.observe(strip, { childList: true })
+    }
+    state.timer = setTimeout(
+      () => this.endHandOff("stayed", state),
+      outcome ? HANDOFF_HOLD_MS : SETTLE_MS
+    )
+    if (outcome) {
+      outcome.then(
+        (moved) => {
+          if (!moved) this.endHandOff("stayed", state)
+        },
+        () => this.endHandOff("stayed", state)
+      )
+    }
+  }
+
+  private endHandOff(
+    how: "gone" | "stayed" | "cancel",
+    which: HandOff | null = this.handOffState
+  ) {
+    const state = this.handOffState
+    if (!state || state !== which) return
+    this.handOffState = null
+    state.observer?.disconnect()
+    if (state.timer) clearTimeout(state.timer)
+    if (how === "cancel") return
+    if (how === "gone") {
+      // The layout has closed up by itself: the offsets go at once.
+      for (const el of state.others) {
+        el.style.transition = "none"
+        el.style.transform = ""
+      }
+      this.settleLater(state.others)
+      return
+    }
+    // They stayed: back to where they rest, fading in.
+    for (const el of state.others) {
+      el.style.transition = state.reducedMotion ? "none" : SETTLE_TRANSITION
+      el.style.transform = ""
+    }
+    for (const el of state.leaving) {
+      el.style.transition = state.reducedMotion ? "none" : FADE_IN_TRANSITION
+      el.style.opacity = ""
+    }
+    this.settleLater([...state.others, ...state.leaving])
   }
 
   /** Commit, then let every slot glide from where it is shown to where the
@@ -577,7 +816,8 @@ class StripDragController<T> {
         el.style.transform = ""
       }
     }
-    this.settleLater([...new Set([...drag.els, ...els])])
+    const tail = this.resetTail(drag)
+    this.settleLater(tail ? [...drag.els, ...els, tail] : [...drag.els, ...els])
   }
 
   /**
@@ -614,6 +854,7 @@ class StripDragController<T> {
     if (!drag) return
     const strip = this.opts.stripRef.current
     tabDropBadge.set(null)
+    tabDetachGhost.hide()
     document.removeEventListener("selectstart", preventSelect, true)
     if (strip) {
       strip.removeAttribute("data-strip-dragging")
@@ -644,16 +885,24 @@ class StripDragController<T> {
     if (commit && drag.tearOff && handler && opts.tearOffRequest) {
       // Out of the window: the tear-off handler's (see `lib/tab-tear-off`).
       const request = this.tearOffRequest(press, drag)
-      this.putBack(drag)
+      if (!request) {
+        this.putBack(drag)
+        endExternal(opts)
+        return "back"
+      }
       endExternal(opts)
-      if (!request) return "back"
-      handler.drop(request)
+      let outcome: void | Promise<boolean> = undefined
+      try {
+        outcome = handler.drop(request)
+      } finally {
+        this.handOff(drag, outcome)
+      }
       return "tear-off"
     }
     if (drag.tearOff) handler?.cancel?.()
     if (commit && drag.external != null && opts.external) {
       const target = drag.external as T
-      this.putBack(drag)
+      this.handOff(drag, undefined)
       try {
         opts.external.drop(slot, press.x, press.y, target)
       } finally {
@@ -705,10 +954,12 @@ class StripDragController<T> {
     // Every box, once: nothing is measured again until the drop.
     const stripRect = strip.getBoundingClientRect()
     const scroll = strip.scrollLeft
-    const boxes = els.map((el) => {
-      const r = el.getBoundingClientRect()
-      return { left: r.left - stripRect.left + scroll, width: r.width }
-    })
+    const rects = els.map((el) => el.getBoundingClientRect())
+    const boxes = rects.map((r) => ({
+      left: r.left - stripRect.left + scroll,
+      width: r.width,
+    }))
+    const liftedRect = rects[from]
     const tail = strip.querySelector<HTMLElement>("[data-strip-tail]")
     const visibleRight = tail
       ? Math.min(tail.getBoundingClientRect().left, stripRect.right)
@@ -719,6 +970,9 @@ class StripDragController<T> {
       clearTimeout(this.settleTimer)
       this.settleTimer = null
     }
+    this.settling.clear()
+    this.endHandOff("cancel")
+    const reducedMotion = prefersReducedMotion()
     els.forEach((el, i) => {
       const lifted = i >= from && i < from + count
       el.style.transform = ""
@@ -729,11 +983,25 @@ class StripDragController<T> {
         el.style.willChange = "transform"
         el.setAttribute("data-strip-lifted", "")
       } else {
-        el.style.transition = SHIFT_TRANSITION
+        // Less motion: the neighbours jump to make room (or close up).
+        el.style.transition = reducedMotion ? "none" : SHIFT_TRANSITION
         el.style.zIndex = ""
       }
     })
     for (const i of along) els[i].setAttribute("data-strip-along", "")
+    const leaving: number[] = []
+    for (let i = from; i < from + count; i++) leaving.push(i)
+    leaving.push(...along)
+    // The tail follows the strip closing up, unless it is pinned to the
+    // edge of a strip that scrolls.
+    let gone = 0
+    for (const i of leaving) gone += boxes[i].width
+    const tailCollapse =
+      tail && strip.scrollWidth <= strip.clientWidth + 1 ? -gone : 0
+    if (tail) {
+      tail.style.transition = reducedMotion ? "none" : SHIFT_TRANSITION
+      tail.style.transform = ""
+    }
     press.drag = {
       model,
       from,
@@ -751,14 +1019,36 @@ class StripDragController<T> {
       visibleRight,
       viewWidth: window.innerWidth,
       viewHeight: window.innerHeight,
+      band: {
+        left: stripRect.left,
+        right: stripRect.right,
+        top: stripRect.top,
+        bottom: stripRect.bottom,
+        tabHeight: liftedRect.height || stripRect.height || FALLBACK_TAB_PX,
+      },
+      grab: {
+        x: press.startX - liftedRect.left,
+        y: press.startY - liftedRect.top,
+      },
+      collapse: collapseShifts(
+        boxes.map((box) => box.width),
+        new Set(leaving)
+      ),
+      leaving,
+      reducedMotion,
+      tail,
+      tailCollapse,
+      tailShift: 0,
       startContentX: press.startX - stripRect.left + scroll,
       shifts: new Array<number>(els.length).fill(0),
       translate: 0,
       offStrip: false,
+      ghost: false,
       outside: false,
       overExternal: false,
       tearOff: false,
       canLeave: null,
+      tearOffBase: null,
       external: null,
       lastDrop: null,
       blocked: false,
@@ -974,6 +1264,8 @@ class StripDragController<T> {
     if (this.press) this.finish(false, "unmount")
     if (this.settleTimer) clearTimeout(this.settleTimer)
     this.settleTimer = null
+    this.settling.clear()
+    this.endHandOff("cancel")
   }
 }
 

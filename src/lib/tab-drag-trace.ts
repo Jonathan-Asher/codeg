@@ -5,8 +5,9 @@
  * of a test browser.
  *
  * From the drag's start to a second after its drop it records the frames
- * (how many came late, the longest gap between two), the pointer moves, the
- * strip's own work per frame, and every call the page made meanwhile over
+ * (how many came late, the longest gap between two), the pointer moves, how
+ * many times the tab left the strip (`detach`), the strip's own work per
+ * frame, and every call the page made meanwhile over
  * Tauri IPC (by command), over the network, and into web storage. They are
  * split into the drag itself and what followed the drop, with how the drag
  * ended, what the drop did, how long the drop's own work took and when the
@@ -68,6 +69,8 @@ export type TabDragResult =
 export interface TabDragTrace {
   /** A pointer move while dragging. */
   move(): void
+  /** The tab left the strip (its card follows the pointer). */
+  detach(): void
   /** One frame of the strip's own work, in ms. */
   work(ms: number): void
   /** The drag is over (before the drop's own work runs). */
@@ -268,6 +271,7 @@ class Trace implements TabDragTrace {
   private afterLate = 0
   private afterWorst = 0
   private moves = 0
+  private detaches = 0
   private workTotal = 0
   private workMax = 0
   private workFrames = 0
@@ -326,6 +330,10 @@ class Trace implements TabDragTrace {
     if (this.phase === "drag") this.moves++
   }
 
+  detach() {
+    if (this.phase === "drag") this.detaches++
+  }
+
   work(value: number) {
     if (this.phase !== "drag") return
     this.workFrames++
@@ -356,7 +364,8 @@ class Trace implements TabDragTrace {
     emit(this.line())
   }
 
-  /** The line, e.g. `end=up result=reorder slots=15 app | drag 1840ms …`. */
+  /** The line, e.g. `end=up result=reorder slots=15 app detach=0 | drag
+   *  1840ms …`. */
   line(): string {
     const work =
       this.workFrames > 0
@@ -365,7 +374,7 @@ class Trace implements TabDragTrace {
     return [
       `end=${this.end} result=${this.result} slots=${this.slots} ${
         isDesktop() ? "app" : "web"
-      }`,
+      } detach=${this.detaches}`,
       `drag ${ms(this.dragMs)} frames=${this.frames} late=${this.late} worst=${ms(
         this.worst
       )} moves=${this.moves} work=${work} ${calls(this.drag)}`,
@@ -387,6 +396,7 @@ export function startTabDragTrace(info: { slots: number }): TabDragTrace {
 
 const NO_TRACE: TabDragTrace = {
   move() {},
+  detach() {},
   work() {},
   release() {},
   dropped() {},
