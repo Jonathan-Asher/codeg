@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::acp::manager::ConnectionManager;
 use crate::acp::turn_end_hold;
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{
     AcpEvent, ConnectionStatus, EventEnvelope, PromptCapabilitiesInfo, PromptInputBlock,
 };
@@ -69,6 +70,24 @@ use crate::web::event_bridge::{
 use crate::work_task::compact;
 use crate::work_task::git as task_git;
 
+mod guide;
+
+pub use guide::{GuideDelivery, GuideFrom};
+/// Why a guidance was refused, when the task moved under it — another
+/// state, or another run: sent again, it goes by the task as it is now.
+pub(crate) fn guide_refused_as_moved(why: &str) -> bool {
+    [guide::NOT_RUNNING, guide::TURN_ENDED, guide::OTHER_RUN].contains(&why)
+        || why.starts_with(guide::TURN_ENDED_UNSENT)
+}
+
+/// Whether a guidance was refused before anything of it went out: moved
+/// work, a stop the agent did not take in time, a held run busy with a turn
+/// of its own, nothing to send. Any other error may come after the send.
+pub(crate) fn guide_refused_before_sending(why: &str) -> bool {
+    guide_refused_as_moved(why)
+        || [guide::NOT_STOPPED, guide::HELD_BUSY, "guidance is required"].contains(&why)
+}
+
 /// Reconcile sweep cadence.
 const RECONCILE_INTERVAL_SECS: u64 = 30;
 
@@ -99,6 +118,14 @@ const COMPACTION_LIVENESS_TICK: Duration = Duration::from_secs(5);
 /// condition differently. Only the remedy changes, because only the remedy
 /// depends on what the user was doing.
 const WORKTREE_HOLDS_UNCOMMITTED: &str = "it still holds uncommitted files";
+
+/// A retry of a task that changed since the row asking read it: not run.
+pub(crate) const CHANGED_SINCE_READ: &str =
+    "the task changed since it was shown (or is not this one's to retry) — nothing was done; look at it again";
+
+/// A dialog's action on a task that ran again since it opened: nothing done.
+const RAN_AGAIN: &str =
+    "the task ran again since this was opened — nothing was done; look at it again";
 
 /// The reason plus the way out of it.
 pub(crate) fn worktree_kept(remedy: &str) -> String {
@@ -153,6 +180,21 @@ fn shell_holds_entries(path: &str) -> bool {
     }
 }
 
+/// What the delivery dialog named the pull request a delivery opens. Both
+/// halves are the user's — typed, or generated and then left as it was on
+/// screen (see `work_task::pr_text`): nothing an agent wrote reaches a forge
+/// unless it came back through here. Ignored by a delivery that pushes into a
+/// pull request that already exists.
+#[derive(Debug, Clone, Default)]
+pub struct PrText {
+    /// `None` (or blank) = the task title.
+    pub title: Option<String>,
+    /// The description, which goes in front of the references and the
+    /// provenance line codeg writes itself. `None` (or blank) = only those —
+    /// the body every delivery had before there was a description.
+    pub body: Option<String>,
+}
+
 /// Why [`TaskEngine::cleanup_task`] did not remove a worktree.
 ///
 /// The two answers are not interchangeable to `work_task_delete_core`, which
@@ -180,6 +222,34 @@ impl CleanupBlocked {
 }
 
 static ENGINE: OnceLock<Arc<TaskEngine>> = OnceLock::new();
+
+/// Set once this process's boot reconcile has failed the tasks a restart
+/// interrupted. Something else in the process that starts tasks unattended
+/// (the personal agent's dispatcher) waits for it: a task started before the
+/// sweep would be failed with the interrupted ones.
+static BOOT_RECONCILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BOOT_RECONCILED_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+fn mark_boot_reconciled() {
+    BOOT_RECONCILED.store(true, std::sync::atomic::Ordering::SeqCst);
+    BOOT_RECONCILED_NOTIFY.notify_waiters();
+}
+
+/// Wait until this process's task engine has run its boot reconcile, or for
+/// `timeout` — whichever comes first (an engine that never boots must not
+/// hold its neighbours back forever).
+pub async fn wait_boot_reconciled(timeout: std::time::Duration) {
+    let wait = async {
+        loop {
+            let notified = BOOT_RECONCILED_NOTIFY.notified();
+            if BOOT_RECONCILED.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
+        }
+    };
+    let _ = tokio::time::timeout(timeout, wait).await;
+}
 
 /// The process-global engine, set once at boot by [`build_task_engine`]. Read
 /// by the start/cancel/merge/cleanup commands.
@@ -231,7 +301,18 @@ struct TurnEndHold {
     /// arriving now is decided by the settle's CAS like any other race with a
     /// turn's end.
     settling: bool,
+    /// Guidance going out on the held session as its next turn right now
+    /// (`guide`): the waiter does not settle until that send is decided. One
+    /// that went out takes the hold away — the run's next turn is a round of
+    /// its own — and one that did not leaves it as it was.
+    guiding: u32,
+    /// Which hold this is: its waiter settles this one only, never a later
+    /// hold on the same connection.
+    id: u64,
 }
+
+/// Hands out [`TurnEndHold::id`]s.
+static NEXT_HOLD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub struct TaskEngine {
     db: AppDatabase,
@@ -302,6 +383,12 @@ pub struct TaskEngine {
     /// Runs whose turn ended while their agent still had work going, keyed by
     /// connection id. See [`TurnEndHold`].
     holds: Arc<Mutex<HashMap<String, TurnEndHold>>>,
+    /// Guidance the user sent a running task ("引导") that still owes the
+    /// agent a delivery at its turn's end, keyed by connection id. See
+    /// [`guide::GuideSlot`].
+    /// Each slot is tagged with the generation (`run_seq`) it belongs to.
+    #[allow(clippy::type_complexity)]
+    guides: Arc<Mutex<HashMap<String, (i32, Arc<Mutex<guide::GuideSlot>>)>>>,
     /// The clock those holds run on; `None` turns holding off (see
     /// `turn_end_hold::HoldTiming::from_env`). Tests shorten it.
     hold_timing: Option<turn_end_hold::HoldTiming>,
@@ -379,6 +466,7 @@ pub fn build_task_engine(
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
+        guides: Arc::new(Mutex::new(HashMap::new())),
         hold_timing: turn_end_hold::HoldTiming::from_env(),
         merging: Arc::new(Mutex::new(HashMap::new())),
         in_flight_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -443,6 +531,7 @@ fn test_engine_full(
         compaction_turns: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
+        guides: Arc::new(Mutex::new(HashMap::new())),
         // Fast enough that a test sees a hold end in milliseconds of real
         // time; the database's own timers rule out pausing the clock instead.
         hold_timing: Some(turn_end_hold::HoldTiming {
@@ -527,6 +616,9 @@ pub async fn run_task_engine(engine: Arc<TaskEngine>) {
         Ok(_) => {}
         Err(e) => tracing::warn!("[work_task] boot reconcile error: {e}"),
     }
+    // Past this point a task started by anyone else in this process survives:
+    // the sweep above is what fails every running row.
+    mark_boot_reconciled();
     match work_task_service::list_by_status(&engine.db.conn, &[WorkTaskStatus::Merging]).await {
         Ok(rows) => {
             for row in rows {
@@ -640,6 +732,20 @@ enum DrainOutcome {
 /// concurrent change, so this only bounds a pathological click loop.
 const MERGE_QUEUE_DRAIN_ATTEMPTS: usize = 3;
 
+/// What [`TaskEngine::refresh_review_task`] did to a review task's row.
+/// `wrote` is set only once the CAS landed; everything else describes that
+/// write.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ContentRefresh {
+    wrote: bool,
+    /// The generation the write was bound to — what the post-review step it
+    /// triggers must bind to as well.
+    run_seq: i32,
+    stats: (i32, i32, i32),
+    stats_changed: bool,
+    light_cleared: bool,
+}
+
 /// How a launch composes its prompt.
 enum LaunchMode {
     /// First run: the task's own prompt blocks.
@@ -669,6 +775,12 @@ enum LaunchMode {
         /// they left it empty — which is every merge dispatched before this
         /// existed, and the auto-merge sweep's every landing.
         instructions: Option<String>,
+        /// Whether codeg removes the worktree and its branch once the landing
+        /// is verified — the merge dialog's checkbox, the queued intent's copy
+        /// of it, or the folder default for an unattended landing. The agent
+        /// is told, so its closing line describes the end state codeg is about
+        /// to produce rather than the one its own "do not delete" rule implies.
+        delete_worktree: bool,
     },
 }
 
@@ -889,6 +1001,49 @@ impl TaskEngine {
         attachments: Vec<serde_json::Value>,
         allow_duplicate_source: bool,
     ) -> Result<(), String> {
+        self.retry_with_op(task_id, note, attachments, allow_duplicate_source, None)
+            .await
+    }
+
+    /// [`Self::retry`] for the personal agent's ledger: `op_id` rides in the
+    /// claim's `user_action`, written in the claim's own transaction, so
+    /// that record alone tells whether this retry took effect
+    /// ([`work_task_service::user_action_by_op`]).
+    pub async fn retry_with_op(
+        self: &Arc<Self>,
+        task_id: i32,
+        note: Option<String>,
+        attachments: Vec<serde_json::Value>,
+        allow_duplicate_source: bool,
+        op_id: Option<String>,
+    ) -> Result<(), String> {
+        self.retry_inner(task_id, note, attachments, allow_duplicate_source, op_id, None)
+            .await
+    }
+
+    /// [`Self::retry_with_op`] of the task as a row of the personal agent's
+    /// activity read it (`seen`: its version, and whose work it is) — one
+    /// changed since, or another's, is not run again (6.5).
+    pub async fn retry_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        note: Option<String>,
+        op_id: Option<String>,
+        seen: work_task_service::ClaimSeen,
+    ) -> Result<(), String> {
+        self.retry_inner(task_id, note, Vec::new(), false, op_id, Some(seen))
+            .await
+    }
+
+    async fn retry_inner(
+        self: &Arc<Self>,
+        task_id: i32,
+        note: Option<String>,
+        attachments: Vec<serde_json::Value>,
+        allow_duplicate_source: bool,
+        op_id: Option<String>,
+        seen: Option<work_task_service::ClaimSeen>,
+    ) -> Result<(), String> {
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
@@ -896,30 +1051,53 @@ impl TaskEngine {
         let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
         // An attachment is an instruction on its own: a screenshot with no
         // sentence still has to reach the retry prompt, so the action is
-        // recorded whenever EITHER part is present.
-        let action = (note.is_some() || !attachments.is_empty()).then(|| {
-            serde_json::json!({
+        // recorded whenever EITHER part is present. An operation id with
+        // neither rides an action the instruction scan passes over, so it
+        // never replays as an empty note.
+        let action = if note.is_some() || !attachments.is_empty() {
+            let mut action = serde_json::json!({
                 "action": "retry",
                 "note": note.unwrap_or_default(),
                 "blocks": attachments,
-            })
-        });
-        match work_task_service::claim_for_run_with_action(
-            &self.db.conn,
-            task_id,
-            WorkTaskStatus::Failed,
-            "user",
-            action,
-            allow_duplicate_source,
-        )
-        .await
-        .map_err(|e| e.to_string())?
-        {
+            });
+            if let (Some(op), Some(map)) = (op_id, action.as_object_mut()) {
+                map.insert("op_id".into(), op.into());
+            }
+            Some(action)
+        } else {
+            op_id.map(|op| serde_json::json!({ "action": "agent_op", "op_id": op }))
+        };
+        let claimed = match seen {
+            Some(seen) => {
+                work_task_service::claim_for_run_seen(
+                    &self.db.conn,
+                    task_id,
+                    WorkTaskStatus::Failed,
+                    "user",
+                    action,
+                    seen,
+                )
+                .await
+            }
+            None => {
+                work_task_service::claim_for_run_with_action(
+                    &self.db.conn,
+                    task_id,
+                    WorkTaskStatus::Failed,
+                    "user",
+                    action,
+                    allow_duplicate_source,
+                )
+                .await
+            }
+        };
+        match claimed.map_err(|e| e.to_string())? {
             Some(_) => {
                 self.emit_upsert(task_id);
                 self.pump_folder(task.folder_id).await;
                 Ok(())
             }
+            None if seen.is_some() => Err(CHANGED_SINCE_READ.to_string()),
             None => Err("task is not in failed".to_string()),
         }
     }
@@ -937,21 +1115,39 @@ impl TaskEngine {
         feedback: String,
         attachments: Vec<serde_json::Value>,
     ) -> Result<(), String> {
+        self.return_task_with_op(task_id, intent, feedback, attachments, None)
+            .await
+    }
+
+    /// [`Self::return_task`] with the personal agent's ledger operation in
+    /// the claim's `user_action` (see [`Self::retry_with_op`]).
+    pub async fn return_task_with_op(
+        self: &Arc<Self>,
+        task_id: i32,
+        intent: FollowUpIntent,
+        feedback: String,
+        attachments: Vec<serde_json::Value>,
+        op_id: Option<String>,
+    ) -> Result<(), String> {
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
         self.preflight_folder(task.folder_id).await?;
+        let mut action = serde_json::json!({
+            "action": "return",
+            "intent": intent.as_str(),
+            "feedback": feedback,
+            "blocks": attachments,
+        });
+        if let (Some(op), Some(map)) = (op_id, action.as_object_mut()) {
+            map.insert("op_id".into(), op.into());
+        }
         let Some(_) = work_task_service::claim_for_run_with_action(
             &self.db.conn,
             task_id,
             WorkTaskStatus::Review,
             "user",
-            Some(serde_json::json!({
-                "action": "return",
-                "intent": intent.as_str(),
-                "feedback": feedback,
-                "blocks": attachments,
-            })),
+            Some(action),
             false,
         )
         .await
@@ -985,12 +1181,65 @@ impl TaskEngine {
         task_id: i32,
         reason: Option<String>,
     ) -> Result<(), String> {
-        let won = work_task_service::cancel(&self.db.conn, task_id, reason.as_deref())
+        self.cancel_seen(task_id, None, reason).await.map(|_| ())
+    }
+
+    /// [`Self::cancel`] of run `expect_run_seq` only — the one the dialog
+    /// asking for it showed: one run again since is left running. The run
+    /// it canceled.
+    pub async fn cancel_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        expect_run_seq: Option<i32>,
+        reason: Option<String>,
+    ) -> Result<i32, String> {
+        let run_seq = {
+            let txn = sea_orm::TransactionTrait::begin(&self.db.conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            let run = work_task_service::cancel_in(
+                &txn,
+                task_id,
+                work_task_service::CANCELABLE,
+                expect_run_seq,
+                None,
+                "user",
+                reason.as_deref(),
+                None,
+            )
             .await
             .map_err(|e| e.to_string())?;
-        if !won {
-            return Err("task cannot be canceled in its current state".to_string());
-        }
+            match run {
+                Some(run) => {
+                    txn.commit().await.map_err(|e| e.to_string())?;
+                    run
+                }
+                None => {
+                    let _ = txn.rollback().await;
+                    if let Some(r) = expect_run_seq {
+                        let now = work_task_service::get_model(&self.db.conn, task_id)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if now.run_seq != r {
+                            return Err(RAN_AGAIN.to_string());
+                        }
+                    }
+                    return Err("task cannot be canceled in its current state".to_string());
+                }
+            }
+        };
+        self.teardown_canceled(task_id, run_seq).await;
+        Ok(run_seq)
+    }
+
+    /// What is left running of task `task_id`'s run `run_seq` once its
+    /// cancel is written: its setup child, its compaction, its background
+    /// wait, its connection, its conversation — this run's only. A run the
+    /// owner queued again meanwhile (`run_seq` + 1, started while this waited
+    /// for the task's lock) keeps its own. Each step finds nothing to do the
+    /// second time: a crash between the cancel and this leaves nothing to
+    /// tear down either, the processes having gone with codeg.
+    pub async fn teardown_canceled(self: &Arc<Self>, task_id: i32, run_seq: i32) {
         self.emit_upsert(task_id);
 
         // Stop a running init command / pre-prompt compaction BEFORE waiting on
@@ -999,10 +1248,8 @@ impl TaskEngine {
         // very compaction turn — we are trying to stop. The run_seq we just
         // canceled scopes both to this generation (cancel does not bump it, so
         // the row still carries it).
-        if let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await {
-            self.kill_setup_child(task_id, task.run_seq).await;
-            self.abort_compaction(task_id, task.run_seq).await;
-        }
+        self.kill_setup_child(task_id, run_seq).await;
+        self.abort_compaction(task_id, run_seq).await;
 
         // Serialize the teardown with a possibly in-flight launch: the launch
         // holds the task lock across spawn → prompt, and its status gates
@@ -1017,7 +1264,7 @@ impl TaskEngine {
                 .lock()
                 .await
                 .iter()
-                .find(|(_, (tid, _))| *tid == task_id)
+                .find(|(_, (tid, seq))| *tid == task_id && *seq == run_seq)
                 .map(|(c, _)| c.clone())
         };
         if let Some(conn_id) = conn_id {
@@ -1052,11 +1299,23 @@ impl TaskEngine {
             self.forget_delegation_children_of(&conn_id).await;
             let _ = self.manager.disconnect(&conn_id).await;
         }
-        self.awaiting.lock().await.remove(&task_id);
+        // The outstanding requests are kept by task, not by run: cleared only
+        // when no run of the task holds a connection any more — a run queued
+        // again meanwhile keeps its own (the rule `retire_connection` keeps).
+        {
+            let index = self.index.lock().await;
+            if !index.values().any(|(tid, _)| *tid == task_id) {
+                self.awaiting.lock().await.remove(&task_id);
+            }
+        }
 
-        // Converge a stranded InProgress conversation.
+        // Converge a stranded InProgress conversation — this run's only.
         let task = work_task_service::get_model(&self.db.conn, task_id).await.ok();
-        if let Some(conv_id) = task.as_ref().and_then(|t| t.conversation_id) {
+        if let Some(conv_id) = task
+            .as_ref()
+            .filter(|t| t.run_seq == run_seq)
+            .and_then(|t| t.conversation_id)
+        {
             if self.conversation_status(conv_id).await == Some(ConversationStatus::InProgress) {
                 self.cancel_conversation(conv_id).await;
             }
@@ -1065,7 +1324,6 @@ impl TaskEngine {
         if let Some(folder_id) = task.map(|t| t.folder_id) {
             self.pump_folder(folder_id).await;
         }
-        Ok(())
     }
 
     // ── scheduler ───────────────────────────────────────────────────────────
@@ -1298,14 +1556,26 @@ impl TaskEngine {
             .await
             .map_err(|e| e.to_string())?;
 
-        // Effective agent + config: task override > folder task settings >
-        // folder default agent. Audited via a config_effective event (values
-        // are inherited live, never frozen).
-        let cfg: WorkTaskConfig =
-            serde_json::from_str(&task.config).unwrap_or_default();
+        // Effective agent + config: the task's own tuple, fixed when it was
+        // created or explicitly edited (codeg#1179). A task from before that
+        // (`agent_config_frozen == false`) is resolved once here — task
+        // override > folder task settings > folder default agent — and
+        // written back frozen under a generation guard; losing that write to a
+        // concurrent cancel / edit abandons this launch (the next claim
+        // re-reads). Audited via a config_effective event.
         let settings = work_task_service::settings_get_effective(&self.db.conn, task.folder_id)
             .await
             .unwrap_or_default();
+        let cfg: WorkTaskConfig = match work_task_service::backfill_frozen_config(
+            &self.db.conn,
+            &task,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        {
+            Some(cfg) => cfg,
+            None => return Ok(()),
+        };
         let (agent_str, mode_id, config_values) = effective_agent_config(&cfg, &settings, &root);
         let agent_str = agent_str.ok_or_else(|| {
             "no agent configured: set a task agent or a folder default".to_string()
@@ -1395,20 +1665,71 @@ impl TaskEngine {
             emit_folder_upsert(&self.emitter, detail);
         }
 
-        // Resume the previous session for retry/return/merge when we have one.
-        let resume_session_id = match mode {
+        // Resume the previous session for retry/return/merge when we have one
+        // — only when it runs the task's agent: a legacy task whose agent was
+        // changed while bound keeps its launch mode but starts a new
+        // conversation (the `resumed = false` fallback composes the full
+        // prompt), leaving the old one intact.
+        let previous_conversation = match mode {
             LaunchMode::Fresh => None,
             LaunchMode::Retry | LaunchMode::Return { .. } | LaunchMode::Merge { .. } => {
                 match task.conversation_id {
+                    // A conversation the user deleted is not one to continue:
+                    // whatever the run added would land in a row no surface
+                    // shows any more. The run takes a new conversation instead,
+                    // with the full prompt (the `resumed = false` fallback).
                     Some(conv_id) => conversation::Entity::find_by_id(conv_id)
                         .one(&self.db.conn)
                         .await
                         .ok()
                         .flatten()
-                        .and_then(|c| c.external_id),
+                        .filter(|c| c.deleted_at.is_none()),
                     None => None,
                 }
             }
+        };
+        let agent_matches_previous = previous_conversation
+            .as_ref()
+            .is_some_and(|c| c.agent_type == agent_str);
+        if let Some(prev) = previous_conversation.as_ref().filter(|_| !agent_matches_previous) {
+            // Replacing it: never under a turn the user can see running in a
+            // tab. Retryable — the user stops it, then retries.
+            if let Some(live) = self.manager.find_connection_by_conversation_id(prev.id).await {
+                if let Some(state) = self.manager.get_state(&live).await {
+                    if state.read().await.turn_in_flight {
+                        return Err("the task's previous conversation is still running in a \
+                                    tab — stop it, then retry"
+                            .to_string());
+                    }
+                }
+            }
+        }
+        let resume_session_id = previous_conversation
+            .as_ref()
+            .filter(|_| agent_matches_previous)
+            .and_then(|c| c.external_id.clone());
+        // A rerun continues the SAME conversation with the conversation's own
+        // selection — the task's starting tuple plus every pick made in it
+        // since (a legacy row with none falls back to the task's tuple). A
+        // reused live connection already runs it and is left as is.
+        let resume_selection = match previous_conversation.as_ref().filter(|_| agent_matches_previous) {
+            Some(prev) => Some(
+                crate::commands::acp::resolve_connect_selection(
+                    &self.db.conn,
+                    &self.manager,
+                    agent_type,
+                    Some(prev.id),
+                    resume_session_id.as_deref(),
+                    mode_id.clone(),
+                    config_values.clone(),
+                )
+                .await,
+            ),
+            None => None,
+        };
+        let (spawn_mode_id, spawn_config_values) = match resume_selection.as_ref() {
+            Some(sel) => (sel.mode_id.clone(), sel.config_values.clone()),
+            None => (mode_id.clone(), config_values.clone()),
         };
 
         let runtime_env =
@@ -1434,8 +1755,8 @@ impl TaskEngine {
                 runtime_env.clone(),
                 "work_task".to_string(),
                 self.emitter.clone(),
-                mode_id.clone(),
-                config_values.clone(),
+                spawn_mode_id.clone(),
+                spawn_config_values.clone(),
             )
             .await
         {
@@ -1454,6 +1775,9 @@ impl TaskEngine {
                 )
                 .await;
                 resumed = false;
+                // The new conversation starts from the old one's selection
+                // (its stored one, else the task's tuple — what
+                // `resume_selection` resolved).
                 self.manager
                     .spawn_agent(
                         agent_type,
@@ -1462,19 +1786,65 @@ impl TaskEngine {
                         runtime_env,
                         "work_task".to_string(),
                         self.emitter.clone(),
-                        mode_id.clone(),
-                        config_values.clone(),
+                        spawn_mode_id.clone(),
+                        spawn_config_values.clone(),
                     )
                     .await
                     .map_err(|e| e.to_string())?
             }
             Err(e) => return Err(e.to_string()),
         };
+        // An agent that can neither resume nor load a session opens a NEW one
+        // inside the handshake and still hands back a working connection. A
+        // resuming spawn waits for that handshake, so the session it actually
+        // got is known here: a different one carries none of the earlier
+        // rounds, and the prompt must be composed for a session with no
+        // context — a bare "continue" would leave the agent without its task.
+        // The conversation ROW is still this one: the connection links the new
+        // session's transcript back to the old one, so the same row goes on
+        // showing (and accounting) the whole history. A second row would show
+        // it twice.
+        let mut session_has_context = resumed;
+        if resumed {
+            if let Some(state) = self.manager.get_state(&conn_id).await {
+                let actual = state.read().await.external_id.clone();
+                if actual.is_some() && actual != resume_session_id {
+                    tracing::info!(
+                        "[work_task] task {task_id}: agent started a new session instead of \
+                         resuming; sending the full task"
+                    );
+                    let _ = work_task_service::record_event(
+                        &self.db.conn,
+                        task_id,
+                        "resume_fallback",
+                        "engine",
+                        Some(serde_json::json!({
+                            "error": "the agent started a new session instead of resuming it",
+                        })),
+                    )
+                    .await;
+                    session_has_context = false;
+                }
+            }
+        }
 
         // Conversation row: reuse when resuming the same session; otherwise a
         // fresh row (fresh runs and resume fallbacks).
         let conversation_id = if resumed {
-            task.conversation_id.expect("resumed implies conversation")
+            let cid = task.conversation_id.expect("resumed implies conversation");
+            // Persist this connection's selection onto the row from now on
+            // (idempotent for a reused connection that already owns it).
+            let composer = resume_selection.as_ref().and_then(|s| s.composer_mode_id.clone());
+            if let Err(e) = self
+                .manager
+                .bind_selection_conversation(&conn_id, cid, composer)
+                .await
+            {
+                tracing::warn!(
+                    "[work_task] task {task_id}: could not bind conversation {cid} selection: {e}"
+                );
+            }
+            cid
         } else {
             let title = conversation_title_for_task(&task.title);
             let id = match create_conversation_core(
@@ -1569,7 +1939,7 @@ impl TaskEngine {
         // folder's threshold (when set) a chance to shrink it BEFORE this
         // round's prompt goes in — see `compact_before_prompt` for why this
         // sits ahead of the index insert.
-        if resumed {
+        if session_has_context {
             self.compact_before_prompt(CompactRequest {
                 task_id,
                 run_seq,
@@ -1583,17 +1953,25 @@ impl TaskEngine {
             .await;
         }
 
-        let mut blocks =
-            match compose_prompt(&cfg, &task, &mode, &settings, resumed, &self.db.conn).await {
-                Ok(blocks) => blocks,
-                // The one path that abandons the connection without a teardown
-                // (it always has). A compaction just fenced this connection's
-                // completion, and nothing downstream would ever lift that fence.
-                Err(e) => {
-                    self.compaction_turns.lock().await.remove(&conn_id);
-                    return Err(e);
-                }
-            };
+        let mut blocks = match compose_prompt(
+            &cfg,
+            &task,
+            &mode,
+            &settings,
+            session_has_context,
+            &self.db.conn,
+        )
+        .await
+        {
+            Ok(blocks) => blocks,
+            // The one path that abandons the connection without a teardown
+            // (it always has). A compaction just fenced this connection's
+            // completion, and nothing downstream would ever lift that fence.
+            Err(e) => {
+                self.compaction_turns.lock().await.remove(&conn_id);
+                return Err(e);
+            }
+        };
         // Re-encode attached images for the agent that actually answered the
         // handshake. A task's blocks are STORED — the composer picked their
         // encoding from a transient probe that may not have landed, possibly
@@ -1687,6 +2065,12 @@ impl TaskEngine {
             return Ok(());
         }
         self.emit_upsert(task_id);
+        // A task an assistant dispatched: that assistant answers its
+        // questions and plan approvals for the owner, so the windows hold
+        // back their notification of those (personal agent 7.3.1).
+        if let Some(host) = crate::personal_agent::host::host() {
+            host.task_connection_opened(&conn_id).await;
+        }
 
         let prompt_head = prompt_head(&blocks);
         match self
@@ -1719,6 +2103,44 @@ impl TaskEngine {
                 )
                 .await;
                 Ok(())
+            }
+            // Refused because another prompt holds the connection's turn: a
+            // resumed session's connection is shared with the conversation it
+            // belongs to, and someone sent it a turn after the dispatch's last
+            // check (a reply typed in the conversation's tab, say). That turn
+            // is theirs — tearing the connection down would kill it. Let go of
+            // the connection and fail this launch only; the turn's end is an
+            // ordinary turn outside the task again. A merge launcher puts the
+            // task back in review itself. Every other mode has already marked
+            // the row `running` on this connection — a state the launcher's
+            // own failure write (queued/preparing only) cannot reach — so it
+            // is failed here, by this generation.
+            Err(crate::acp::error::AcpError::TurnInProgress) if resumed => {
+                // Retired, not just forgotten: while this generation was
+                // indexed, a permission request from the tab's turn may have
+                // been tracked as the task's — a key nothing could resolve
+                // once the connection is unmapped.
+                self.retire_connection(&conn_id, task_id).await;
+                if !matches!(mode, LaunchMode::Merge { .. }) {
+                    let failed = work_task_service::fail(
+                        &self.db.conn,
+                        task_id,
+                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                        Some(run_seq),
+                        "setup_error",
+                        Some(
+                            "the task's session is busy with a turn in its conversation — \
+                             let that turn finish (or stop it), then retry"
+                                .to_string(),
+                        ),
+                    )
+                    .await
+                    .unwrap_or(false);
+                    if failed {
+                        self.emit_upsert(task_id);
+                    }
+                }
+                Err(crate::acp::error::AcpError::TurnInProgress.to_string())
             }
             Err(e) => {
                 self.forget_connection(&conn_id).await;
@@ -2205,6 +2627,11 @@ impl TaskEngine {
             .spawn()
             .map_err(|e| e.to_string())?;
         let pid = child.id();
+        // `wait_with_output` lets go of the shell as soon as it exits, while
+        // a worker it left behind can keep the output pipes, and so this
+        // wait, open. Held, the exited shell still leads a cancel to that
+        // worker on Windows (see `process_tree::hold`).
+        let _shell = crate::process_tree::hold(pid);
 
         let wait = child.wait_with_output();
         tokio::pin!(wait);
@@ -2481,7 +2908,11 @@ impl TaskEngine {
             };
             match event {
                 Ok(env) if env.connection_id == conn_id => match &env.payload {
-                    AcpEvent::TurnComplete { stop_reason, .. } => {
+                    AcpEvent::TurnComplete {
+                        origin: TurnCompletionOrigin::Prompt,
+                        stop_reason,
+                        ..
+                    } => {
                         self.mark_compaction_turn(conn_id, env.seq).await;
                         return match stop_reason.as_str() {
                             "cancelled" | "canceled" => CompactOutcome::new("canceled", None),
@@ -2646,6 +3077,9 @@ impl TaskEngine {
         self.index.lock().await.remove(conn_id);
         self.compaction_turns.lock().await.remove(conn_id);
         self.turn_signals.lock().await.remove(conn_id);
+        // After `index`: guidance registered while the entry was there is
+        // dropped with the slot, and none can be registered after it.
+        self.guides.lock().await.remove(conn_id);
     }
 
     /// Abort a pre-prompt compaction this task's launch is waiting on. Called
@@ -2864,7 +3298,39 @@ impl TaskEngine {
             } => {
                 self.clear_turn_agent_error(&env.connection_id).await;
             }
-            AcpEvent::TurnComplete { stop_reason, .. } => {
+            AcpEvent::TurnComplete {
+                origin:
+                    origin @ (TurnCompletionOrigin::AgentInitiated
+                    | TurnCompletionOrigin::AgentInitiatedSuperseded),
+                stop_reason,
+                ..
+            } => {
+                // A turn the agent ran on its own answers no round's prompt.
+                // On a connection no run owns it is a turn like any other
+                // there — a `/goal` continuation on a reviewed task's session,
+                // say — that may have changed the task's worktree, even when a
+                // prompt cut it short (that prompt may never end). On a task
+                // run's connection only a generation already held for that
+                // work owns it, and settles on its genuine end, never on a
+                // takeover. Anything else is a round still being launched:
+                // its signal and baseline are not this turn's to take.
+                let conn_id = &env.connection_id;
+                // After guidance being sent on the connection is decided (see
+                // `on_turn_complete`): it may take the hold away.
+                self.await_guide_send(conn_id).await;
+                if !self.index.lock().await.contains_key(conn_id) {
+                    self.spawn_foreign_turn_refresh(conn_id).await;
+                } else if *origin == TurnCompletionOrigin::AgentInitiated
+                    && self.holds.lock().await.contains_key(conn_id)
+                {
+                    self.on_held_turn_complete(conn_id, stop_reason).await;
+                }
+            }
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::Prompt,
+                stop_reason,
+                ..
+            } => {
                 // A pre-prompt compaction's completion is the LAUNCH's signal,
                 // never the round's — see `compaction_turns` for why the index
                 // alone cannot tell them apart from in here.
@@ -2877,7 +3343,7 @@ impl TaskEngine {
                 self.track_request(&env.connection_id, format!("q:{question_id}"), true)
                     .await;
             }
-            AcpEvent::QuestionResolved { question_id } => {
+            AcpEvent::QuestionResolved { question_id, .. } => {
                 self.track_request(&env.connection_id, format!("q:{question_id}"), false)
                     .await;
             }
@@ -2893,7 +3359,7 @@ impl TaskEngine {
                 self.track_request(&env.connection_id, format!("a:{approval_id}"), true)
                     .await;
             }
-            AcpEvent::PlanApprovalResolved { approval_id } => {
+            AcpEvent::PlanApprovalResolved { approval_id, .. } => {
                 self.track_request(&env.connection_id, format!("a:{approval_id}"), false)
                     .await;
             }
@@ -3109,6 +3575,10 @@ impl TaskEngine {
                     .then_some(run_seq),
             }
         };
+        // Only after `index` lets go of the connection: until then the slot
+        // keeps its `closed` mark, so guidance arriving in between is refused
+        // rather than registered on a fresh, open-looking slot.
+        self.guides.lock().await.remove(conn_id);
 
         // Emptied by the retraction alone: the row is parked on requests that
         // just became unanswerable, so return it to the survivor's `running`
@@ -3183,8 +3653,15 @@ impl TaskEngine {
     async fn on_turn_complete(self: &Arc<Self>, conn_id: &str, stop_reason: &str) {
         let entry = { self.index.lock().await.get(conn_id).copied() };
         let Some((task_id, run_seq)) = entry else {
-            return; // not a task run
+            // Not a task run — but it may have changed a reviewed task's
+            // worktree all the same.
+            self.spawn_foreign_turn_refresh(conn_id).await;
+            return;
         };
+        // Guidance going out on this connection right now — a held run's next
+        // turn, whose send takes the hold away — is decided first, so this
+        // turn's end is read against the hold as that send left it.
+        self.await_guide_send(conn_id).await;
         // A later turn on a connection already held for its agent's background
         // work — one Grok started on its own, or a prompt someone sent the
         // task's session meanwhile. The hold's waiter settles the generation.
@@ -3192,6 +3669,34 @@ impl TaskEngine {
             self.on_held_turn_complete(conn_id, stop_reason).await;
             return;
         }
+        // Guidance waiting for this turn's end — or the reason it was stopped
+        // — goes out as the next prompt on this same session, and the
+        // generation runs on instead of settling (see `guide`).
+        let dropped_guide = match self
+            .deliver_guides_at_turn_end(conn_id, task_id, run_seq, stop_reason)
+            .await
+        {
+            guide::GuidePass::Sent => return,
+            guide::GuidePass::NotOwed => false,
+            guide::GuidePass::Dropped => true,
+        };
+        // The pass can wait (for the task lock, for the lifecycle write); a
+        // cancel's teardown may have let the connection go meanwhile, or a
+        // re-queued run taken it over (a continued session reuses it). This
+        // turn's end has nothing left to settle then — and ending the
+        // connection would cut the new run's turn.
+        if self.index.lock().await.get(conn_id).copied() != Some((task_id, run_seq)) {
+            return;
+        }
+        // Stopped for guidance that then did not go out: not the user stopping
+        // the task — the turn ended, and the guidance can follow the run up
+        // in review.
+        let stop_reason =
+            if dropped_guide && self.dropped_guide_ends_turn(task_id, run_seq).await {
+                "end_turn"
+            } else {
+                stop_reason
+            };
 
         let summary = self.capture_summary(conn_id).await;
         // Taken before retire, which drops the same entry.
@@ -3210,6 +3715,8 @@ impl TaskEngine {
                 stop: CancellationToken::new(),
                 later: turn_end_hold::LaterTurns::default(),
                 settling: false,
+                guiding: 0,
+                id: NEXT_HOLD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             };
             self.begin_hold(conn_id, hold, timing, probe).await;
             return;
@@ -3227,10 +3734,17 @@ impl TaskEngine {
     /// settle is under way with what it had.
     async fn on_held_turn_complete(&self, conn_id: &str, stop_reason: &str) {
         let reply = turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
-        let signal = self.turn_signals.lock().await.remove(conn_id);
         let mut holds = self.holds.lock().await;
         let Some(hold) = holds.get_mut(conn_id).filter(|hold| !hold.settling) else {
             return;
+        };
+        // Taken under the holds lock, and only from a hold no guidance is
+        // being sent on: that send installs the guide turn's own signal (see
+        // `guide`), which an earlier turn's end must never take.
+        let signal = if hold.guiding == 0 {
+            self.turn_signals.lock().await.remove(conn_id)
+        } else {
+            None
         };
         // The baseline stays the held turn's: "did this round change
         // anything" is measured from the round's prompt.
@@ -3294,6 +3808,7 @@ impl TaskEngine {
     ) {
         let (task_id, run_seq) = (hold.task_id, hold.run_seq);
         let stop = hold.stop.clone();
+        let hold_id = hold.id;
         let reason = probe.blocker.map(turn_end_hold::busy_label);
         tracing::info!(
             "[work_task] task {task_id} turn ended with work still going ({}); holding              connection={conn_id} until it finishes",
@@ -3319,7 +3834,7 @@ impl TaskEngine {
         self.emit_upsert(task_id);
         let engine = Arc::clone(self);
         let conn_id = conn_id.to_string();
-        tokio::spawn(async move { engine.run_hold(conn_id, timing, stop).await });
+        tokio::spawn(async move { engine.run_hold(conn_id, timing, stop, hold_id).await });
     }
 
     /// The waiter of a held generation: wait out its agent's work, then settle
@@ -3329,25 +3844,35 @@ impl TaskEngine {
         conn_id: String,
         timing: turn_end_hold::HoldTiming,
         stop: CancellationToken,
+        hold_id: u64,
     ) {
         let result =
             turn_end_hold::wait_until_settled(&self.manager, &conn_id, timing, &stop).await;
         // Claimed, not removed: the entry keeps the reconcile tick and merge
-        // recovery off this generation until it is settled below.
-        let claimed = {
+        // recovery off this generation until it is settled below. This hold
+        // only — a later one on the connection has a waiter of its own — and
+        // not while guidance is going out on the session (a detached send,
+        // decided in a moment), which may take the hold away.
+        let claimed = loop {
             let mut holds = self.holds.lock().await;
-            holds.get_mut(&conn_id).map(|hold| {
-                hold.settling = true;
-                (
-                    hold.task_id,
-                    hold.run_seq,
-                    hold.stop_reason.clone(),
-                    hold.summary.take(),
-                    hold.signal.take(),
-                    hold.since,
-                    std::mem::take(&mut hold.later),
-                )
-            })
+            let Some(hold) = holds.get_mut(&conn_id).filter(|hold| hold.id == hold_id) else {
+                break None;
+            };
+            if hold.guiding > 0 {
+                drop(holds);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+            hold.settling = true;
+            break Some((
+                hold.task_id,
+                hold.run_seq,
+                hold.stop_reason.clone(),
+                hold.summary.take(),
+                hold.signal.take(),
+                hold.since,
+                std::mem::take(&mut hold.later),
+            ));
         };
         let Some((task_id, run_seq, held_stop_reason, held_summary, signal, since, later)) = claimed
         else {
@@ -3386,7 +3911,10 @@ impl TaskEngine {
         };
         self.finish_generation(&conn_id, task_id, run_seq, &stop_reason, summary, signal)
             .await;
-        self.holds.lock().await.remove(&conn_id);
+        let mut holds = self.holds.lock().await;
+        if holds.get(&conn_id).is_some_and(|hold| hold.id == hold_id) {
+            holds.remove(&conn_id);
+        }
     }
 
     /// Stop waiting for a held generation's background work and settle it now
@@ -3396,6 +3924,11 @@ impl TaskEngine {
     pub async fn stop_background_wait(&self, task_id: i32) -> Result<(), String> {
         let holds = self.holds.lock().await;
         match holds.values().find(|hold| hold.task_id == task_id) {
+            // Guidance is going out as the run's next turn this instant: that
+            // send decides the wait (see `guide`).
+            Some(hold) if hold.guiding > 0 => Err(
+                "guidance is being sent to this task right now — try again in a moment".to_string(),
+            ),
             Some(hold) => {
                 hold.stop.cancel();
                 Ok(())
@@ -3823,11 +4356,19 @@ impl TaskEngine {
             return;
         }
 
+        // The run's own id rides on its `running` light, and the verdict below
+        // is written only while the row still holds exactly that light: a
+        // content refresh clears it and a newer run replaces it, and in both
+        // cases this run's verdict is about content the row no longer shows.
         let mut light = WorkTaskPreflight {
             status: "running".to_string(),
             command: display_name,
             exit_code: None,
             output_tail: None,
+            run_id: Some(uuid::Uuid::new_v4().to_string()),
+        };
+        let Ok(running_json) = serde_json::to_string(&light) else {
+            return;
         };
         match work_task_service::set_preflight(&self.db.conn, task_id, run_seq, &light).await {
             Ok(true) => self.emit_upsert(task_id),
@@ -3851,9 +4392,15 @@ impl TaskEngine {
                 light.output_tail = Some(format!("could not run the command: {e}"));
             }
         }
-        if work_task_service::set_preflight(&self.db.conn, task_id, run_seq, &light)
-            .await
-            .unwrap_or(false)
+        if work_task_service::finish_preflight(
+            &self.db.conn,
+            task_id,
+            run_seq,
+            &running_json,
+            &light,
+        )
+        .await
+        .unwrap_or(false)
         {
             self.emit_upsert(task_id);
         }
@@ -3872,9 +4419,10 @@ impl TaskEngine {
 
     /// Boot pass: re-measure the counters of every task sitting in review.
     ///
-    /// They were snapshotted when the run settled and nothing rewrites them
-    /// afterwards, so a row can outlive the state it describes — a worktree the
-    /// user committed to (or reverted) in the meantime, and rows written before
+    /// While the app runs, a settle writes them and a turn outside the engine
+    /// or a refused completion corrects them; nothing does while it is closed,
+    /// so a row can outlive the state it describes — a worktree the user
+    /// committed to (or reverted) in the meantime, and rows written before
     /// [`own_work_anchor`] existed, which credited a pull-request task with the
     /// pull request's own change set and cost it the "complete" button. The
     /// counters decide which acceptance the board offers, so the correction has
@@ -3889,45 +4437,178 @@ impl TaskEngine {
         else {
             return;
         };
+        // The post-review passes wait until EVERY row is re-measured: each
+        // ends in a folder-wide merge pump, and a pump started mid-scan could
+        // land a later row on the counters and light it had before the app
+        // closed — once it is merging, this scan skips it.
+        let mut refreshed = Vec::new();
         for task in rows {
-            let Some(wt) = self.live_worktree(&task).await else {
-                continue;
-            };
-            let Some(anchor) = own_work_anchor(&wt.path, &task).await else {
-                continue;
-            };
-            let Some(stats) = diff_stats_from(&wt.path, &anchor).await else {
-                continue;
-            };
-            if (task.files_changed, task.additions, task.deletions)
-                == (Some(stats.0), Some(stats.1), Some(stats.2))
-            {
-                continue;
+            let refresh = self.refresh_review_task(task.id, false).await;
+            if refresh.stats_changed {
+                tracing::info!(
+                    "[work_task] task {}: diff stat corrected to {} file(s), +{}/-{}",
+                    task.id,
+                    refresh.stats.0,
+                    refresh.stats.1,
+                    refresh.stats.2
+                );
             }
-            match work_task_service::refresh_diff_stats(
-                &self.db.conn,
-                task.id,
-                task.run_seq,
-                stats,
-            )
+            refreshed.push((task.id, refresh));
+        }
+        for (task_id, refresh) in refreshed {
+            self.after_content_refresh(task_id, refresh);
+        }
+    }
+
+    /// Re-measure one review task's worktree and write what changed — the
+    /// shared step behind the boot pass, a turn that ran outside the engine
+    /// ([`Self::refresh_after_foreign_turn`]) and a refused completion
+    /// ([`Self::complete_task`]). Takes the folder lock: the counters and the
+    /// acceptance light are what the auto-merge sweep re-checks under that
+    /// same lock (see [`Self::merge_task_inner`]), so a landing can never be
+    /// dispatched on a light this write is about to clear.
+    async fn refresh_review_task(
+        &self,
+        task_id: i32,
+        content_may_have_changed: bool,
+    ) -> ContentRefresh {
+        let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await else {
+            return ContentRefresh::default();
+        };
+        let lock = self.folder_lock(task.folder_id).await;
+        let _guard = lock.lock().await;
+        self.refresh_review_task_locked(task_id, content_may_have_changed)
             .await
-            {
-                Ok(true) => {
-                    tracing::info!(
-                        "[work_task] task {}: diff stat corrected to {} file(s), +{}/-{}",
-                        task.id,
-                        stats.0,
-                        stats.1,
-                        stats.2
-                    );
-                    self.emit_upsert(task.id);
+    }
+
+    /// [`Self::refresh_review_task`] for a caller already holding the folder
+    /// lock (a tokio mutex, not re-entrant).
+    ///
+    /// The preflight light is cleared — in the same update as the counters —
+    /// whenever it may describe content the worktree no longer holds: when
+    /// the counters moved, and when `content_may_have_changed` says a change
+    /// could hide behind identical totals (an agent turn can rewrite a line
+    /// without changing how many it touched). Only with a preflight
+    /// configured: without one there is no light to go stale.
+    ///
+    /// Best-effort throughout: an unreadable worktree keeps whatever the row
+    /// already says, and a task that left review — or started another round —
+    /// meanwhile is not written (the CAS binds status and `run_seq`).
+    async fn refresh_review_task_locked(
+        &self,
+        task_id: i32,
+        content_may_have_changed: bool,
+    ) -> ContentRefresh {
+        let none = ContentRefresh::default();
+        let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await else {
+            return none;
+        };
+        if task.status != WorkTaskStatus::Review || task.deleted_at.is_some() {
+            return none;
+        }
+        let Some(wt) = self.live_worktree(&task).await else {
+            return none;
+        };
+        let Some(anchor) = own_work_anchor(&wt.path, &task).await else {
+            return none;
+        };
+        let Some(stats) = diff_stats_from(&wt.path, &anchor).await else {
+            return none;
+        };
+        let stats_changed = (task.files_changed, task.additions, task.deletions)
+            != (Some(stats.0), Some(stats.1), Some(stats.2));
+        let settings = work_task_service::settings_get_effective(&self.db.conn, task.folder_id)
+            .await
+            .unwrap_or_default();
+        let clear_light =
+            preflight_configured(&settings) && (stats_changed || content_may_have_changed);
+        if !stats_changed && !clear_light {
+            return none;
+        }
+        match work_task_service::refresh_review_content(
+            &self.db.conn,
+            task.id,
+            task.run_seq,
+            stats,
+            clear_light,
+        )
+        .await
+        {
+            Ok(true) => {
+                self.emit_upsert(task.id);
+                ContentRefresh {
+                    wrote: true,
+                    run_seq: task.run_seq,
+                    stats,
+                    stats_changed,
+                    light_cleared: clear_light,
                 }
-                Ok(false) => {} // left review meanwhile — its own settle owns the row
-                Err(e) => tracing::warn!(
+            }
+            Ok(false) => none, // left review meanwhile — its own settle owns the row
+            Err(e) => {
+                tracing::warn!(
                     "[work_task] task {}: could not refresh the diff stat: {e}",
                     task.id
-                ),
+                );
+                none
             }
+        }
+    }
+
+    /// What a refresh owes the task afterwards, once the row says something
+    /// new: a cleared light is re-run, and a task whose content changed gets
+    /// the merge pump's look — the same post-review step a settled round runs
+    /// (see [`Self::spawn_post_review`]: preflight first, then the pump, so
+    /// the sweep never reads a light that is not there yet).
+    fn after_content_refresh(self: &Arc<Self>, task_id: i32, refresh: ContentRefresh) {
+        if refresh.wrote && (refresh.stats_changed || refresh.light_cleared) {
+            self.spawn_post_review(task_id, refresh.run_seq);
+        }
+    }
+
+    /// A turn ended on a connection that is not a task run — someone replied
+    /// to a task's session from the conversation list, say, or worked in its
+    /// worktree from another conversation (#1166). Such a turn can commit
+    /// work the review counters never saw, and those counters decide whether
+    /// the board offers "merge" or "complete"; re-measure every review task
+    /// the session could have touched. Spawned: `on_event` runs serially, and
+    /// git must not hold up the bus.
+    async fn spawn_foreign_turn_refresh(self: &Arc<Self>, conn_id: &str) {
+        let Some(state) = self.manager.get_state(conn_id).await else {
+            return;
+        };
+        let (conversation_id, folder_id) = {
+            let state = state.read().await;
+            (state.conversation_id, state.folder_id)
+        };
+        if conversation_id.is_none() && folder_id.is_none() {
+            return;
+        }
+        let engine = self.clone();
+        tokio::spawn(async move {
+            engine
+                .refresh_after_foreign_turn(conversation_id, folder_id)
+                .await;
+        });
+    }
+
+    async fn refresh_after_foreign_turn(
+        self: &Arc<Self>,
+        conversation_id: Option<i32>,
+        folder_id: Option<i32>,
+    ) {
+        let Ok(tasks) = work_task_service::list_review_tasks_for_session(
+            &self.db.conn,
+            conversation_id,
+            folder_id,
+        )
+        .await
+        else {
+            return;
+        };
+        for task in tasks {
+            let refresh = self.refresh_review_task(task.id, true).await;
+            self.after_content_refresh(task.id, refresh);
         }
     }
 
@@ -3993,6 +4674,12 @@ impl TaskEngine {
         let reason = match &live_wt {
             Some(wt) => {
                 if self.has_landable_changes(&task, &wt.path).await? {
+                    // The board offered "complete" off counters that no longer
+                    // describe the worktree (#1166). Correct them before
+                    // refusing, so the card trades this button for "merge"
+                    // instead of offering the refusal again.
+                    let refresh = self.refresh_review_task_locked(task_id, true).await;
+                    self.after_content_refresh(task_id, refresh);
                     return Err(
                         "this task changed files after all — merge it instead of completing it"
                             .to_string(),
@@ -4193,10 +4880,35 @@ impl TaskEngine {
         instructions: Option<String>,
         auto: bool,
     ) -> Result<MergeDispatch, String> {
-        self.merge_task_inner(task_id, message, delete_worktree, instructions, auto, None)
+        self.merge_task_inner(task_id, message, delete_worktree, instructions, auto, None, None)
             .await
     }
 
+    /// [`Self::merge_task`] (by hand) of run `expect_run_seq` only — the one
+    /// the dialog asking for it showed. A task sent back and reviewed again
+    /// since is refused: the merge, queued or begun, binds to the run read
+    /// here.
+    pub async fn merge_task_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        expect_run_seq: Option<i32>,
+        message: Option<String>,
+        delete_worktree: bool,
+        instructions: Option<String>,
+    ) -> Result<MergeDispatch, String> {
+        self.merge_task_inner(
+            task_id,
+            message,
+            delete_worktree,
+            instructions,
+            false,
+            None,
+            expect_run_seq,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn merge_task_inner(
         self: &Arc<Self>,
         task_id: i32,
@@ -4205,12 +4917,16 @@ impl TaskEngine {
         instructions: Option<String>,
         auto: bool,
         claim: Option<&QueuedMergeClaim>,
+        expect_run_seq: Option<i32>,
     ) -> Result<MergeDispatch, String> {
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
         if task.status != WorkTaskStatus::Review {
             return Err("task is not in review".to_string());
+        }
+        if expect_run_seq.is_some_and(|r| r != task.run_seq) {
+            return Err(RAN_AGAIN.to_string());
         }
         // A pull-request task's work belongs on the pull request's own branch,
         // where its author and reviewers are looking. Landing it straight onto
@@ -4249,6 +4965,33 @@ impl TaskEngine {
         // time, with the base state validated right before the CAS.
         let lock = self.folder_lock(task.folder_id).await;
         let _guard = lock.lock().await;
+
+        // An unattended landing re-checks its eligibility here, under the lock
+        // every content refresh writes under: the sweep read the row before
+        // this lock, and a refresh in between may have cleared the green light
+        // it went by (the content changed under it — #1166). Landing on that
+        // light would merge work no preflight ever ran on.
+        if auto {
+            let fresh = work_task_service::get_model(&self.db.conn, task_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            if fresh.run_seq != task.run_seq || !auto_merge_candidate(&fresh, &settings) {
+                return Err(AUTO_MERGE_NO_LONGER_ELIGIBLE.to_string());
+            }
+            // Someone is still working in the task's session or worktree — a
+            // reply sent from the conversation list, say. Landing now would
+            // take half-done work, and the merge launch would reuse that busy
+            // connection, have its prompt refused, and drop the user's session.
+            // The turn's end re-measures the task and pumps again (and the
+            // reconcile tick catches anything that leaves untouched).
+            if self
+                .manager
+                .has_turn_in_flight_for(fresh.conversation_id, fresh.worktree_folder_id)
+                .await
+            {
+                return Err(AUTO_MERGE_NO_LONGER_ELIGIBLE.to_string());
+            }
+        }
 
         let another_merging =
             work_task_service::list_by_status(&self.db.conn, &[WorkTaskStatus::Merging])
@@ -4321,6 +5064,13 @@ impl TaskEngine {
         let pre_merge_head = task_git::rev_parse(&root.path, "HEAD")
             .await
             .map_err(|e| e.to_string())?;
+        // An unattended landing of a task its personal assistant accepts
+        // lands the version accepted, read again here under the folder lock
+        // (personal agent 7.5): the generation is the one `begin_merge` binds
+        // to below, the worktree's fingerprint must still be the one checked.
+        if auto {
+            crate::personal_agent::acceptance::merge_gate(&self.db, &task, &_wt.path).await?;
+        }
 
         let state = WorkTaskMergeState {
             op: WorkTaskMergeOp::Land,
@@ -4384,6 +5134,7 @@ impl TaskEngine {
                             strategy,
                             message,
                             instructions,
+                            delete_worktree,
                         },
                         in_flight,
                     )
@@ -4746,11 +5497,47 @@ impl TaskEngine {
         closes: Option<Vec<i64>>,
         commit_message: Option<String>,
     ) -> Result<String, String> {
+        self.deliver_pr_seen(
+            task_id,
+            None,
+            PrText {
+                title: pr_title,
+                body: None,
+            },
+            draft,
+            delete_worktree,
+            mark_done,
+            closes,
+            commit_message,
+        )
+        .await
+    }
+
+    /// [`Self::deliver_pr_closing`] of run `expect_run_seq` only — the one
+    /// the dialog asking for it showed: the delivery's claim binds to the
+    /// run read here. `text` is what the dialog named the pull request it
+    /// opens — the title, and the description the user approved (see
+    /// [`PrText`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn deliver_pr_seen(
+        self: &Arc<Self>,
+        task_id: i32,
+        expect_run_seq: Option<i32>,
+        text: PrText,
+        draft: bool,
+        delete_worktree: bool,
+        mark_done: bool,
+        closes: Option<Vec<i64>>,
+        commit_message: Option<String>,
+    ) -> Result<String, String> {
         let task = work_task_service::get_model(&self.db.conn, task_id)
             .await
             .map_err(|e| e.to_string())?;
         if task.status != WorkTaskStatus::Review {
             return Err("task is not in review".to_string());
+        }
+        if expect_run_seq.is_some_and(|r| r != task.run_seq) {
+            return Err(RAN_AGAIN.to_string());
         }
         // The gate lives HERE, not in the UI: this command is reachable by id
         // from an old frontend or a direct web API call.
@@ -4891,6 +5678,21 @@ impl TaskEngine {
                 "this task is already merging — wait for the operation in flight".to_string(),
             );
         };
+        // A task its personal assistant accepted is delivered as the version
+        // accepted, and the head pushed is recorded on that round (personal
+        // agent 7.5). Compared before the leftovers are committed: what was
+        // accepted is the worktree as it stood, uncommitted changes included,
+        // and committing them changes nothing of that.
+        let accepted_round =
+            match crate::personal_agent::acceptance::delivery_gate(&self.db, &task, &wt.path)
+                .await
+            {
+                Ok(round) => round,
+                Err(e) => {
+                    self.release_in_flight(task_id, token).await;
+                    return Err(e);
+                }
+            };
         let expected_head = match self
             .commit_leftovers_and_resolve(task_id, &wt.path, &work_branch, commit_leftovers)
             .await
@@ -4901,16 +5703,23 @@ impl TaskEngine {
                 return Err(e);
             }
         };
-        let title = pr_title
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
+        let title = text
+            .title
+            .as_deref()
+            .and_then(crate::forge::deliver::normalize_pr_title)
+            .or_else(|| crate::forge::deliver::normalize_pr_title(&task.title))
             .unwrap_or_else(|| task.title.clone());
+        let pr_body = text
+            .body
+            .as_deref()
+            .and_then(crate::forge::deliver::normalize_pr_body);
 
         let state = WorkTaskMergeState {
             op: WorkTaskMergeOp::DeliverPr,
             remote_branch: Some(remote_branch.clone()),
             expected_head: Some(expected_head.clone()),
             pr_title: Some(title.clone()),
+            pr_body,
             draft,
             delete_worktree: delete_worktree && mark_done,
             keep_in_review: !mark_done,
@@ -4947,6 +5756,9 @@ impl TaskEngine {
         if outcome.is_ok() && state.delete_worktree {
             self.remove_delivered_worktree(task_id, task.folder_id, &expected_head)
                 .await;
+        }
+        if let (true, Some(round)) = (outcome.is_ok(), accepted_round) {
+            crate::personal_agent::acceptance::delivered(&self.db, round, &expected_head).await;
         }
         self.release_in_flight(task_id, token).await;
         self.emit_upsert(task_id);
@@ -5177,7 +5989,7 @@ impl TaskEngine {
                 &expected_head,
                 &title,
                 state.draft,
-                source.pull_request_body(task_id),
+                source.pull_request_body(task_id, state.pr_body.as_deref()),
             )
         };
         let attempt = match into {
@@ -6193,6 +7005,7 @@ impl TaskEngine {
                     intent.instructions.clone(),
                     false,
                     Some(&claim),
+                    None,
                 )
                 .await
             {
@@ -6322,11 +7135,26 @@ impl TaskEngine {
                 .into_iter()
                 .filter(|t| t.folder_id == folder_id && auto_merge_candidate(t, &settings))
                 .collect();
+        // A task its personal assistant accepts lands once the version there
+        // passed (personal agent 7.5); the gate under the folder lock in
+        // `merge_task` holds it to that version.
+        let held = crate::personal_agent::acceptance::merge_holds(&self.db, &candidates).await;
+        candidates.retain(|t| !held.contains(&t.id));
         candidates.sort_by_key(|t| (t.settled_at, t.id));
         for task in candidates {
             // A gone worktree cannot serve a merge generation; that task's
             // acceptance is the "complete" button — a user decision.
             if self.live_worktree(&task).await.is_none() {
+                continue;
+            }
+            // Someone is working in this task's session or worktree: it is not
+            // ready to land, and waiting on it must not hold up the rest of the
+            // column (a turn can sit on a question for hours).
+            if self
+                .manager
+                .has_turn_in_flight_for(task.conversation_id, task.worktree_folder_id)
+                .await
+            {
                 continue;
             }
             match self
@@ -6337,6 +7165,10 @@ impl TaskEngine {
                 // An unattended dispatch never queues (see `merge_task`), so
                 // this is always the live generation.
                 Ok(_) => {}
+                // This one changed (or got busy) between the read above and the
+                // dispatch's own check under the folder lock — the next
+                // candidate may still land.
+                Err(e) if e == AUTO_MERGE_NO_LONGER_ELIGIBLE => continue,
                 Err(e) if is_benign_merge_race(&e) => {}
                 Err(e) => {
                     tracing::warn!(
@@ -6489,6 +7321,16 @@ impl TaskEngine {
     /// those three is reachable while a folder lock is held (`launch` runs in
     /// its own spawned task, and `cancel`'s only nested wait is the pump lock).
     pub async fn cleanup_task(&self, task_id: i32) -> Result<(), CleanupBlocked> {
+        self.cleanup_task_of_run(task_id, None).await
+    }
+
+    /// [`Self::cleanup_task`] of run `run_seq` only — the one a cancel just
+    /// ended: a task run again since keeps its worktree, the new run's.
+    pub async fn cleanup_task_of_run(
+        &self,
+        task_id: i32,
+        run_seq: Option<i32>,
+    ) -> Result<(), CleanupBlocked> {
         /// Statuses whose worktree is either in use or about to be — the launch
         /// path owns it, not the user.
         fn in_use(status: &WorkTaskStatus) -> bool {
@@ -6521,8 +7363,26 @@ impl TaskEngine {
         if in_use(&task.status) {
             return Err(CleanupBlocked::failed(REFUSAL));
         }
+        if run_seq.is_some_and(|r| r != task.run_seq) {
+            return Err(CleanupBlocked::failed(
+                "the task ran again since it was canceled: its worktree is the new run's",
+            ));
+        }
         let lock = self.folder_lock(task.folder_id).await;
         let _guard = lock.lock().await;
+        // Run again while this waited for the project's lock (a claim takes
+        // neither lock): its worktree is the new run's — and a claim from here
+        // on waits for the task's lock this holds before it launches.
+        if run_seq.is_some() {
+            let now = work_task_service::get_model(&self.db.conn, task_id)
+                .await
+                .map_err(|e| CleanupBlocked::failed(e.to_string()))?;
+            if in_use(&now.status) || run_seq.is_some_and(|r| r != now.run_seq) {
+                return Err(CleanupBlocked::failed(
+                    "the task ran again since it was canceled: its worktree is the new run's",
+                ));
+            }
+        }
         // Uncommitted work is the one thing behind this call that git cannot
         // give back, and nothing on the way in ever named it: the cancel
         // dialog's checkbox promises "its worktree and work branch", the card's
@@ -6756,16 +7616,41 @@ impl TaskEngine {
                     .await
                     .unwrap_or(false)
                 }
-                _ => work_task_service::fail(
-                    &self.db.conn,
-                    task.id,
-                    &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                    Some(task.run_seq),
-                    "interrupted",
-                    Some("task lost its worker".to_string()),
-                )
-                .await
-                .unwrap_or(false),
+                _ => {
+                    let failed = work_task_service::fail(
+                        &self.db.conn,
+                        task.id,
+                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                        Some(task.run_seq),
+                        "interrupted",
+                        Some("task lost its worker".to_string()),
+                    )
+                    .await
+                    .unwrap_or(false);
+                    // `mark_running` put the conversation in progress; a worker
+                    // that died before its session linked leaves nothing else
+                    // to settle it. Only while no connection serves it — one
+                    // that does (a tab) owns its status.
+                    if let (true, Some(cid)) = (failed, task.conversation_id) {
+                        if self
+                            .manager
+                            .find_connection_by_conversation_id(cid)
+                            .await
+                            .is_none()
+                            && conversation_service::update_status_if(
+                                &self.db.conn,
+                                cid,
+                                ConversationStatus::InProgress,
+                                ConversationStatus::Cancelled,
+                            )
+                            .await
+                            .unwrap_or(false)
+                        {
+                            emit_conversation_upsert(&self.emitter, &self.db.conn, cid).await;
+                        }
+                    }
+                    failed
+                }
             };
             if changed {
                 self.emit_upsert(task.id);
@@ -7218,7 +8103,7 @@ fn auto_merge_candidate(
 /// Whether the folder's settings would make `run_preflight` attempt a command
 /// at all — the sweep's gate must not wait for a light that will never be
 /// written.
-fn preflight_configured(settings: &WorkTaskFolderSettings) -> bool {
+pub(crate) fn preflight_configured(settings: &WorkTaskFolderSettings) -> bool {
     settings
         .preflight_command
         .as_deref()
@@ -7257,8 +8142,19 @@ fn is_benign_merge_race(error: &str) -> bool {
     error.contains("not in review")
         || error.contains("left review")
         || error.contains("already merging")
+        || error == AUTO_MERGE_NO_LONGER_ELIGIBLE
         || is_queued_merge_superseded(error)
+        // Waiting on its personal assistant's acceptance: not a failure, and
+        // its card (not the board's banner) says what changed.
+        || error.contains(crate::personal_agent::acceptance::MERGE_HOLD)
 }
+
+/// An unattended landing whose row changed between the sweep's read and the
+/// folder lock (see [`TaskEngine::merge_task_inner`]) — a benign race: the
+/// sweep skips it, and the post-review step the change triggered sweeps again
+/// once the preflight has spoken.
+const AUTO_MERGE_NO_LONGER_ELIGIBLE: &str =
+    "the task changed since the auto-merge sweep read it — skipping this landing";
 
 /// The one benign race the drain cannot simply step over: the user withdrew or
 /// edited the very merge it was dispatching (see [`missed_queue_cas`]). Their
@@ -7417,8 +8313,10 @@ impl DeliverySource {
         }
     }
 
-    /// Body of the pull request a delivery of this task opens.
-    fn pull_request_body(&self, task_id: i32) -> String {
+    /// Body of the pull request a delivery of this task opens: the
+    /// description the user approved (`free`), then the references and the
+    /// provenance line codeg always writes.
+    fn pull_request_body(&self, task_id: i32, free: Option<&str>) -> String {
         match self {
             // Several issues: the closing list fixed at the first delivery,
             // which `closing_list` has always filled in by the time a body is
@@ -7430,13 +8328,15 @@ impl DeliverySource {
                     .map(|item| (item.number, item.url.as_str()))
                     .collect();
                 let closes = meta.pr_closes.clone().unwrap_or_else(|| meta.item_numbers());
-                issues_pull_request_body(&items, &closes, task_id)
+                issues_pull_request_body(&items, &closes, task_id, free)
             }
-            DeliverySource::Issue(meta) => pull_request_body(&meta.url, meta.number, task_id),
+            DeliverySource::Issue(meta) => {
+                pull_request_body(&meta.url, meta.number, task_id, free)
+            }
             // A pull-request task never opens one; the local body is the one
             // that claims nothing.
             DeliverySource::Pull(_) | DeliverySource::Local { .. } => {
-                local_pull_request_body(task_id)
+                local_pull_request_body(task_id, free)
             }
         }
     }
@@ -7669,9 +8569,10 @@ fn pull_push_repo(meta: &ForgeSourceMeta) -> Result<String, String> {
 ///
 /// The bound session IS the whole criterion, which is what lets a transition
 /// decide how the next start behaves: `retry` (failed → queued) keeps the link
-/// and therefore continues, while `requeue_canceled` drops it so a task the
-/// user put back on the board runs from the top. `compose_prompt` must not
-/// read `Fresh` as "this task has no history" — see its doc.
+/// and therefore continues, while `requeue_canceled` keeps or drops it as the
+/// user chose — continue the canceled session, or run from the top.
+/// `compose_prompt` must not read `Fresh` as "this task has no history" — see
+/// its doc.
 fn launch_mode_for(task: &crate::db::entities::work_task::Model) -> LaunchMode {
     if task.conversation_id.is_some() {
         LaunchMode::Retry
@@ -7694,23 +8595,19 @@ fn chosen_base_branch(task: &crate::db::entities::work_task::Model) -> Option<St
 
 /// Layered agent config: task override wins wholesale; else the folder's task
 /// settings; else the folder's default agent with no extra options.
+///
+/// A frozen config is the task's own and is used verbatim (possibly with no
+/// agent); only a legacy one is layered.
 fn effective_agent_config(
     cfg: &WorkTaskConfig,
     settings: &WorkTaskFolderSettings,
     root: &crate::models::FolderDetail,
-) -> (
-    Option<String>,
-    Option<String>,
-    std::collections::BTreeMap<String, String>,
-) {
-    if let Some(agent) = cfg.agent_type.clone() {
-        return (Some(agent), cfg.mode_id.clone(), cfg.config_values.clone());
-    }
-    if let Some(agent) = settings.default_agent_type.clone() {
+) -> work_task_service::AgentTuple {
+    if cfg.agent_config_frozen {
         return (
-            Some(agent),
-            settings.mode_id.clone(),
-            settings.config_values.clone(),
+            cfg.agent_type.clone(),
+            cfg.mode_id.clone(),
+            cfg.config_values.clone(),
         );
     }
     let folder_default = root
@@ -7718,11 +8615,7 @@ fn effective_agent_config(
         .as_ref()
         .and_then(|a| serde_json::to_value(a).ok())
         .and_then(|v| v.as_str().map(String::from));
-    (
-        folder_default,
-        settings.mode_id.clone(),
-        settings.config_values.clone(),
-    )
+    work_task_service::layer_agent_config(cfg, settings, folder_default)
 }
 
 /// Compose the prompt for a launch mode. Fresh runs replay the task's blocks.
@@ -7731,8 +8624,8 @@ fn effective_agent_config(
 /// full original description again. Every prompt ends with the worktree guard,
 /// then with whatever the folder's settings add for this stage.
 ///
-/// "Fresh" is a mode, NOT a promise that the task is pristine: `requeue_canceled`
-/// drops the session link so a re-queued task starts over, which sends a task
+/// "Fresh" is a mode, NOT a promise that the task is pristine: a requeue that
+/// starts over drops the session link, which sends a task
 /// that already ran — worktree, branch and all — back through the fresh arm. Both
 /// replaying arms therefore read the instruction log rather than the mode.
 async fn compose_prompt(
@@ -7750,6 +8643,15 @@ async fn compose_prompt(
         .map(|v| serde_json::from_value::<PromptInputBlock>(v.clone()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("bad prompt blocks: {e}"))?;
+    // A personal assistant's work: its order is the owner's words as far as
+    // the work has them, not only as they first went out — what was added
+    // since, and the owner's answers, are not lost to a new session.
+    let original = match task.personal_agent_dispatch_id {
+        Some(d) => crate::personal_agent::handoff::replay_blocks(conn, d, &original)
+            .await
+            .unwrap_or(original),
+        None => original,
+    };
 
     // Whether this launch is (re)doing the task's ORIGINAL work order, as
     // opposed to follow-up work the user asked for later. The worktree guard
@@ -7768,14 +8670,14 @@ async fn compose_prompt(
                 return Err("prompt is empty".to_string());
             }
             // Read the log, not the mode. A fresh launch used to mean a task
-            // with no history at all; since a requeue drops the session link it
+            // with no history at all; since a requeue may drop the session link it
             // also means "run this again from the top", and that task may owe
             // the user an instruction its stopped generation never answered —
             // a returned "rework this" is silently lost otherwise, and a
             // returned question comes back as a work order with a full commit
             // grant. Same two reads as the retry arm, for the same reasons.
             let scan = instruction_scan(conn, task.id).await;
-            original_work_order = scan.interrupted.is_none();
+            original_work_order = scan.interrupted.is_none() || scan.owes_an_addition();
             replayed_question = matches!(scan.interrupted, Some(FollowUpIntent::Question));
             // Only when a generation actually got as far as its own turn
             // (`started_at` is written by `mark_running` and never cleared): a
@@ -7806,6 +8708,17 @@ async fn compose_prompt(
                     text: "The original task follows for reference:".to_string(),
                 });
                 blocks.extend(original);
+            } else if brief_edited_since_last_round(conn, task.id).await {
+                // The session holds the brief as it was when it last ran; the
+                // user rewrote it while the task waited (failed / canceled /
+                // to do). Continuing on the old one would carry out an order
+                // the board no longer shows.
+                blocks.push(PromptInputBlock::Text {
+                    text: "The task was edited since that run. Its current version follows \
+                           and replaces the earlier one:"
+                        .to_string(),
+                });
+                blocks.extend(original);
             }
             // Replay whatever instruction the interrupted generation still
             // owed the user, framed the way they meant it — an unanswered
@@ -7817,7 +8730,7 @@ async fn compose_prompt(
             // screenshot), it does not change what kind of turn it was. With
             // no unsettled follow-up underneath, this is the original order
             // again.
-            original_work_order = scan.interrupted.is_none();
+            original_work_order = scan.interrupted.is_none() || scan.owes_an_addition();
             replayed_question = matches!(scan.interrupted, Some(FollowUpIntent::Question));
             push_replay(&mut blocks, &scan, resumed, task.id);
         }
@@ -7841,6 +8754,9 @@ async fn compose_prompt(
                 text: follow_up_text(*intent, feedback),
             });
             blocks.extend(attachment_blocks(attachments, task.id));
+            // What a personal assistant added to a report's order is still
+            // the report's order: the report's licence, not a work grant.
+            original_work_order = crate::personal_agent::handoff::is_addition(feedback);
         }
         LaunchMode::Merge {
             root_path,
@@ -7849,6 +8765,7 @@ async fn compose_prompt(
             strategy,
             message,
             instructions,
+            delete_worktree,
         } => {
             if !resumed {
                 blocks.push(PromptInputBlock::Text {
@@ -7886,6 +8803,21 @@ async fn compose_prompt(
                 Some(i) => format!("\nAlso follow these instructions from the user:\n{i}\n"),
                 None => String::new(),
             };
+            // The "do not delete" rule stays either way (codeg owns the cleanup
+            // and settles from git truth); what follows it says what codeg will
+            // do afterwards, so the agent's summary matches the end state.
+            let cleanup = if *delete_worktree {
+                format!(
+                    " After it has verified the landing, codeg will remove this worktree and \
+                     the `{work_branch}` branch itself, as the user chose — leave that to it, \
+                     and do not describe them as kept."
+                )
+            } else {
+                format!(
+                    " The worktree and the `{work_branch}` branch stay after the merge, as the \
+                     user chose."
+                )
+            };
             blocks.push(PromptInputBlock::Text {
                 text: format!(
                     "The user accepted this task — land it onto the base branch \
@@ -7900,7 +8832,7 @@ async fn compose_prompt(
                      {extra}\n\
                      Do NOT push, do NOT delete this worktree or its branch, and do not \
                      change anything else on the base branch — leave the checkout at \
-                     `{root_path}` on `{base_branch}`, never switch branches there. \
+                     `{root_path}` on `{base_branch}`, never switch branches there.{cleanup} \
                      Finish with one short line saying what landed."
                 ),
             });
@@ -8214,6 +9146,65 @@ struct InstructionScan {
     interrupted_instruction: Option<Outstanding>,
 }
 
+impl InstructionScan {
+    /// Whether the follow-up it owes is what a personal assistant added to
+    /// the task's order (the owner's words handed on): the order's licence
+    /// holds for it, not a work grant.
+    fn owes_an_addition(&self) -> bool {
+        self.interrupted_instruction
+            .as_ref()
+            .or(self.outstanding.as_ref())
+            .is_some_and(|o| {
+                matches!(o.kind, OutstandingKind::Review(_))
+                    && crate::personal_agent::handoff::is_addition(&o.text)
+            })
+    }
+}
+
+/// Whether the task's work order was edited after its newest round was sent
+/// — what a resumed `Retry` session has never seen. An `edit` user action is
+/// recorded only for a task bound to a conversation, stamped with the row's
+/// `run_seq`; rounds carry theirs.
+///
+/// Judged by generation, not by log order: an edit is only possible while no
+/// run is in flight, so one stamped with generation N or later came after
+/// generation N's round — even when that round's marker was written later (a
+/// canceled launch still finishing its send while another window saves an
+/// edit). The worst a misjudgement can do this way is re-send an order the
+/// session already has.
+async fn brief_edited_since_last_round(conn: &sea_orm::DatabaseConnection, task_id: i32) -> bool {
+    let events =
+        work_task_service::recent_events_of_kinds(conn, task_id, &["round", "user_action"], 200)
+            .await
+            .unwrap_or_default();
+    let seq_of = |p: &serde_json::Value| p.get("run_seq").and_then(|v| v.as_i64());
+    let last_round_seq = events
+        .iter()
+        .find(|e| e.kind == "round")
+        .and_then(|e| e.payload.as_ref().and_then(seq_of));
+    let mut before_newest_round = true;
+    for event in &events {
+        if event.kind == "round" {
+            before_newest_round = false;
+            continue;
+        }
+        let Some(payload) = event.payload.as_ref() else {
+            continue;
+        };
+        if payload.get("action").and_then(|a| a.as_str()) != Some("edit") {
+            continue;
+        }
+        let after_it = match (seq_of(payload), last_round_seq) {
+            (Some(edit), Some(round)) => edit >= round,
+            _ => before_newest_round,
+        };
+        if after_it {
+            return true;
+        }
+    }
+    false
+}
+
 async fn instruction_scan(
     conn: &sea_orm::DatabaseConnection,
     task_id: i32,
@@ -8236,6 +9227,11 @@ async fn instruction_scan(
         interrupted: None,
         interrupted_instruction: None,
     };
+    // Notes added while the task waited to run again (guidance that found the
+    // run over, `add_run_note`), newest first: they extend the retry/requeue
+    // note beneath them — or stand in for it when the task went back without
+    // one — as one instruction.
+    let mut notes: Vec<(String, Vec<serde_json::Value>)> = Vec::new();
     for event in events {
         match event.kind.as_str() {
             "status_changed" => {
@@ -8260,7 +9256,18 @@ async fn instruction_scan(
                     break;
                 };
                 match action {
+                    "note" => {
+                        if scan.outstanding.is_none() {
+                            let text = payload.get("note").and_then(|v| v.as_str());
+                            notes.push((
+                                text.unwrap_or_default().to_string(),
+                                payload_blocks(&payload),
+                            ));
+                        }
+                        continue;
+                    }
                     "return" => {
+                        flush_notes(&mut scan, None, &mut notes);
                         let intent = FollowUpIntent::from_wire(
                             payload.get("intent").and_then(|v| v.as_str()),
                         )
@@ -8292,13 +9299,14 @@ async fn instruction_scan(
                     "retry" | "requeue" => {
                         if scan.outstanding.is_none() {
                             let Some(text) = payload.get("note").and_then(|v| v.as_str()) else {
+                                flush_notes(&mut scan, None, &mut notes);
                                 break;
                             };
-                            scan.outstanding = Some(Outstanding {
-                                kind: OutstandingKind::Restart,
-                                text: text.to_string(),
-                                attachments: payload_blocks(&payload),
-                            });
+                            flush_notes(
+                                &mut scan,
+                                Some((text.to_string(), payload_blocks(&payload))),
+                                &mut notes,
+                            );
                         }
                         // Keep looking: the turn this note interrupted lies
                         // deeper in the log.
@@ -8311,7 +9319,35 @@ async fn instruction_scan(
             _ => continue,
         }
     }
+    flush_notes(&mut scan, None, &mut notes);
     scan
+}
+
+/// Fold the notes gathered so far (`notes`, newest first) behind `base` — the
+/// retry/requeue note they were added after — into the outstanding
+/// instruction, oldest first. Nothing to fold leaves the scan as it was.
+fn flush_notes(
+    scan: &mut InstructionScan,
+    base: Option<(String, Vec<serde_json::Value>)>,
+    notes: &mut Vec<(String, Vec<serde_json::Value>)>,
+) {
+    if scan.outstanding.is_some() || (base.is_none() && notes.is_empty()) {
+        notes.clear();
+        return;
+    }
+    let mut texts = Vec::new();
+    let mut attachments = Vec::new();
+    for (text, blocks) in base.into_iter().chain(notes.drain(..).rev()) {
+        if !text.trim().is_empty() {
+            texts.push(text);
+        }
+        attachments.extend(blocks);
+    }
+    scan.outstanding = Some(Outstanding {
+        kind: OutstandingKind::Restart,
+        text: texts.join("\n\n"),
+        attachments,
+    });
 }
 
 /// Replay everything the launch still owes the user, oldest first, with each
@@ -8530,7 +9566,7 @@ async fn write_setup_marker(wt_path: &str) {
 /// `commands::office_tools::stream_install_or_kill_tree`.
 async fn kill_process_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
-    if let Err(e) = kill_tree::tokio::kill_tree(pid).await {
+    if let Err(e) = crate::process_tree::tokio::kill_tree(pid).await {
         tracing::warn!("[work_task] kill_tree failed for setup pid {pid}: {e}");
     }
 }
@@ -9004,8 +10040,8 @@ mod tests {
     /// #649: the pump reads nothing but the conversation link to decide
     /// whether a launch continues or starts over, so a row that still points
     /// at an earlier run is dispatched as `Retry` no matter how it got back to
-    /// the queue. `requeue_canceled` clears the link precisely so a task the
-    /// user put back on the board comes through here as `Fresh`.
+    /// the queue. A requeue that starts over clears the link precisely so the
+    /// task comes through here as `Fresh`; one that continues keeps it.
     #[test]
     fn launch_mode_follows_the_conversation_link() {
         let mut task = task_row();
@@ -9050,6 +10086,17 @@ mod tests {
             "forge-sourced tasks must never be unattended-merge candidates"
         );
         task.source_kind = None;
+        assert!(auto_merge_candidate(&task, &settings));
+
+        // A task the personal agent dispatched lands as the board's settings
+        // say, like the user's own: with every other gate met it IS a
+        // candidate.
+        task.personal_agent_dispatch_id = Some(7);
+        assert!(
+            auto_merge_candidate(&task, &settings),
+            "a personal-agent dispatched task follows the folder's auto-merge setting"
+        );
+        task.personal_agent_dispatch_id = None;
         assert!(auto_merge_candidate(&task, &settings));
 
         // A merge the user queued belongs to the queue's own drain, with THEIR
@@ -9307,6 +10354,7 @@ mod tests {
             source_key: None,
             source_meta: None,
             delivery: None,
+            personal_agent_dispatch_id: None,
             writeback_drafts: None,
             created_at: now,
             updated_at: now,
@@ -9355,6 +10403,7 @@ mod tests {
             strategy: "squash".to_string(),
             message: None,
             instructions: None,
+            delete_worktree: true,
         }
     }
 
@@ -9551,6 +10600,88 @@ mod tests {
         assert!(texts(&working)
             .iter()
             .any(|t| t.contains("leave nothing uncommitted when you finish")));
+    }
+
+    /// A resumed retry holds the work order as it was when the session last
+    /// ran. Edited since then (the task waited in to-do / failed / canceled),
+    /// the current order is handed over again; untouched, the session's own
+    /// copy stands and nothing is repeated.
+    #[tokio::test]
+    async fn a_resumed_retry_resends_a_brief_edited_since_its_last_round() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        let mut task = task_row();
+        task.id = id;
+        let round = |conn: &sea_orm::DatabaseConnection| {
+            let conn = conn.clone();
+            async move {
+                work_task_service::record_event(
+                    &conn,
+                    id,
+                    "round",
+                    "engine",
+                    Some(serde_json::json!({ "kind": "work", "run_seq": 1 })),
+                )
+                .await
+                .expect("record round");
+            }
+        };
+        let compose = |conn: sea_orm::DatabaseConnection,
+                       task: crate::db::entities::work_task::Model| async move {
+            texts(
+                &compose_prompt(
+                    &task_config(),
+                    &task,
+                    &LaunchMode::Retry,
+                    &WorkTaskFolderSettings::default(),
+                    true,
+                    &conn,
+                )
+                .await
+                .expect("compose"),
+            )
+        };
+        const EDITED: &str = "The task was edited since that run.";
+
+        round(&db.conn).await;
+        let untouched = compose(db.conn.clone(), task.clone()).await;
+        assert!(!untouched.iter().any(|t| t.starts_with(EDITED)));
+        assert!(!untouched
+            .iter()
+            .any(|t| t == "Fix the login flow and add tests."));
+
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "edit", "run_seq": 1 }),
+        )
+        .await;
+        let edited = compose(db.conn.clone(), task.clone()).await;
+        let at = edited
+            .iter()
+            .position(|t| t.starts_with(EDITED))
+            .expect("the edit is announced");
+        assert_eq!(edited[at + 1], "Fix the login flow and add tests.");
+
+        // Generation 1's round marker landing AFTER the edit (its send was
+        // still finishing) does not hide it: the edit belongs to generation 1
+        // or later, so it postdates that round.
+        round(&db.conn).await;
+        let late = compose(db.conn.clone(), task.clone()).await;
+        assert!(late.iter().any(|t| t.starts_with(EDITED)));
+
+        // Once a LATER generation's round carried it, the session has it.
+        work_task_service::record_event(
+            &db.conn,
+            id,
+            "round",
+            "engine",
+            Some(serde_json::json!({ "kind": "retry", "run_seq": 2 })),
+        )
+        .await
+        .expect("record round");
+        let sent = compose(db.conn.clone(), task.clone()).await;
+        assert!(!sent.iter().any(|t| t.starts_with(EDITED)));
     }
 
     /// A report-deliverable task (forge plan-first / review-only)
@@ -9832,6 +10963,58 @@ mod tests {
         assert!(joined.contains("never got an answer"));
         assert!(joined.contains("why the extra table?"));
         assert!(!joined.contains("Latest review feedback to address"));
+    }
+
+    /// Notes added while a re-queued task waited to run extend the note it
+    /// was re-queued with, oldest first, attachments included — or stand in
+    /// for it when it went back without one.
+    #[tokio::test]
+    async fn run_notes_extend_the_requeue_note() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "requeue", "note": "check the logs first" }),
+        )
+        .await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({
+                "action": "note", "note": "use the v2 API",
+                "blocks": [{ "type": "text", "text": "x" }],
+            }),
+        )
+        .await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "note", "note": "and keep the old route" }),
+        )
+        .await;
+        let outstanding = outstanding_instruction(&db.conn, id)
+            .await
+            .expect("an outstanding instruction");
+        assert_eq!(outstanding.kind, OutstandingKind::Restart);
+        assert_eq!(
+            outstanding.text,
+            "check the logs first\n\nuse the v2 API\n\nand keep the old route"
+        );
+        assert_eq!(outstanding.attachments.len(), 1);
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        user_action(
+            &db.conn,
+            id,
+            serde_json::json!({ "action": "note", "note": "use the v2 API" }),
+        )
+        .await;
+        let outstanding = outstanding_instruction(&db.conn, id)
+            .await
+            .expect("a note on its own");
+        assert_eq!(outstanding.text, "use the v2 API");
     }
 
     /// The lookup is a barrier, not a filter: skipping past the newest
@@ -10531,6 +11714,7 @@ mod tests {
             work_branch,
             strategy,
             message,
+            delete_worktree,
             ..
         } = merge_mode()
         else {
@@ -10543,6 +11727,7 @@ mod tests {
             strategy,
             message,
             instructions: Some("Prefer this branch's side on any conflict.".to_string()),
+            delete_worktree,
         };
         let blocks = compose_prompt(
             &task_config(),
@@ -10565,6 +11750,70 @@ mod tests {
             "the rules must stay last — they are what an over-eager reading of \
              the user's request would otherwise override"
         );
+    }
+
+    /// #1168: the closing rule forbids the agent to delete the worktree either
+    /// way, so the prompt has to say what codeg does afterwards — otherwise the
+    /// agent's last line reports a worktree "kept" that codeg is about to
+    /// remove. Both choices are spelled out, after the rule they qualify.
+    #[tokio::test]
+    async fn merge_prompt_states_what_happens_to_the_worktree_afterwards() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        for delete in [true, false] {
+            let LaunchMode::Merge {
+                root_path,
+                base_branch,
+                work_branch,
+                strategy,
+                message,
+                instructions,
+                ..
+            } = merge_mode()
+            else {
+                unreachable!("merge_mode is a merge")
+            };
+            let mode = LaunchMode::Merge {
+                root_path,
+                base_branch,
+                work_branch,
+                strategy,
+                message,
+                instructions,
+                delete_worktree: delete,
+            };
+            let blocks = compose_prompt(
+                &task_config(),
+                &task_row(),
+                &mode,
+                &WorkTaskFolderSettings::default(),
+                true,
+                &db.conn,
+            )
+            .await
+            .expect("compose");
+            let recipe = &texts(&blocks)[0];
+            let rule = recipe
+                .find("do NOT delete this worktree or its branch")
+                .expect("the rule stays whatever the choice");
+            let removes = "codeg will remove this worktree and the `task/7` branch itself";
+            let keeps = "The worktree and the `task/7` branch stay after the merge";
+            let (said, unsaid) = if delete {
+                (removes, keeps)
+            } else {
+                (keeps, removes)
+            };
+            let at = recipe
+                .find(said)
+                .unwrap_or_else(|| panic!("{said:?} in {recipe}"));
+            assert!(
+                rule < at,
+                "the end state qualifies the rule, so it follows it"
+            );
+            assert!(
+                !recipe.contains(unsaid),
+                "only the chosen end state is stated"
+            );
+        }
     }
 
     /// …and an empty box adds nothing: no dangling header, no stray blank
@@ -11412,6 +12661,8 @@ mod tests {
                 stop: CancellationToken::new(),
                 later: Default::default(),
                 settling: true,
+                guiding: 0,
+                id: 0,
             },
         );
         engine.cancel(task_id, None).await.expect("cancel");
@@ -11572,6 +12823,8 @@ mod tests {
                     stop: CancellationToken::new(),
                     later: Default::default(),
                     settling,
+                    guiding: 0,
+                    id: 0,
                 },
             );
             engine.reconcile_once().await;
@@ -12027,6 +13280,7 @@ mod tests {
                 details: None,
                 actions: Vec::new(),
                 resolved,
+                echoed_in_reply: false,
             },
         }
     }
@@ -12593,6 +13847,7 @@ mod tests {
                 task_id: "task-1".into(),
                 assistant_id: None,
                 assistant_name: None,
+                bot_uid: None,
             },
         )
     }
@@ -12612,6 +13867,7 @@ mod tests {
                 },
                 assistant_id: None,
                 assistant_name: None,
+                bot_uid: None,
             },
         )
     }
@@ -13209,6 +14465,59 @@ mod tests {
         assert!(f.worktree.exists());
         // Nothing is left in the in-flight set for the reconcile tick to trip on.
         assert!(f.engine.merging.lock().await.is_empty());
+    }
+
+    /// The description the dialog sends is what the pull request opens with,
+    /// codeg's references and provenance after it — and the title goes on one
+    /// line. Without one, the body is the fixed one, byte for byte.
+    #[tokio::test]
+    async fn a_delivery_opens_the_pull_request_with_the_description_the_user_approved() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        f.engine
+            .deliver_pr_seen(
+                f.task_id,
+                None,
+                PrText {
+                    title: Some("Fix\nlogin ".into()),
+                    body: Some("\r\nThe login loop is gone.\r\n".into()),
+                },
+                false,
+                false,
+                true,
+                None,
+                None,
+            )
+            .await
+            .expect("delivery");
+        assert_eq!(f.forge.created.lock().await[0].0, "Fix login");
+        let body = f.forge.bodies.lock().await[0].clone();
+        assert!(
+            body.starts_with("The login loop is gone.\n\nCloses #"),
+            "the description leads, the closing reference follows: {body}"
+        );
+        assert!(body.contains("\n\n---\n\nPrepared by [codeg]"), "{body}");
+
+        let plain = delivery_fixture(FakeForge::default()).await;
+        plain
+            .engine
+            .deliver_pr_seen(
+                plain.task_id,
+                None,
+                PrText {
+                    title: None,
+                    body: Some("  \n ".into()),
+                },
+                false,
+                false,
+                true,
+                None,
+                None,
+            )
+            .await
+            .expect("delivery");
+        let body = plain.forge.bodies.lock().await[0].clone();
+        assert!(body.starts_with("Closes #"), "a blank description is none: {body}");
+        assert!(!body.contains("---"), "{body}");
     }
 
     /// The delivery's own version of the offer both other acceptances make:
@@ -14156,6 +15465,424 @@ mod tests {
         assert!(!body.to_lowercase().contains("accept"), "reads as an approval: {body}");
     }
 
+    // ── #1166: counters re-measured after work done outside a task round ──
+
+    /// Rewrite the fixture row as one whose counters went stale: settled with
+    /// nothing changed (the "complete" button's territory) while the worktree
+    /// holds the fixture's one-line commit. Ordinary provenance, so nothing
+    /// forge-specific (auto-merge never takes forge tasks) muddies a test.
+    async fn stale_empty_review_row(f: &Delivery, conversation_id: Option<i32>) {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let mut active = row(&f.engine, f.task_id).await.into_active_model();
+        active.source_kind = Set(None);
+        active.source_key = Set(None);
+        active.source_meta = Set(None);
+        active.conversation_id = Set(conversation_id);
+        active.files_changed = Set(Some(0));
+        active.additions = Set(Some(0));
+        active.deletions = Set(Some(0));
+        active.update(&f.engine.db.conn).await.expect("stale row");
+    }
+
+    fn counters(
+        t: &crate::db::entities::work_task::Model,
+    ) -> (Option<i32>, Option<i32>, Option<i32>) {
+        (t.files_changed, t.additions, t.deletions)
+    }
+
+    async fn with_preflight(f: &Delivery, command: &str) {
+        let folder_id = row(&f.engine, f.task_id).await.folder_id;
+        let settings = WorkTaskFolderSettings {
+            preflight_command: Some(command.to_string()),
+            ..WorkTaskFolderSettings::default()
+        };
+        work_task_service::settings_set(&f.engine.db.conn, folder_id, &settings)
+            .await
+            .expect("settings");
+    }
+
+    async fn set_light(f: &Delivery, status: &str) {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let light = WorkTaskPreflight {
+            status: status.to_string(),
+            command: "tests".to_string(),
+            exit_code: Some(0),
+            output_tail: None,
+            run_id: None,
+        };
+        let mut active = row(&f.engine, f.task_id).await.into_active_model();
+        active.preflight = Set(Some(serde_json::to_string(&light).expect("light")));
+        active.update(&f.engine.db.conn).await.expect("light");
+    }
+
+    /// A connection that is not a task run, bound to `conversation_id` /
+    /// `folder_id` the way a conversation opened from the list is.
+    async fn foreign_connection(
+        f: &Delivery,
+        id: &str,
+        conversation_id: Option<i32>,
+        folder_id: Option<i32>,
+    ) {
+        let emitter = EventEmitter::test_web_only(Arc::new(
+            crate::web::event_bridge::WebEventBroadcaster::new(),
+        ));
+        f.engine
+            .manager
+            .insert_test_connection(id, AgentType::ClaudeCode, None, emitter)
+            .await;
+        let state = f.engine.manager.get_state(id).await.expect("state");
+        let mut state = state.write().await;
+        state.conversation_id = conversation_id;
+        state.folder_id = folder_id;
+    }
+
+    /// The reported path: the task settled with nothing changed, then the user
+    /// replied to its session from the conversation list and the agent
+    /// committed. That turn is no task run, but when it ends the row has to
+    /// learn what the worktree now holds — the counters are what decide
+    /// between "merge" and "complete".
+    #[tokio::test]
+    async fn a_turn_on_the_tasks_session_outside_a_round_re_measures_it() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, Some(41)).await;
+        foreign_connection(&f, "from-the-list", Some(41), None).await;
+
+        f.engine.on_turn_complete("from-the-list", "end_turn").await;
+
+        let engine = f.engine.clone();
+        let task_id = f.task_id;
+        wait_for("the re-measure", move || {
+            let engine = engine.clone();
+            async move { row(&engine, task_id).await.files_changed == Some(1) }
+        })
+        .await;
+        let after = row(&f.engine, f.task_id).await;
+        assert_eq!(counters(&after), (Some(1), Some(1), Some(0)));
+        assert_eq!(after.status, WorkTaskStatus::Review, "nothing else moved");
+        assert_ne!(
+            after.files_changed,
+            Some(0),
+            "the board now offers the merge"
+        );
+    }
+
+    /// A turn the agent ran on its own — Codex continuing a `/goal`, Grok
+    /// following up — on the reviewed task's session is such a turn too: it
+    /// answers no prompt, but it can commit all the same. So is one a prompt
+    /// cut short: that prompt may never end (the session closed under it).
+    #[tokio::test]
+    async fn an_agent_initiated_turn_on_the_tasks_session_re_measures_it() {
+        for (conn, origin) in [
+            ("goal-continuation", TurnCompletionOrigin::AgentInitiated),
+            ("goal-superseded", TurnCompletionOrigin::AgentInitiatedSuperseded),
+        ] {
+            let f = delivery_fixture(FakeForge::default()).await;
+            stale_empty_review_row(&f, Some(41)).await;
+            foreign_connection(&f, conn, Some(41), None).await;
+
+            let mut end = turn_complete_envelope(conn, 1, "end_turn");
+            if let AcpEvent::TurnComplete { origin: o, .. } = &mut end.payload {
+                *o = origin;
+            }
+            f.engine.on_event(&end).await;
+
+            let engine = f.engine.clone();
+            let task_id = f.task_id;
+            wait_for("the re-measure", move || {
+                let engine = engine.clone();
+                async move { row(&engine, task_id).await.files_changed == Some(1) }
+            })
+            .await;
+            let after = row(&f.engine, f.task_id).await;
+            assert_eq!(counters(&after), (Some(1), Some(1), Some(0)), "{origin:?}");
+            assert_eq!(after.status, WorkTaskStatus::Review, "nothing else moved");
+        }
+    }
+
+    /// A round being launched on a reused connection has indexed it and
+    /// taken its baseline before its prompt is admitted. A turn the agent
+    /// ran on its own that ends in between is not that round's: the round
+    /// keeps its signal for its own end.
+    #[tokio::test]
+    async fn an_agent_initiated_end_before_a_round_starts_keeps_its_signal() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        let conn = "launching";
+        f.engine
+            .index
+            .lock()
+            .await
+            .insert(conn.into(), (f.task_id, 1));
+        f.engine.turn_signals.lock().await.insert(
+            conn.into(),
+            TurnSignal {
+                error: Some("upstream 400".into()),
+                baselined: true,
+                baseline: Some((0, 0, 0)),
+            },
+        );
+
+        let mut end = turn_complete_envelope(conn, 1, "end_turn");
+        if let AcpEvent::TurnComplete { origin, .. } = &mut end.payload {
+            *origin = TurnCompletionOrigin::AgentInitiated;
+        }
+        f.engine.on_event(&end).await;
+
+        let signals = f.engine.turn_signals.lock().await;
+        let signal = signals.get(conn).expect("the round's signal stays");
+        assert_eq!(signal.error.as_deref(), Some("upstream 400"));
+        assert_eq!(signal.baseline, Some((0, 0, 0)));
+    }
+
+    /// …and a conversation opened INSIDE the task's worktree is the same kind
+    /// of turn: it is matched by the folder it runs in, not by the session.
+    #[tokio::test]
+    async fn a_turn_in_the_tasks_worktree_from_another_conversation_re_measures_it() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, Some(41)).await;
+        let wt_folder = row(&f.engine, f.task_id).await.worktree_folder_id;
+
+        f.engine
+            .refresh_after_foreign_turn(Some(99), wt_folder)
+            .await;
+
+        assert_eq!(
+            counters(&row(&f.engine, f.task_id).await),
+            (Some(1), Some(1), Some(0))
+        );
+    }
+
+    /// A turn that has nothing to do with the task — another conversation,
+    /// another folder, or a connection carrying no ids at all — leaves the
+    /// row alone; so does a task that is not in review.
+    #[tokio::test]
+    async fn an_unrelated_turn_leaves_the_row_alone() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, Some(41)).await;
+
+        f.engine
+            .refresh_after_foreign_turn(Some(99), Some(12345))
+            .await;
+        f.engine.refresh_after_foreign_turn(None, None).await;
+        foreign_connection(&f, "no-ids", None, None).await;
+        f.engine.on_turn_complete("no-ids", "end_turn").await;
+        f.engine
+            .on_turn_complete("not-a-connection", "end_turn")
+            .await;
+        assert_eq!(
+            counters(&row(&f.engine, f.task_id).await),
+            (Some(0), Some(0), Some(0))
+        );
+
+        let mut active = row(&f.engine, f.task_id).await.into_active_model();
+        active.status = Set(WorkTaskStatus::Done);
+        active.update(&f.engine.db.conn).await.expect("done");
+        f.engine.refresh_after_foreign_turn(Some(41), None).await;
+        assert_eq!(
+            counters(&row(&f.engine, f.task_id).await),
+            (Some(0), Some(0), Some(0)),
+            "a finished task's counters are its record, not a live reading"
+        );
+    }
+
+    /// The light measured on the old content says nothing about the new one.
+    /// An agent turn can change content without changing the totals, so after
+    /// such a turn the light goes whatever the counters say — and comes back
+    /// from a fresh run of the command, never from the stale verdict.
+    #[tokio::test]
+    async fn a_turn_outside_a_round_clears_and_re_runs_the_preflight() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, Some(41)).await;
+        // `exit 0` succeeds under both `sh -c` and `cmd.exe /C`.
+        with_preflight(&f, "exit 0").await;
+        // Counters already right: only the content could have changed.
+        f.engine.refresh_review_task(f.task_id, false).await;
+        set_light(&f, "passed").await;
+
+        let refresh = f.engine.refresh_review_task(f.task_id, true).await;
+        assert!(refresh.wrote && refresh.light_cleared && !refresh.stats_changed);
+        assert!(
+            row(&f.engine, f.task_id).await.preflight.is_none(),
+            "stale light cleared"
+        );
+
+        f.engine.after_content_refresh(f.task_id, refresh);
+        let engine = f.engine.clone();
+        let task_id = f.task_id;
+        wait_for("the re-run", move || {
+            let engine = engine.clone();
+            async move {
+                row(&engine, task_id)
+                    .await
+                    .preflight
+                    .and_then(|p| serde_json::from_str::<WorkTaskPreflight>(&p).ok())
+                    .is_some_and(|p| p.status == "passed" && p.run_id.is_some())
+            }
+        })
+        .await;
+    }
+
+    /// Without a preflight there is no light to go stale, and identical
+    /// counters are nothing to write: no write, no post-review pass.
+    #[tokio::test]
+    async fn unchanged_counters_without_a_preflight_write_nothing() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, None).await;
+        assert!(
+            f.engine
+                .refresh_review_task(f.task_id, true)
+                .await
+                .stats_changed
+        );
+        let before = row(&f.engine, f.task_id).await.updated_at;
+
+        let again = f.engine.refresh_review_task(f.task_id, true).await;
+        assert_eq!(again, ContentRefresh::default());
+        assert_eq!(row(&f.engine, f.task_id).await.updated_at, before);
+    }
+
+    /// The boot pass corrects counters too, and a corrected row's light is
+    /// cleared with them: it was measured on content the counters now say is
+    /// gone.
+    #[tokio::test]
+    async fn the_boot_pass_clears_the_light_of_a_row_it_corrects() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, None).await;
+        with_preflight(&f, "exit 1").await;
+        set_light(&f, "passed").await;
+
+        let refresh = f.engine.refresh_review_task(f.task_id, false).await;
+
+        assert!(refresh.stats_changed && refresh.light_cleared);
+        let after = row(&f.engine, f.task_id).await;
+        assert_eq!(counters(&after), (Some(1), Some(1), Some(0)));
+        assert!(after.preflight.is_none());
+    }
+
+    /// Anything the session hook cannot see — a commit made by hand in a
+    /// terminal — still meets the completion's own git check. The refusal
+    /// corrects the row on its way out, so the card trades "complete" for
+    /// "merge" instead of offering the same refusal again; the work itself is
+    /// untouched.
+    #[tokio::test]
+    async fn a_refused_completion_corrects_the_counters() {
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, None).await;
+
+        let refused = f
+            .engine
+            .complete_task(f.task_id, true)
+            .await
+            .expect_err("the work is still sitting there");
+
+        assert!(refused.contains("changed files after all"), "{refused}");
+        let after = row(&f.engine, f.task_id).await;
+        assert_eq!(after.status, WorkTaskStatus::Review);
+        assert_eq!(counters(&after), (Some(1), Some(1), Some(0)));
+        assert!(
+            after.worktree_folder_id.is_some(),
+            "the worktree stays recorded"
+        );
+        assert!(f.worktree.join("a.txt").exists(), "…and on disk");
+        assert!(
+            task_git::local_branch_tip(f.root.to_str().unwrap(), "task/7")
+                .await
+                .expect("branch")
+                .is_some(),
+            "…and so does its branch"
+        );
+    }
+
+    /// The sweep reads the row before the folder lock; a content refresh in
+    /// between may clear the green light it went by. The dispatch re-checks
+    /// under the lock and skips — benignly — instead of landing work no
+    /// preflight ran on.
+    #[tokio::test]
+    async fn an_auto_merge_rechecks_the_light_under_the_folder_lock() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, None).await;
+        with_preflight(&f, "exit 0").await;
+        let mut active = row(&f.engine, f.task_id).await.into_active_model();
+        active.files_changed = Set(Some(1));
+        active.update(&f.engine.db.conn).await.expect("counters");
+        set_light(&f, "passed").await;
+        let settings = work_task_service::settings_get_effective(
+            &f.engine.db.conn,
+            row(&f.engine, f.task_id).await.folder_id,
+        )
+        .await
+        .expect("settings");
+        assert!(
+            auto_merge_candidate(&row(&f.engine, f.task_id).await, &settings),
+            "control: with its light the row is a candidate"
+        );
+        // What a refresh racing the sweep leaves behind.
+        let mut active = row(&f.engine, f.task_id).await.into_active_model();
+        active.preflight = Set(None);
+        active
+            .update(&f.engine.db.conn)
+            .await
+            .expect("cleared light");
+
+        let refused = f
+            .engine
+            .merge_task(f.task_id, None, true, None, true)
+            .await
+            .expect_err("no landing on a cleared light");
+
+        assert_eq!(refused, AUTO_MERGE_NO_LONGER_ELIGIBLE);
+        assert!(
+            is_benign_merge_race(&refused),
+            "the sweep skips it silently"
+        );
+        let after = row(&f.engine, f.task_id).await;
+        assert_eq!(after.status, WorkTaskStatus::Review);
+        assert!(after.last_error.is_none(), "no banner for a benign skip");
+    }
+
+    /// An unattended landing waits while someone is still working in the
+    /// task's session — or in its worktree from another conversation: landing
+    /// would take half-done work, and the merge launch would reuse the busy
+    /// connection and drop it when its prompt is refused. Skipped benignly;
+    /// the turn's end pumps again.
+    #[tokio::test]
+    async fn an_auto_merge_waits_for_a_turn_in_the_tasks_session_or_worktree() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let f = delivery_fixture(FakeForge::default()).await;
+        stale_empty_review_row(&f, Some(41)).await;
+        let mut active = row(&f.engine, f.task_id).await.into_active_model();
+        active.files_changed = Set(Some(1));
+        active.update(&f.engine.db.conn).await.expect("counters");
+        let wt_folder = row(&f.engine, f.task_id).await.worktree_folder_id;
+        assert!(auto_merge_candidate(
+            &row(&f.engine, f.task_id).await,
+            &WorkTaskFolderSettings::default()
+        ));
+
+        for (conn, conversation, folder) in [
+            ("the-session", Some(41), None),
+            ("in-the-worktree", Some(99), wt_folder),
+        ] {
+            foreign_connection(&f, conn, conversation, folder).await;
+            let state = f.engine.manager.get_state(conn).await.expect("state");
+            state.write().await.turn_in_flight = true;
+
+            let refused = f
+                .engine
+                .merge_task(f.task_id, None, true, None, true)
+                .await
+                .expect_err("no landing under a live turn");
+
+            assert_eq!(refused, AUTO_MERGE_NO_LONGER_ELIGIBLE, "{conn}");
+            assert_eq!(
+                row(&f.engine, f.task_id).await.status,
+                WorkTaskStatus::Review
+            );
+            state.write().await.turn_in_flight = false;
+        }
+    }
+
     /// The comment is the reply the user accepted, then the link and the
     /// counters, then the footer. Nothing else the agent wrote — its result
     /// summary above all — may reach a thread other people are reading.
@@ -14579,6 +16306,8 @@ mod tests {
                 stop: CancellationToken::new(),
                 later: Default::default(),
                 settling: false,
+                guiding: 0,
+                id: 0,
             },
         );
 
@@ -15192,6 +16921,7 @@ mod tests {
         engine.bus.send(std::sync::Arc::new(env(
             PARENT_CONN,
             AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -17539,6 +19269,7 @@ mod tests {
                 seq: 1,
                 connection_id: COMPACT_CONN.to_string(),
                 payload: AcpEvent::TurnComplete {
+                    origin: Default::default(),
                     session_id: "sess".to_string(),
                     stop_reason: stop_reason.to_string(),
                     agent_type: AgentType::ClaudeCode.to_string(),
@@ -17681,6 +19412,7 @@ mod tests {
             seq,
             connection_id: conn_id.to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "sess".to_string(),
                 stop_reason: stop_reason.to_string(),
                 agent_type: AgentType::ClaudeCode.to_string(),
@@ -17738,6 +19470,37 @@ mod tests {
             status_of(&f.engine, f.task_id).await,
             WorkTaskStatus::Review
         );
+    }
+
+    #[tokio::test]
+    async fn a_detached_turn_end_does_not_settle_the_work_task_prompt() {
+        let f = compact_fixture(None).await;
+        assert!(work_task_service::mark_running(
+            &f.engine.db.conn,
+            f.task_id,
+            f.run_seq,
+            f.conversation_id,
+            COMPACT_CONN,
+        )
+        .await
+        .expect("mark_running"));
+        f.engine
+            .index
+            .lock()
+            .await
+            .insert(COMPACT_CONN.into(), (f.task_id, f.run_seq));
+
+        let mut old_end = turn_complete_envelope(COMPACT_CONN, 1, "cancelled");
+        if let AcpEvent::TurnComplete { origin, .. } = &mut old_end.payload {
+            *origin = TurnCompletionOrigin::AgentInitiatedSuperseded;
+        }
+        f.engine.on_event(&old_end).await;
+        assert_eq!(status_of(&f.engine, f.task_id).await, WorkTaskStatus::Running);
+
+        f.engine
+            .on_event(&turn_complete_envelope(COMPACT_CONN, 2, "end_turn"))
+            .await;
+        assert_eq!(status_of(&f.engine, f.task_id).await, WorkTaskStatus::Review);
     }
 
     /// The fence covers everything up to its watermark — the wait can end
@@ -17881,5 +19644,455 @@ mod tests {
 
         f.engine.release_compact_slot(f.task_id, f.run_seq).await;
         assert!(f.engine.compacting.lock().await.is_empty());
+    }
+
+    // ── guidance ("引导") ──────────────────────────────────────────────────
+
+    /// The text of a prompt the engine sent on a live test connection, or
+    /// `None` when nothing was sent.
+    fn sent_prompt(
+        rx: &mut tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+    ) -> Option<String> {
+        loop {
+            match rx.try_recv() {
+                Ok(crate::acp::connection::ConnectionCommand::Prompt { blocks, .. }) => {
+                    return blocks.iter().find_map(|b| match b {
+                        PromptInputBlock::Text { text } => Some(text.clone()),
+                        _ => None,
+                    });
+                }
+                Ok(_) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// `running_task` on a live connection whose turn is running — with no
+    /// mid-turn channel unless the test opens one.
+    async fn running_task_mid_turn() -> (
+        Arc<TaskEngine>,
+        i32,
+        tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+    ) {
+        let (engine, task_id) = running_task().await;
+        let rx = engine
+            .manager
+            .insert_test_connection_live(
+                PARENT_CONN,
+                AgentType::ClaudeCode,
+                None,
+                EventEmitter::Noop,
+            )
+            .await;
+        engine
+            .manager
+            .get_state(PARENT_CONN)
+            .await
+            .expect("state")
+            .write()
+            .await
+            .turn_in_flight = true;
+        (engine, task_id, rx)
+    }
+
+    /// The turn on the live test connection ends normally, as the connection
+    /// itself would record it before broadcasting.
+    async fn end_live_turn(engine: &Arc<TaskEngine>, seq: u64, stop_reason: &str) {
+        {
+            let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+            let mut s = state.write().await;
+            s.turn_in_flight = false;
+            s.status = ConnectionStatus::Connected;
+        }
+        engine
+            .on_event(&turn_complete_envelope(PARENT_CONN, seq, stop_reason))
+            .await;
+    }
+
+    /// Wait (briefly) for the engine to stop the live test connection's turn.
+    async fn saw_cancel(
+        rx: &mut tokio::sync::mpsc::Receiver<crate::acp::connection::ConnectionCommand>,
+    ) -> bool {
+        for _ in 0..200 {
+            match rx.try_recv() {
+                Ok(crate::acp::connection::ConnectionCommand::Cancel) => return true,
+                Ok(_) => continue,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+        false
+    }
+
+    /// Send guidance on its own task, as a request would: it waits for the
+    /// turn it stops to end.
+    fn spawn_guide(
+        engine: &Arc<TaskEngine>,
+        task_id: i32,
+        text: &str,
+    ) -> tokio::task::JoinHandle<Result<GuideDelivery, String>> {
+        let engine = Arc::clone(engine);
+        let text = text.to_string();
+        tokio::spawn(async move { engine.guide(task_id, text, Vec::new(), None).await })
+    }
+
+    /// The reason for the feature: an agent with no way to take guidance
+    /// mid-turn (the pull note it reads when it checks does not count — that
+    /// is not "now") still gets it at once — its turn is stopped and the
+    /// guidance goes out as the next prompt on its own session — and the run
+    /// carries on instead of being canceled. A verdict it reported before the
+    /// guidance is set aside, so the next turn's end decides.
+    #[tokio::test]
+    async fn guidance_with_no_mid_turn_channel_stops_the_turn_and_follows_it() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.feedback_tool_available = true;
+        let run_seq = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row")
+            .run_seq;
+        assert!(
+            work_task_service::set_verdict(&engine.db.conn, task_id, run_seq, "blocked", None)
+                .await
+                .expect("verdict")
+        );
+
+        let guide = spawn_guide(&engine, task_id, "  use the v2 API  ");
+        assert!(saw_cancel(&mut rx).await, "the running turn is stopped");
+        assert!(state.read().await.feedback.is_empty(), "no pull note is left");
+        end_live_turn(&engine, 1, "cancelled").await;
+        assert_eq!(
+            guide.await.expect("join").expect("guide"),
+            GuideDelivery::NewTurn
+        );
+        let prompt = sent_prompt(&mut rx).expect("the guidance follows the turn");
+        assert!(prompt.contains("use the v2 API"), "{prompt}");
+        assert!(prompt.contains("task_complete"), "the old report is set aside");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+        assert!(engine.index.lock().await.contains_key(PARENT_CONN));
+        let row = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row");
+        assert_eq!(row.verdict, None, "a blocked report predating it no longer fails the run");
+
+        let guides = event_payloads(&engine, task_id, "guide").await;
+        assert_eq!(guides.len(), 1);
+        assert_eq!(guides[0]["delivery"], "new_turn");
+        assert_eq!(guides[0]["text"], "use the v2 API");
+        let rounds = event_payloads(&engine, task_id, "round").await;
+        assert!(rounds.iter().any(|r| r["kind"] == "guide"));
+
+        // The turn the guidance started ends with nothing more owed: the run
+        // settles as any other.
+        end_live_turn(&engine, 2, "end_turn").await;
+        assert_eq!(sent_prompt(&mut rx), None);
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
+    }
+
+    /// A turn that ends on its own before the stop lands carries the guidance
+    /// all the same.
+    #[tokio::test]
+    async fn guidance_follows_a_turn_that_ended_before_the_stop_landed() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let guide = spawn_guide(&engine, task_id, "rename it to Foo");
+        assert!(saw_cancel(&mut rx).await);
+        end_live_turn(&engine, 1, "end_turn").await;
+        assert_eq!(
+            guide.await.expect("join").expect("guide"),
+            GuideDelivery::NewTurn
+        );
+        let prompt = sent_prompt(&mut rx).expect("sent");
+        assert!(prompt.contains("rename it to Foo"), "{prompt}");
+        assert!(!prompt.contains("task_complete"), "nothing was reported to set aside");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+    }
+
+    /// A guidance refused because the task moved on (another state, another
+    /// run, its turn ending some other way first) reads as such to the
+    /// assistant that sent it; a real failure does not.
+    #[test]
+    fn a_refusal_as_the_task_moved_on_is_told_apart() {
+        for moved in [
+            guide::NOT_RUNNING.to_string(),
+            guide::TURN_ENDED.to_string(),
+            guide::OTHER_RUN.to_string(),
+            format!("{}refusal) before the guidance went out", guide::TURN_ENDED_UNSENT),
+        ] {
+            assert!(guide_refused_as_moved(&moved), "{moved}");
+        }
+        assert!(!guide_refused_as_moved("process exited"));
+    }
+
+    /// An assistant's guidance is the assistant's on the timeline, with the
+    /// operation it went under (what its ledger finds after a restart); one
+    /// longer than a steer may carry goes out whole as a new turn, even on a
+    /// session that could be steered.
+    #[tokio::test]
+    async fn an_assistants_long_guidance_goes_as_a_new_turn_under_its_name() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.native_steering_available = true;
+        let long = "x".repeat(crate::acp::feedback::MAX_FEEDBACK_CHARS + 1);
+        let guide = {
+            let engine = Arc::clone(&engine);
+            let long = long.clone();
+            tokio::spawn(async move {
+                let from = GuideFrom::Assistant {
+                    bot_id: 7,
+                    op_id: "pa-op-77".into(),
+                };
+                engine.guide_from(task_id, long, Vec::new(), None, from).await
+            })
+        };
+        assert!(saw_cancel(&mut rx).await, "not steered: the turn is stopped");
+        end_live_turn(&engine, 1, "cancelled").await;
+        assert_eq!(
+            guide.await.expect("join").expect("guide"),
+            GuideDelivery::NewTurn
+        );
+        let prompt = sent_prompt(&mut rx).expect("sent");
+        assert!(prompt.contains(&long), "whole");
+        let guides: Vec<_> = work_task_service::list_events(&engine.db.conn, task_id, 500)
+            .await
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "guide")
+            .collect();
+        assert_eq!(guides.len(), 1);
+        assert_eq!(guides[0].actor, "assistant");
+        let payload = guides[0].payload.clone().expect("payload");
+        assert_eq!(payload["bot_id"], 7);
+        assert_eq!(payload["op_id"], "pa-op-77");
+        assert_eq!(
+            work_task_service::guide_by_op(&engine.db.conn, task_id, "pa-op-77")
+                .await
+                .expect("query")
+                .as_deref(),
+            Some("new_turn")
+        );
+        assert_eq!(
+            work_task_service::guide_by_op(&engine.db.conn, task_id, "pa-op-7")
+                .await
+                .expect("query"),
+            None
+        );
+    }
+
+    /// A turn that fails while the guidance waits ends the run as it always
+    /// has, and the guidance comes back unsent — the box keeps it.
+    #[tokio::test]
+    async fn a_failed_turn_hands_the_guidance_back() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let guide = spawn_guide(&engine, task_id, "try the other approach");
+        assert!(saw_cancel(&mut rx).await);
+        end_live_turn(&engine, 1, "refusal").await;
+        let err = guide.await.expect("join").unwrap_err();
+        assert!(err.contains("refusal"), "{err}");
+        assert_eq!(sent_prompt(&mut rx), None);
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Failed);
+        assert!(event_payloads(&engine, task_id, "guide").await.is_empty());
+        assert!(engine.guides.lock().await.is_empty(), "the slot goes with the connection");
+        assert!(engine
+            .guide(task_id, "too late".into(), Vec::new(), None)
+            .await
+            .is_err());
+    }
+
+    /// An agent that does not answer the stop in time gets nothing: the
+    /// guidance is handed back, and the turn it stopped — ending later — is
+    /// not read as the user canceling the task: it settles into review, where
+    /// the guidance can follow it up.
+    #[tokio::test]
+    async fn guidance_the_agent_never_stopped_for_is_handed_back() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        let guide = spawn_guide(&engine, task_id, "skip the slow suite");
+        assert!(saw_cancel(&mut rx).await);
+        let err = guide.await.expect("join").unwrap_err();
+        assert!(err.contains("did not stop"), "{err}");
+
+        end_live_turn(&engine, 1, "cancelled").await;
+        assert_eq!(sent_prompt(&mut rx), None, "a handed-back guidance never goes out");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
+        assert!(event_payloads(&engine, task_id, "guide").await.is_empty());
+    }
+
+    /// A run held open for its agent's background work gives up the wait for
+    /// guidance: it goes out as the next turn at once, and the run carries on
+    /// — that turn's end handled like any other round's.
+    #[tokio::test]
+    async fn guidance_to_a_held_run_starts_its_next_turn() {
+        let (engine, task_id, mut rx) = turn_ends_with_a_running_shell(AgentType::ClaudeCode).await;
+        assert!(engine.holds.lock().await.contains_key(PARENT_CONN));
+
+        // A turn already going on the held session (one the agent started to
+        // read its work's results): an agent with no mid-turn channel cannot
+        // take it there, and the hold — and that turn — are left alone.
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        state.write().await.agent_initiated_turn = true;
+        let err = engine
+            .guide(task_id, "not yet".into(), Vec::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("turn of its own"), "{err}");
+        assert!(engine.holds.lock().await.contains_key(PARENT_CONN));
+        assert_eq!(sent_prompt(&mut rx), None);
+        state.write().await.agent_initiated_turn = false;
+
+        let delivery = engine
+            .guide(task_id, "skip the slow suite".into(), Vec::new(), None)
+            .await
+            .expect("guide");
+        assert_eq!(delivery, GuideDelivery::NewTurn);
+        let prompt = sent_prompt(&mut rx).expect("sent at once");
+        assert!(prompt.contains("skip the slow suite"), "{prompt}");
+        assert!(!engine.holds.lock().await.contains_key(PARENT_CONN));
+        let waits = event_payloads(&engine, task_id, "background_wait_end").await;
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0]["outcome"], "guided");
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+
+        // The guide turn's end is a round's end like any other: with the
+        // shell gone it settles the run.
+        {
+            let mut s = state.write().await;
+            s.apply_event(&async_task("b1", "shell", "completed", false));
+        }
+        end_live_turn(&engine, 2, "end_turn").await;
+        settles_to(&engine, task_id, WorkTaskStatus::Review).await;
+    }
+
+    /// The turn's end closes the slot under the same lock guidance registers
+    /// in: a guidance arriving after it is refused, never left on a slot no
+    /// turn end will read.
+    #[tokio::test]
+    async fn guidance_after_the_turn_end_was_handled_is_refused() {
+        let (engine, task_id, _rx) = running_task_mid_turn().await;
+        assert_eq!(
+            engine
+                .deliver_guides_at_turn_end(PARENT_CONN, task_id, 1, "end_turn")
+                .await,
+            guide::GuidePass::NotOwed
+        );
+        let err = engine
+            .guide(task_id, "late".into(), Vec::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("finished its turn"), "{err}");
+        assert!(
+            event_payloads(&engine, task_id, "guide").await.is_empty(),
+            "a refused guidance is not recorded as sent"
+        );
+
+        // A continued session hands the same connection to the next run: it
+        // starts with a slot of its own, not the last run's closed one — and
+        // that earlier run's turn end leaves it alone.
+        let run_seq = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row")
+            .run_seq;
+        engine
+            .index
+            .lock()
+            .await
+            .insert(PARENT_CONN.into(), (task_id, run_seq + 1));
+        let next = engine
+            .open_slot(PARENT_CONN, task_id, run_seq + 1)
+            .await
+            .expect("slot");
+        assert!(
+            engine.open_slot(PARENT_CONN, task_id, run_seq).await.is_err(),
+            "guidance written for the earlier run never reaches the next one's slot"
+        );
+        assert!(!next.lock().await.closed);
+        assert_eq!(
+            engine
+                .deliver_guides_at_turn_end(PARENT_CONN, task_id, run_seq, "end_turn")
+                .await,
+            guide::GuidePass::NotOwed
+        );
+        assert!(
+            !engine
+                .open_slot(PARENT_CONN, task_id, run_seq + 1)
+                .await
+                .expect("slot")
+                .lock()
+                .await
+                .closed
+        );
+
+        // And once the run let the connection go, a fresh slot is never made.
+        engine.forget_connection(PARENT_CONN).await;
+        assert!(engine
+            .open_slot(PARENT_CONN, task_id, run_seq + 1)
+            .await
+            .is_err());
+        assert!(engine.guides.lock().await.is_empty());
+    }
+
+    /// A note for the next run only lands on a task waiting to run again:
+    /// once its launch is starting, its prompt may be composed already.
+    #[tokio::test]
+    async fn a_run_note_needs_a_task_waiting_to_run() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let id = seeded_task(&db.conn).await;
+        assert!(!work_task_service::add_run_note(&db.conn, id, "use the v2 API", &[])
+            .await
+            .expect("note"));
+        let mut row = work_task_service::get_model(&db.conn, id)
+            .await
+            .expect("row")
+            .into_active_model();
+        row.status = Set(WorkTaskStatus::Queued);
+        row.update(&db.conn).await.expect("queued");
+        assert!(work_task_service::add_run_note(&db.conn, id, "use the v2 API", &[])
+            .await
+            .expect("note"));
+        assert_eq!(
+            outstanding_instruction(&db.conn, id)
+                .await
+                .expect("the note is owed")
+                .text,
+            "use the v2 API"
+        );
+        // An assistant's note carries its operation: found by it.
+        assert!(work_task_service::add_run_note_with_op(
+            &db.conn,
+            id,
+            "and keep the old route",
+            &[],
+            Some("pa-op-note")
+        )
+        .await
+        .expect("note"));
+        assert!(work_task_service::user_action_by_op(&db.conn, id, "pa-op-note")
+            .await
+            .expect("query")
+            .is_some());
+    }
+
+    /// Guidance only reaches a task that is running.
+    #[tokio::test]
+    async fn guidance_needs_a_running_task_and_some_text() {
+        let (engine, task_id, mut rx) = running_task_mid_turn().await;
+        assert!(engine.guide(task_id, "   ".into(), Vec::new(), None).await.is_err());
+        // Written for an earlier run: refused before anything is stopped.
+        let run_seq = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("row")
+            .run_seq;
+        let err = engine
+            .guide(task_id, "stale".into(), Vec::new(), Some(run_seq - 1))
+            .await
+            .unwrap_err();
+        assert!(err.contains("new run"), "{err}");
+        assert!(!saw_cancel(&mut rx).await, "the live turn is not stopped");
+
+        end_live_turn(&engine, 1, "end_turn").await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
+        let err = engine
+            .guide(task_id, "one more thing".into(), Vec::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("not running"), "{err}");
     }
 }

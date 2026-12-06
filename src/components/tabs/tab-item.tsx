@@ -22,6 +22,7 @@ import {
 } from "@/components/conversations/session-dialog-host"
 import { useSessionActionHandlers } from "@/hooks/use-session-action-handlers"
 import type { ConversationStatus } from "@/lib/types"
+<<<<<<< HEAD
 import {
   ConversationStatusDot,
   type ConversationStatusDotActivity,
@@ -33,6 +34,10 @@ import {
   ATTENTION_KIND_VISUAL,
   AttentionKindBadge,
 } from "@/components/conversations/attention-kind"
+=======
+import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import { useAwaitingAnswer } from "@/hooks/use-conversation-attention"
+>>>>>>> upstream/main
 import {
   ContextMenu,
   ContextMenuContent,
@@ -256,6 +261,7 @@ export const TabItem = memo(function TabItem({
   onSelectGesture,
 }: TabItemProps) {
   const t = useTranslations("Folder.tabs")
+<<<<<<< HEAD
   const tSidebar = useTranslations("Folder.sidebar")
   // A primitive per tab, so a change to any other conversation's row does not
   // re-render this tab.
@@ -271,6 +277,16 @@ export const TabItem = memo(function TabItem({
       s.conversations.find((c) => c.id === conversationId)?.talk_mode === true
   )
   const { attention, dotActivity, dotTitle } = useTabStatusMark(conversationId)
+=======
+  // 等待原因复用侧栏已翻译好的三种说法，不新增文案。
+  const tSidebar = useTranslations("Folder.sidebar")
+  const itemRef = useRef<HTMLDivElement>(null)
+  // Read off the same conversation-keyed index as the sidebar, so the tab and
+  // its row agree (a delegated sub-agent's prompt marks both). The value is a
+  // primitive: a prompt raised elsewhere re-renders only the tab it concerns.
+  // A draft has no conversation row yet, so there is nothing to mark.
+  const awaiting = useAwaitingAnswer(tab.conversationId)
+>>>>>>> upstream/main
 
   const resolvedFolderName = folderName ?? String(tab.folderId)
   // A split tab names both its sessions.
@@ -511,6 +527,7 @@ export const TabItem = memo(function TabItem({
                   ]
             )}
           >
+<<<<<<< HEAD
             {selected && (
               <span
                 aria-hidden
@@ -581,6 +598,17 @@ export const TabItem = memo(function TabItem({
             ) : null}
             {isCritical ? <CriticalFlag /> : null}
             {isTalk ? <TalkBadge /> : null}
+=======
+            <ConversationStatusDot
+              status={tab.status as ConversationStatus | undefined}
+              attention={awaiting}
+              // 悬停可读到"在等什么"：静态紫色点本身说明不了原因，标签标题上
+              // 的 folder / branch / title 组合也不会替它解释。
+              title={
+                awaiting ? tSidebar(`statusAwaiting.${awaiting}`) : undefined
+              }
+            />
+>>>>>>> upstream/main
             <span
               className={cn(
                 // Embedded: grow + shrink as the tab tightens, but instead of an

@@ -5221,10 +5221,14 @@ it("retains mobile conversation identity, connection and runtime through A(files
   vi.mocked(api.acpFindConnectionForConversation).mockResolvedValue(null)
   vi.mocked(api.acpConnect).mockResolvedValue("mobile-connection")
   vi.mocked(api.acpGetSessionSnapshot).mockResolvedValue(null)
+<<<<<<< HEAD
   vi.mocked(api.acpDisconnect).mockReset().mockResolvedValue(undefined)
   vi.mocked(api.acpReleaseConnection)
     .mockReset()
     .mockResolvedValue("disconnected")
+=======
+  vi.mocked(api.acpDisconnect).mockReset().mockResolvedValue(true)
+>>>>>>> upstream/main
   const mounted = vi.fn()
   const unmounted = vi.fn()
   const filesUnmounted = vi.fn()
@@ -5341,7 +5345,11 @@ it("retains mobile conversation identity, connection and runtime through A(files
     view.unmount()
   })
   expect(unmounted).toHaveBeenCalledOnce()
+<<<<<<< HEAD
   expect(api.acpReleaseConnection).toHaveBeenCalledWith("mobile-connection")
+=======
+  expect(api.acpDisconnect).toHaveBeenCalledWith("mobile-connection", true)
+>>>>>>> upstream/main
   expect(useConversationRuntimeStore.getState().byConversationId.has(42)).toBe(
     false
   )

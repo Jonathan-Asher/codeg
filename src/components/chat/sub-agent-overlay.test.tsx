@@ -66,6 +66,7 @@ const background = (
   held_open: false,
 })
 
+<<<<<<< HEAD
 const shellTask: AsyncTaskRecord = {
   task_id: "sh1",
   name: "pnpm build",
@@ -75,6 +76,48 @@ const shellTask: AsyncTaskRecord = {
   can_stop: true,
   state: "running",
   output_file_path: "/tmp/sh1.output",
+=======
+// SubAgentSessionDialog pulls in MessageListView + the runtime provider tree.
+// Stub it to a sentinel exposing the open state + target conversation id.
+vi.mock("@/components/message/sub-agent-session-dialog", () => ({
+  SubAgentSessionDialog: ({
+    open,
+    childConversationId,
+  }: {
+    open: boolean
+    childConversationId: number
+  }) =>
+    open ? (
+      <div
+        data-testid="sub-agent-session-dialog"
+        data-conversation-id={childConversationId}
+      />
+    ) : null,
+}))
+
+const { useDelegatedSubSession } =
+  await import("@/hooks/use-delegated-sub-session")
+const mockedHook = vi.mocked(useDelegatedSubSession)
+
+/** Per-parentToolUseId binding map the mocked hook reads from. */
+let bindings: Record<string, DelegationBinding | undefined> = {}
+
+function bindingOf(overrides: Partial<DelegationBinding>): DelegationBinding {
+  return {
+    parentConnectionId: "p1",
+    parentToolUseId: "pt-1",
+    childConnectionId: "c1",
+    childConversationId: 99,
+    agentType: "codex",
+    status: "running",
+    task: null,
+    taskId: null,
+    assistantId: null,
+    assistantName: null,
+    botUid: null,
+    ...overrides,
+  }
+>>>>>>> upstream/main
 }
 
 const delegationSource: DelegationCardSource = {
@@ -162,10 +205,36 @@ describe("SubAgentOverlay (the Running panel)", () => {
     fireEvent.click(within(bg).getAllByRole("button")[0])
     expect(onJump).toHaveBeenLastCalledWith("toolu_bg")
 
+<<<<<<< HEAD
     fireEvent.click(within(deleg).getAllByRole("button")[0])
     expect(mocks.open).toHaveBeenCalledWith({
       kind: "delegation",
       source: delegationSource,
+=======
+  it("clicking the pill expands the list with icon/name/task per sub-agent", () => {
+    const delegations = [
+      source("pt-1", { agent_type: "codex", task: "Investigate flaky test" }),
+      source("pt-2", { agent_type: "claude_code", task: "Write the fix" }),
+    ]
+    renderWithIntl(
+      <SubAgentOverlay delegations={delegations} overlayKey="k-2" />
+    )
+    fireEvent.click(screen.getByText("Sub-agents 2").closest("button")!)
+
+    // Header title + both rows (one per delegation).
+    expect(screen.getByText("Sub-agents")).toBeInTheDocument()
+    expect(screen.getAllByTestId("sub-agent-row")).toHaveLength(2)
+    expect(screen.getByText("Investigate flaky test")).toBeInTheDocument()
+    expect(screen.getByText("Write the fix")).toBeInTheDocument()
+  })
+
+  it("names a row after the assistant it runs as", () => {
+    bindings["pt-1"] = bindingOf({
+      assistantId: 3,
+      assistantName: "Reviewer",
+      botUid: null,
+      agentType: "codex",
+>>>>>>> upstream/main
     })
     expect(onJump).toHaveBeenCalledTimes(2)
   })

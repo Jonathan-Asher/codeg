@@ -23,9 +23,13 @@ pub mod claude_auth;
 pub mod chat_channel;
 pub mod attention;
 pub mod commit_message;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/web/handlers/mod.rs
 pub mod conversation_drafts;
 pub mod conversation_export;
 pub mod message_search;
+=======
+pub mod pr_text;
+>>>>>>> upstream/main:src-tauri/src/web/handlers/mod.rs
 pub mod config_sync;
 pub mod conversation_tags;
 pub mod continuation;
@@ -48,6 +52,7 @@ pub mod generative_ui;
 pub mod git;
 pub mod harness;
 pub mod harness_mcp;
+pub mod harness_plugins;
 pub mod harness_skills;
 pub mod harness_updates;
 pub mod skills;
@@ -58,6 +63,7 @@ pub mod model_provider;
 pub mod office_tools;
 pub mod office_watch_proxy;
 pub mod opencode_credentials;
+pub mod personal_agent;
 pub mod pet;
 pub mod plan_usage;
 pub mod prepared_prompts;

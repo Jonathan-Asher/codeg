@@ -127,6 +127,7 @@ vi.mock("@/contexts/workspace-context", () => ({
 }))
 
 vi.mock("@/contexts/aux-panel-context", () => ({
+<<<<<<< HEAD
   useAuxPanelActions: () => ({ revealInFileTree: vi.fn() }),
 }))
 
@@ -143,6 +144,10 @@ const folders = vi.hoisted(() => ({
     group_id?: number | null
   }>,
   groups: [] as Array<{ id: number; archived?: boolean }>,
+=======
+  useAuxPanelContext: () => ({ revealInFileTree: vi.fn() }),
+  useOptionalAuxPanelContext: () => null,
+>>>>>>> upstream/main
 }))
 
 vi.mock("@/contexts/active-folder-context", () => ({

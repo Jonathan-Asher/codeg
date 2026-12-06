@@ -109,7 +109,7 @@ fn kill_tree_pass(pid: u32, signal: &str) -> KillPass {
         signal: signal.to_string(),
         ..Default::default()
     };
-    match kill_tree::blocking::kill_tree_with_config(pid, &config) {
+    match crate::process_tree::blocking::kill_tree_with_config(pid, &config) {
         Ok(outputs) => outputs
             .iter()
             .find_map(|o| match o {
@@ -471,6 +471,7 @@ fn prune_reaped(draining: &mut DrainingChildren) {
     });
 }
 
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
 /// A connection holding a conversation open
 /// (`ConnectionManager::connections_holding_conversation`).
 #[derive(Debug, Clone)]
@@ -624,6 +625,33 @@ pub(crate) fn plan_speculative_open(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct PromptAccepted {
     pub duplicate: bool,
+=======
+/// What waits on the owner in a live session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionWait {
+    /// `permission` | `question` | `plan`.
+    pub kind: &'static str,
+    /// The tool call's title, the question, the plan's first line.
+    pub text: String,
+    pub since: chrono::DateTime<chrono::Utc>,
+}
+
+/// One live session at a glance ([`ConnectionManager::session_glances`]).
+#[derive(Debug, Clone)]
+pub struct SessionGlance {
+    pub connection_id: String,
+    pub conversation_id: Option<i32>,
+    pub folder_id: Option<i32>,
+    pub agent_type: AgentType,
+    pub status: ConnectionStatus,
+    /// An assistant's own brain session.
+    pub personal_agent: bool,
+    pub wait: Option<SessionWait>,
+    /// A turn runs.
+    pub running: bool,
+    pub turn_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_activity_at: chrono::DateTime<chrono::Utc>,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
 }
 
 pub struct ConnectionManager {
@@ -710,6 +738,7 @@ pub struct ConnectionManager {
     /// touch the same map. At most one per connection (the agent is blocked in
     /// its `exit_plan_mode` call) — no cap, no cumulative growth.
     pending_plan_approvals: Arc<Mutex<HashMap<String, PendingPlanApprovalEntry>>>,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
     /// Receipts for user messages already accepted, by the client's message
     /// id, so a retry of a send whose answer was lost is not delivered twice.
     /// Shared across `clone_ref` clones. See [`crate::acp::message_receipts`].
@@ -718,6 +747,14 @@ pub struct ConnectionManager {
     /// is about to resume (see [`crate::acp::outside_writer`]): the Claude
     /// Code registry and the OS, or a test's stand-ins.
     outside_writers: OutsideWriterLookup,
+=======
+    /// How the latest questions and plan approvals settled, by request id
+    /// (7.3.1): the one record of whose answer took effect, read by a later
+    /// answer that came too late. Written under the pending map's lock, in the
+    /// same step that takes the entry out, so a second answer racing the first
+    /// always finds it. Bounded ([`ANSWER_LOG_CAP`]).
+    answers: Arc<std::sync::Mutex<AnswerLog>>,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
     /// Conversations a user moved to another folder during this process's
     /// life (root and the delegation children that moved with it).
     ///
@@ -731,6 +768,32 @@ pub struct ConnectionManager {
     /// to-do task's retry still resumes its session wherever the task put it.
     /// Bounded by the number of conversations moved in one process lifetime.
     relocated: Arc<std::sync::Mutex<std::collections::HashSet<i32>>>,
+    /// Per-conversation selection persistence: the serialized persister and
+    /// the one-writer-per-row authority map (see `acp::selection`).
+    pub(crate) selection: Arc<crate::acp::selection::SelectionPersister>,
+}
+
+/// How many settled questions and plan approvals the manager remembers.
+const ANSWER_LOG_CAP: usize = 512;
+
+/// The settled requests, oldest first, and their resolutions by id.
+#[derive(Default)]
+struct AnswerLog {
+    order: std::collections::VecDeque<String>,
+    by_id: HashMap<String, crate::acp::types::AnswerResolution>,
+}
+
+impl AnswerLog {
+    fn record(&mut self, id: &str, resolution: crate::acp::types::AnswerResolution) {
+        if self.by_id.insert(id.to_string(), resolution).is_none() {
+            self.order.push_back(id.to_string());
+        }
+        while self.order.len() > ANSWER_LOG_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.by_id.remove(&old);
+            }
+        }
+    }
 }
 
 /// A parked `ask_user_question` awaiting its answer. The `sender` resolves the
@@ -836,8 +899,14 @@ fn teardown_blocker(
     // Claude Code's Remote Control runs in the agent CLI: the user handed the
     // session to claude.ai/code or a phone, and disconnecting would end it
     // there. It stays until they turn it off or close the connection
-    // themselves.
-    if state.remote_control.is_some() {
+    // themselves. Not Remote Control that started with the session on its
+    // own (`RemoteControlInfo::at_startup`): nobody handed that one over, and
+    // with the setting on every Claude session would stay up for good.
+    if state
+        .remote_control
+        .as_ref()
+        .is_some_and(|remote_control| !remote_control.at_startup)
+    {
         return Some(ConnectionBusy::RemoteControl);
     }
     // A codeg delegation still running. It outlives the turn that started it,
@@ -929,9 +998,14 @@ impl ConnectionManager {
             pending_questions: Arc::new(Mutex::new(HashMap::new())),
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
             message_receipts: Arc::new(crate::acp::message_receipts::MessageReceipts::new()),
             outside_writers: OutsideWriterLookup::system(),
+=======
+            answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
         }
     }
 
@@ -950,9 +1024,14 @@ impl ConnectionManager {
             pending_questions: self.pending_questions.clone(),
             question_registration: self.question_registration.clone(),
             pending_plan_approvals: self.pending_plan_approvals.clone(),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
             message_receipts: self.message_receipts.clone(),
             outside_writers: self.outside_writers.clone(),
+=======
+            answers: self.answers.clone(),
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             relocated: self.relocated.clone(),
+            selection: self.selection.clone(),
         }
     }
 
@@ -991,6 +1070,34 @@ impl ConnectionManager {
         self.delegation_injection.get().cloned()
     }
 
+    /// [`Self::cancel`] for an explicit stop of the work a connection does:
+    /// stops its turn AND every delegated child it runs, the connection itself
+    /// staying up. A plain turn cancel leaves the children running (they are
+    /// background work — see `DelegationBroker::detach_parent_turn`); a
+    /// disconnect cascades by itself.
+    ///
+    /// Queues [`ConnectionCommand::StopWork`], whose handler in the connection
+    /// loop cascades when it runs — reaching a child the stopped turn started
+    /// while the stop waited in the queue — and cancels the children running
+    /// now right away as well (a loop held up on the agent may not read the
+    /// stop for a while).
+    ///
+    /// The right-away sweep goes BEFORE the stop is queued: once queued, the
+    /// loop can handle it, finish the turn and take the next prompt while
+    /// `send_cancel` still awaits the row update — a sweep after it, keyed by
+    /// the connection alone, would then stop that next turn's children.
+    pub async fn cancel_with_delegated_children(
+        &self,
+        db: &DatabaseConnection,
+        conn_id: &str,
+    ) -> Result<(), AcpError> {
+        if let Some(injection) = self.delegation_injection.get() {
+            injection.broker.cancel_children_of_parent(conn_id).await;
+        }
+        self.send_cancel(db, conn_id, ConnectionCommand::StopWork)
+            .await
+    }
+
     /// Returns the shared terminal-shell setting consumed by ACP terminal
     /// runtimes. Keeping the handle shared makes saves apply immediately to
     /// connections that are already running.
@@ -1015,9 +1122,14 @@ impl ConnectionManager {
             pending_questions: Arc::new(Mutex::new(HashMap::new())),
             question_registration: Arc::new(Mutex::new(())),
             pending_plan_approvals: Arc::new(Mutex::new(HashMap::new())),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
             message_receipts: Arc::new(crate::acp::message_receipts::MessageReceipts::new()),
             outside_writers: OutsideWriterLookup::system(),
+=======
+            answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
+            selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
         }
     }
 
@@ -1172,10 +1284,14 @@ impl ConnectionManager {
             emitter,
             preferred_mode_id,
             preferred_config_values,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
             AttachWait::UntilReady,
             false,
             OutsideWriterPolicy::Refuse,
             None,
+=======
+            crate::acp::connection::SpawnSeed::default(),
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         )
         .await
     }
@@ -1275,13 +1391,53 @@ impl ConnectionManager {
             emitter,
             preferred_mode_id,
             preferred_config_values,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
             AttachWait::UntilReady,
             false,
             OutsideWriterPolicy::Refuse,
             Some(seed),
+=======
+            crate::acp::connection::SpawnSeed {
+                cli_root: Some(seed),
+                ..Default::default()
+            },
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         )
         .await
         .map(|outcome| outcome.connection_id)
+    }
+
+    /// A connection for the personal agent: marked as its own before its agent
+    /// starts, so the codeg-mcp it is given carries the personal-agent tools and
+    /// none of the delegation or board-authoring ones. `session_id` resumes the
+    /// segment's session; `reused` is reported like [`Self::spawn_agent_with_outcome`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_personal_agent(
+        &self,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        session_id: Option<String>,
+        runtime_env: BTreeMap<String, String>,
+        owner_window_label: String,
+        emitter: EventEmitter,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+    ) -> Result<SpawnOutcome, AcpError> {
+        self.spawn_agent_seeded(
+            agent_type,
+            working_dir,
+            session_id,
+            runtime_env,
+            owner_window_label,
+            emitter,
+            preferred_mode_id,
+            preferred_config_values,
+            crate::acp::connection::SpawnSeed {
+                personal_agent: true,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1295,10 +1451,14 @@ impl ConnectionManager {
         emitter: EventEmitter,
         preferred_mode_id: Option<String>,
         preferred_config_values: BTreeMap<String, String>,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         wait: AttachWait,
         speculative: bool,
         outside_writer: OutsideWriterPolicy,
         cli_root: Option<crate::cli_run::RootSeed>,
+=======
+        seed: crate::acp::connection::SpawnSeed,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
     ) -> Result<SpawnOutcome, AcpError> {
         // Held until the new connection is in the map. A restore writing back
         // to the agents' own directories takes the write side, so it can never
@@ -1375,6 +1535,7 @@ impl ConnectionManager {
                 owner_window_label,
                 phase.map(AttachPhase::as_str).unwrap_or("gone"),
             );
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
             (existing, true)
         } else {
             // Never a second writer next to a process codeg did not start
@@ -1385,6 +1546,58 @@ impl ConnectionManager {
                     .await?;
             }
             let connection_id = uuid::Uuid::new_v4().to_string();
+=======
+            return Ok(SpawnOutcome {
+                connection_id: existing,
+                reused: true,
+            });
+        }
+
+        let connection_id = uuid::Uuid::new_v4().to_string();
+        tracing::info!(
+            "[ACP] spawning connection id={} owner_window={} agent={:?}",
+            connection_id, owner_window_label, agent_type
+        );
+        // Every connection's processes know which connection they belong to,
+        // whoever started it (UI, automation, delegation, CLI), so a nested
+        // `codeg-cli` call can be traced back to it. Kept out of the config
+        // fingerprint (`is_volatile_fingerprint_key`).
+        runtime_env.insert(
+            crate::cli_run::CLI_CALLER_ENV.to_string(),
+            connection_id.clone(),
+        );
+
+        // `spawn_agent_connection` inserts the entry into `self.connections`,
+        // installs the SessionStarted dedup signal on the state, registers
+        // a cleanup hook, and returns the rx half of the signal. Any spawn
+        // failure short-circuits before we touch the rx wait.
+        let session_started_rx = spawn_agent_connection(
+            connection_id.clone(),
+            agent_type,
+            working_dir,
+            session_id,
+            runtime_env,
+            owner_window_label,
+            emitter,
+            self.connections.clone(),
+            preferred_mode_id,
+            preferred_config_values,
+            self.delegation_snapshot(),
+            self.terminal_shell_config.clone(),
+            seed,
+            Some(self.selection.clone()),
+        )
+        .await?;
+
+        // When dedup is active, hold the lock until the agent's
+        // SessionStarted has applied (so external_id is populated for the
+        // next waiter), aborted (connection died), or the timeout fires.
+        // Logged on every wait so production can audit real-world handshake
+        // latencies and tune `CODEG_ACP_SPAWN_HANDSHAKE_TIMEOUT_SECS`.
+        if dedup_lock.is_some() {
+            let timeout = self.spawn_handshake_timeout;
+            let (outcome, elapsed) = wait_for_session_started(session_started_rx, timeout).await;
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             tracing::info!(
                 "[ACP] spawning connection id={} owner_window={} agent={:?} session_id={}{}",
                 connection_id,
@@ -1940,8 +2153,8 @@ impl ConnectionManager {
         };
         let mut disconnected = 0;
         for id in to_disconnect {
-            tracing::info!("[ACP] idle sweep disconnecting connection={}", id);
-            if self.disconnect(&id).await.is_ok() {
+            if matches!(self.release_idle(&id, now - timeout).await, Ok(true)) {
+                tracing::info!("[ACP] idle sweep disconnected connection={}", id);
                 disconnected += 1;
             }
         }
@@ -2426,6 +2639,7 @@ impl ConnectionManager {
     /// `send_prompt_linked` acquire the lock externally and then call
     /// this. Re-entering through `send_prompt` from `send_prompt_linked`
     /// while holding the lock would deadlock, hence the split.
+    #[allow(clippy::too_many_arguments)]
     async fn send_prompt_inner(
         &self,
         conn_id: &str,
@@ -2433,6 +2647,10 @@ impl ConnectionManager {
         user_message: Option<(String, Vec<crate::acp::UserMessageBlock>)>,
         talk: PromptTalk,
         internal_suffix: Vec<PromptInputBlock>,
+        reply_token: Option<String>,
+        receipt: Option<crate::acp::prompt_receipt::PromptReceipt>,
+        // The token of a `RewindHold` this prompt is the edited message for.
+        hold_token: Option<&str>,
     ) -> Result<(), AcpError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
@@ -2488,6 +2706,18 @@ impl ConnectionManager {
                 );
                 return Err(AcpError::TurnInProgress);
             }
+            // A rewound session is reserved for its edited message (see
+            // `RewindHold`); that message releases it.
+            let message_id =
+                hold_token.or_else(|| user_message.as_ref().map(|(id, _)| id.as_str()));
+            if crate::acp::rewind::hold_blocks(s.rewind_hold.as_ref(), message_id) {
+                tracing::debug!(
+                    connection_id = %conn_id,
+                    "[ACP] prompt rejected at the send gate: the session waits for an edited message"
+                );
+                return Err(AcpError::TurnInProgress);
+            }
+            s.rewind_hold = None;
             s.turn_in_flight = true;
         }
         permit.send(ConnectionCommand::Prompt {
@@ -2495,6 +2725,8 @@ impl ConnectionManager {
             user_message,
             talk,
             internal_suffix,
+            reply_token,
+            receipt,
         });
         Ok(())
     }
@@ -2550,6 +2782,7 @@ impl ConnectionManager {
     ) -> Result<(), AcpError> {
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
         let _guard = prompt_lock.lock_owned().await;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         self.send_prompt_inner(conn_id, blocks, None, PromptTalk::default(), Vec::new())
             .await
     }
@@ -2609,6 +2842,9 @@ impl ConnectionManager {
         // without this the agent would get image blocks with no bytes.
         crate::acp::prompt_hydration::hydrate_prompt_blocks(&mut blocks, uploads_root).await?;
         self.send_prompt_inner(conn_id, blocks, None, PromptTalk::default(), Vec::new())
+=======
+        self.send_prompt_inner(conn_id, blocks, None, Vec::new(), None, None, None)
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             .await
     }
 
@@ -3030,6 +3266,69 @@ impl ConnectionManager {
             client_message_id,
             PromptTalk::default(),
             Vec::new(),
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// The personal agent engine's send: as [`Self::send_prompt_linked`],
+    /// tagged with `reply_token` so the connection builds the reply of this
+    /// prompt's turn under it (see [`crate::acp::reply_turn`]).
+    pub async fn send_personal_agent_prompt(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        reply_token: Option<String>,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            None,
+            None,
+            Vec::new(),
+            reply_token,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// The personal agent's follow-up into a dispatched conversation: as
+    /// [`Self::send_prompt_linked_with_message_id`], with `internal_suffix`
+    /// (the prompt's operation frame) and the `receipt` that proves — or
+    /// refuses — the send (see [`crate::acp::prompt_receipt`]).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_prompt_with_receipt(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        client_message_id: Option<String>,
+        internal_suffix: Vec<PromptInputBlock>,
+        receipt: crate::acp::prompt_receipt::PromptReceipt,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            None,
+            client_message_id,
+            internal_suffix,
+            None,
+            Some(receipt),
+            None,
         )
         .await
     }
@@ -3060,6 +3359,39 @@ impl ConnectionManager {
             None,
             PromptTalk::default(),
             internal_suffix,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::send_prompt_linked_with_suffix`] under `client_message_id`:
+    /// the personal agent's first round of a dispatched session, whose
+    /// `UserMessage` it knows its own turn by (`personal_agent::guide`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_prompt_linked_with_suffix_as(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        internal_suffix: Vec<PromptInputBlock>,
+        client_message_id: String,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            None,
+            Some(client_message_id),
+            internal_suffix,
+            None,
+            None,
+            None,
         )
         .await
     }
@@ -3080,6 +3412,11 @@ impl ConnectionManager {
         client_message_id: Option<String>,
         talk: PromptTalk,
         internal_suffix: Vec<PromptInputBlock>,
+        reply_token: Option<String>,
+        receipt: Option<crate::acp::prompt_receipt::PromptReceipt>,
+        // An edited message's rewind, done in the same step as its admission
+        // (see `send_prompt_linked_rewinding`).
+        rewind: Option<crate::acp::rewind::RewindTarget>,
     ) -> Result<Option<i32>, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
@@ -3145,7 +3482,18 @@ impl ConnectionManager {
                 .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
             let (bound, in_flight, launch_dir) = {
                 let s = conn.state.read().await;
-                (s.conversation_id, s.turn_in_flight, s.working_dir.clone())
+                (
+                    s.conversation_id,
+                    // A session held for an edited message is busy for any
+                    // other prompt (see `RewindHold`), checked here before any
+                    // side effect like the flag itself.
+                    s.turn_in_flight
+                        || crate::acp::rewind::hold_blocks(
+                            s.rewind_hold.as_ref(),
+                            client_message_id.as_deref(),
+                        ),
+                    s.working_dir.clone(),
+                )
             };
             (
                 conn.state.clone(),
@@ -3205,6 +3553,73 @@ impl ConnectionManager {
         )
         .await?;
 
+        // An edited message: cut the session back to just before the message
+        // it replaces, still before any side effect and under the prompt lock,
+        // so the prompt below is the cut session's first turn — no other
+        // prompt, fork or rewind takes the lock in between, and the hold keeps
+        // out the one path that does not take it. A declined rewind changes
+        // nothing and sends nothing.
+        let hold_token = match rewind.as_ref() {
+            None => None,
+            Some(target) => {
+                // Everything the admission below can still refuse is checked
+                // first: a cut the edited prompt then fails to follow would
+                // leave the conversation shortened with nothing in its place.
+                // An edited message replaces one in an existing row — this
+                // connection's, or the one the caller names (the first-link
+                // adoption below; a NEW row needs nothing rewound).
+                if !already_linked && conversation_id.is_none() {
+                    return Err(AcpError::protocol(
+                        "Editing a message requires its conversation".to_string(),
+                    ));
+                }
+                if delegation.is_some() {
+                    return Err(AcpError::protocol(
+                        "Editing a message is not available for a delegated prompt".to_string(),
+                    ));
+                }
+                // The first-link adoption below binds the caller's row to the
+                // session this connection runs, and refuses when another row
+                // holds that session (a stale reconnect after a fork). Cutting
+                // the session first would then leave it shortened with no
+                // prompt. An edit adopts only the row that already names it.
+                if !already_linked {
+                    let row_id = conversation_id.unwrap_or_default();
+                    let row = conversation_service::get_by_id(&db.conn, row_id)
+                        .await
+                        .map_err(|e| AcpError::protocol(e.to_string()))?;
+                    let session = state_arc.read().await.external_id.clone();
+                    if session.is_none() || row.external_id != session {
+                        return Err(AcpError::protocol(
+                            "This conversation is not the session the agent is running; \
+                             reopen it and edit the message again"
+                                .to_string(),
+                        ));
+                    }
+                }
+                let token = client_message_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or_else(|| format!("rewind-{}", uuid::Uuid::new_v4()));
+                let outcome = self
+                    .rewind_locked(
+                        db,
+                        conn_id,
+                        &state_arc,
+                        bound_conversation_id.or(conversation_id),
+                        target,
+                        &token,
+                    )
+                    .await?;
+                if !outcome.rewound {
+                    return Err(AcpError::RewindRefused(outcome.reason.unwrap_or_else(
+                        || crate::acp::rewind::REASON_UNAVAILABLE.to_string(),
+                    )));
+                }
+                Some(token)
+            }
+        };
+
         // CANCELLATION SHIELD around the first link, same shape and for the same
         // reason as `fork_session` below.
         //
@@ -3252,6 +3667,7 @@ impl ConnectionManager {
             let task_emitter = emitter.clone();
             let task_conn_id = conn_id.to_string();
             let task_delegation = delegation.clone();
+            let task_selection = self.selection.clone();
             let handle = tokio::spawn(async move {
                 // Holding the owned guard for the whole task is what shields the
                 // bind + publication from caller cancellation.
@@ -3386,6 +3802,14 @@ impl ConnectionManager {
                     // Bound (or nothing to bind). NOW the link is real, so
                     // announce it: this is the write that makes `already_linked`
                     // true for every subsequent prompt on this connection.
+                    //
+                    // The connection becomes the row's selection writer here,
+                    // synchronously — not when the lifecycle worker gets to the
+                    // event, which may be after the connection ended
+                    // (codeg#1179).
+                    task_selection
+                        .take_authority_on_link(&task_conn_id, &task_state, linked_conversation_id)
+                        .await;
                     emit_with_state(
                         &task_state,
                         &task_emitter,
@@ -3583,7 +4007,19 @@ impl ConnectionManager {
             None => talk,
         };
         match self
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
             .send_prompt_inner(conn_id, blocks, user_message, talk, internal_suffix)
+=======
+            .send_prompt_inner(
+                conn_id,
+                blocks,
+                user_message,
+                internal_suffix,
+                reply_token,
+                receipt,
+                hold_token.as_deref(),
+            )
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             .await
         {
             Ok(()) => {
@@ -3897,6 +4333,7 @@ impl ConnectionManager {
             .map_err(|_| AcpError::protocol("Async task stop reply channel closed".to_string()))?
     }
 
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
     /// Ask a side question (`/btw`) on a live connection: the agent answers it
     /// from the session's context without tools, and nothing of it reaches
     /// the transcript (see `acp::side_question`).
@@ -3982,9 +4419,187 @@ impl ConnectionManager {
             .await
             .record_prompt_suggestion_report(id, action);
         Ok(counters)
+=======
+    /// Send an edited message in place of the one it replaces: as
+    /// [`Self::send_prompt_linked_with_message_id`], but the session is first
+    /// cut back to just before that message (`_session/rewind`, see
+    /// `crate::acp::rewind`) — in the same call and under the same prompt lock
+    /// as the admission, so the edited message is the cut session's next turn.
+    /// A declined rewind is [`AcpError::RewindRefused`] and sends nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_prompt_linked_rewinding(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        client_message_id: Option<String>,
+        rewind: crate::acp::rewind::RewindTarget,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            blocks,
+            folder_id,
+            conversation_id,
+            None,
+            client_message_id,
+            Vec::new(),
+            None,
+            None,
+            Some(rewind),
+        )
+        .await
+    }
+
+    /// The rewind half of [`Self::send_prompt_linked_rewinding`]; the caller
+    /// holds the prompt lock and has checked that no turn is in flight.
+    ///
+    /// The message is named by its agent id (`MessageTurn::agent_message_id`)
+    /// and checked by its text against a fresh parse of the transcript.
+    /// Protocol only: the transcript is the agent's, and the conversation row
+    /// does not change (it still names the same session). The hold named
+    /// `hold_token` is set before the rewind goes out and stays only when it
+    /// cut the session; the edited prompt's admission releases it.
+    async fn rewind_locked(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        state_arc: &Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
+        conversation_id: Option<i32>,
+        target: &crate::acp::rewind::RewindTarget,
+        hold_token: &str,
+    ) -> Result<crate::acp::rewind::RewindOutcome, AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
+                .cmd_tx
+                .clone()
+        };
+        // A reopened conversation is bound to its row (`selection`) before
+        // its first prompt links it; either names the transcript to read.
+        let (conversation_id, supported) = {
+            let state = state_arc.read().await;
+            (
+                conversation_id
+                    .or(state.conversation_id)
+                    .or(state.selection_conversation_id),
+                state.rewind_supported,
+            )
+        };
+        if !supported {
+            return Err(AcpError::protocol(
+                "This agent does not support editing a sent message".to_string(),
+            ));
+        }
+        let conversation_id = conversation_id.ok_or_else(|| {
+            AcpError::protocol("Editing a message requires a saved conversation".to_string())
+        })?;
+
+        let (detail, _) = crate::commands::conversations::get_folder_conversation_with_text(
+            &db.conn,
+            conversation_id,
+            crate::parsers::codex::CodexText::Display,
+        )
+        .await
+        .map_err(|e| {
+            AcpError::protocol(format!(
+                "Cannot read the conversation to locate the message to edit: {e}"
+            ))
+        })?;
+        let cursor_id = crate::acp::rewind::resolve_rewind_cursor(
+            &detail.turns,
+            &target.agent_message_id,
+            &target.text,
+        )?;
+
+        state_arc.write().await.rewind_hold =
+            Some(crate::acp::rewind::RewindHold::new(hold_token.to_string()));
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        let outcome = match cmd_tx
+            .send(ConnectionCommand::Rewind {
+                cursor_id,
+                reply: reply_tx,
+            })
+            .await
+        {
+            Ok(()) => reply_rx
+                .await
+                .map_err(|_| AcpError::protocol("Rewind reply channel closed".to_string()))
+                .and_then(|r| r),
+            Err(_) => Err(AcpError::ProcessExited),
+        };
+        if !matches!(outcome, Ok(ref o) if o.rewound) {
+            state_arc.write().await.rewind_hold = None;
+        }
+        outcome
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
     }
 
     pub async fn cancel(&self, db: &DatabaseConnection, conn_id: &str) -> Result<(), AcpError> {
+        self.send_cancel(db, conn_id, ConnectionCommand::Cancel)
+            .await
+    }
+
+    /// Stop the running turn so another prompt can follow it straight away
+    /// (a work task's guidance, see `work_task::engine::guide`). The same
+    /// `Cancel` as [`Self::cancel`], minus its eager `Cancelled` write on the
+    /// conversation row: the session is not being stopped, the next prompt
+    /// marks it `InProgress` again, and that write — landing after it — would
+    /// leave a running session shown as stopped.
+    pub async fn interrupt_turn(&self, conn_id: &str) -> Result<(), AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
+                .cmd_tx
+                .clone()
+        };
+        cmd_tx
+            .send(ConnectionCommand::Cancel)
+            .await
+            .map_err(|_| AcpError::ProcessExited)
+    }
+
+    /// [`Self::interrupt_turn`] for one turn only: the turn whose
+    /// `SessionState.turns_completed` is `expect_turns_completed`, as the
+    /// connection sees it when it takes the command. A turn that ended
+    /// meanwhile is not stopped, nor the one after it; one that is stopped
+    /// shows in `SessionState.cancel_applied_for_turn`.
+    pub async fn interrupt_turn_if(
+        &self,
+        conn_id: &str,
+        expect_turns_completed: u64,
+    ) -> Result<(), AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
+                .cmd_tx
+                .clone()
+        };
+        cmd_tx
+            .send(ConnectionCommand::CancelTurn {
+                expect_turns_completed,
+            })
+            .await
+            .map_err(|_| AcpError::ProcessExited)
+    }
+
+    /// Queue `command` — [`ConnectionCommand::Cancel`] or
+    /// [`ConnectionCommand::StopWork`] — and settle the row the way a cancel
+    /// does.
+    async fn send_cancel(
+        &self,
+        db: &DatabaseConnection,
+        conn_id: &str,
+        command: ConnectionCommand,
+    ) -> Result<(), AcpError> {
         let (cmd_tx, state_arc, emitter) = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -3997,7 +4612,7 @@ impl ConnectionManager {
             )
         };
         cmd_tx
-            .send(ConnectionCommand::Cancel)
+            .send(command)
             .await
             .map_err(|_| AcpError::ProcessExited)?;
 
@@ -4119,9 +4734,13 @@ impl ConnectionManager {
         link_conversation_id: Option<i32>,
         link_folder_id: Option<i32>,
         // Fork at this rendered turn instead of at the tail ("fork from here").
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         // Resolved to an agent-specific `ForkPoint` below; a turn this agent
         // cannot name simply forks at the tail, which is what fork-send has
         // always done — unless `mode` is `Edit`, which refuses instead.
+=======
+        // Resolved to an agent-specific `ForkPoint` below.
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         fork_from_turn_id: Option<String>,
         mode: ForkMode,
     ) -> Result<ForkResultInfo, AcpError> {
@@ -4175,6 +4794,9 @@ impl ConnectionManager {
         // below then rejects, unchanged).
         if state_arc.read().await.conversation_id.is_none() {
             if let (Some(cid), Some(fid)) = (link_conversation_id, link_folder_id) {
+                self.selection
+                    .take_authority_on_link(conn_id, &state_arc, cid)
+                    .await;
                 emit_with_state(
                     &state_arc,
                     &emitter,
@@ -4199,10 +4821,14 @@ impl ConnectionManager {
 
         // Resolve the fork point BEFORE the cancellation shield below: this is
         // a read-only parse, so a caller that disappears here has changed
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         // nothing. For a plain fork, failing to resolve is not an error — it
         // degrades to the tail fork rather than refusing the user's click. An
         // edit refuses instead (see `ForkMode::Edit`), and doing it here means
         // the agent was never asked to fork at all.
+=======
+        // nothing. A historical Codex point must not silently select a later tail.
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         let fork_point = match fork_from_turn_id {
             None if mode.is_edit() => {
                 return Err(AcpError::ForkPointUnresolved(
@@ -4211,13 +4837,20 @@ impl ConnectionManager {
             }
             None => None,
             Some(turn_id) => {
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                 let adapter = fork_adapter_of(&*state_arc.read().await);
                 let agent_type = adapter.agent_type;
                 let turns = crate::commands::conversations::get_folder_conversation_core(
+=======
+                let agent_type = state_arc.read().await.agent_type;
+                match crate::commands::conversations::get_folder_conversation_with_text(
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                     &db.conn,
                     conversation_id,
+                    crate::parsers::codex::CodexText::Fork,
                 )
                 .await
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                 .map(|(detail, _)| detail.turns)
                 .map_err(|e| e.to_string());
                 if let Err(e) = &turns {
@@ -4227,6 +4860,44 @@ impl ConnectionManager {
                         ?mode,
                         "[ACP] could not read the conversation to resolve a fork point ({e})"
                     );
+=======
+                {
+                    Ok((detail, _)) => {
+                        let point = crate::acp::fork::requested_fork_point(
+                            &detail.turns,
+                            &turn_id,
+                            agent_type,
+                        )?;
+                        if point.is_none() {
+                            tracing::info!(
+                                connection_id = %conn_id,
+                                turn_id = %turn_id,
+                                agent = %agent_type,
+                                "[ACP] no fork point for this turn; forking at the tail"
+                            );
+                        }
+                        point
+                    }
+                    Err(e) => {
+                        // A historical Codex point refuses rather than tail-forks;
+                        // say why it could not be located, not just that it wasn't.
+                        let point =
+                            crate::acp::fork::requested_fork_point(&[], &turn_id, agent_type)
+                                .map_err(|_| {
+                                    AcpError::protocol(format!(
+                                        "Cannot read the conversation to locate the selected \
+                                         Codex fork point {turn_id}: {e}"
+                                    ))
+                                })?;
+                        tracing::warn!(
+                            connection_id = %conn_id,
+                            turn_id = %turn_id,
+                            "[ACP] could not read the conversation to resolve a fork point \
+                             ({e}); forking at the tail"
+                        );
+                        point
+                    }
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                 }
                 let point = crate::acp::fork::settle_fork_point(
                     turns.as_deref().map_err(String::as_str),
@@ -4261,6 +4932,11 @@ impl ConnectionManager {
             );
             return Err(AcpError::TurnInProgress);
         }
+        // A session cut for an edited message waits for it (`RewindHold`): a
+        // fork now would move the connection off the session it was cut on.
+        if crate::acp::rewind::hold_blocks(state_arc.read().await.rewind_hold.as_ref(), None) {
+            return Err(AcpError::TurnInProgress);
+        }
 
         // CANCELLATION SHIELD. Up to here the fork is side-effect-free: if THIS
         // future is dropped now (e.g. an HTTP client disconnecting mid-fork), the
@@ -4279,6 +4955,7 @@ impl ConnectionManager {
         // caller; the result is harmlessly discarded if the caller is gone.
         let db_conn = db.conn.clone();
         let conn_id_for_task = conn_id.to_string();
+        let selection = self.selection.clone();
         let handle = tokio::spawn(async move {
             // Holding the owned guard for the whole task is what shields the
             // persistence from caller cancellation.
@@ -4300,6 +4977,7 @@ impl ConnectionManager {
                 let forked_session_id = protocol_result.forked_session_id;
                 let original_session_id = protocol_result.original_session_id;
 
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                 // A branch hands the critical mark to the sibling, and the
                 // watchdog's state for this row — an alert waiting for an
                 // acknowledgement, the acknowledgement, the timing — goes with
@@ -4308,11 +4986,22 @@ impl ConnectionManager {
                 // write releases it with nothing moved.
                 let critical_move =
                     (mode == ForkMode::Branch).then(crate::acp::critical_watch::hold_for_move);
+=======
+                // The re-pointed row is written only while this connection
+                // holds its selection write authority (`acp::selection`) —
+                // checked and written under the persister lock, so a newer
+                // writer cannot bind and save in between.
+                let owners = selection.lock().await;
+                let write_current = owners
+                    .get(&conversation_id)
+                    .is_some_and(|owner| owner == &conn_id_for_task);
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                 let sibling_id = Self::persist_fork_outcome(
                     &db_conn,
                     conversation_id,
                     forked_session_id.clone(),
                     original_session_id.clone(),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                     mode,
                 )
                 .await?;
@@ -4327,12 +5016,43 @@ impl ConnectionManager {
                 // message: name both after their rows, and take a sibling
                 // codeg hides off Codex's list as well.
                 crate::acp::codex_threads::after_in_place_fork(
+=======
+                    Some(protocol_result.inherited_selection.to_json()),
+                    write_current,
+                )
+                .await;
+                drop(owners);
+                let sibling_id = sibling_id?;
+
+                // Fork mutates the sidebar in two ways the rest of the system
+                // never sees otherwise: the current row's title (`[Fork] …`) and
+                // external_id (→ S2) changed, and a brand-new sibling row now
+                // exists (external_id S1, PendingReview). Broadcast both on
+                // `conversation://changed` so every other client converges in
+                // real time instead of waiting for a manual refresh. A forked
+                // ask's sibling hangs off the same conversation, whose
+                // `child_count` (its sidebar chevron) just grew — re-broadcast
+                // it too.
+                crate::commands::conversations::emit_conversation_upsert(
+                    &emitter,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                     &db_conn,
                     conversation_id,
                     sibling_id,
                     mode == ForkMode::EditInPlace,
                 )
                 .await;
+                if let Ok(sibling) =
+                    crate::db::service::conversation_service::get_by_id(&db_conn, sibling_id)
+                        .await
+                {
+                    if let Some(parent_id) = sibling.parent_id {
+                        crate::commands::conversations::emit_conversation_upsert(
+                            &emitter, &db_conn, parent_id,
+                        )
+                        .await;
+                    }
+                }
 
                 Ok(ForkResultInfo {
                     forked_session_id,
@@ -4534,7 +5254,16 @@ impl ConnectionManager {
         conversation_id: i32,
         forked_session_id: String,
         original_session_id: String,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         mode: ForkMode,
+=======
+        // The selection the fork actually inherited (JSON
+        // `ConversationSelection`), read in the connection loop. The sibling
+        // always gets it — whichever path created it — and the re-pointed row
+        // gets it when `write_current` (the connection owns its selection).
+        inherited_selection: Option<String>,
+        write_current: bool,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
     ) -> Result<i32, AcpError> {
         use sea_orm::sea_query::Expr;
         use sea_orm::{ColumnTrait, QueryFilter};
@@ -4633,13 +5362,17 @@ impl ConnectionManager {
                         }
                     };
                     // The sibling keeps the original's sidebar routing (a forked
-                    // chat conversation must stay in the Chat group). `Delegate`
-                    // is unreachable here — children are never forked from the
-                    // UI — but the invariant `delegate ⟺ parent_id set` wins
-                    // over inheritance, so it degrades to `Regular`.
-                    let sibling_kind = match current.kind {
-                        ConversationKind::Delegate => ConversationKind::Regular,
-                        ref kind => kind.clone(),
+                    // chat conversation must stay in the Chat group, a forked
+                    // ask or check under the same conversation). `Delegate` is
+                    // unreachable here — children are never forked from the
+                    // UI — but a delegation is one tool call of its parent's,
+                    // which the sibling is not, so it degrades to a root
+                    // `Regular`.
+                    let (sibling_kind, sibling_parent_id) = match current.kind {
+                        ConversationKind::Delegate => (ConversationKind::Regular, None),
+                        ConversationKind::Ask => (ConversationKind::Ask, current.parent_id),
+                        ConversationKind::Check => (ConversationKind::Check, current.parent_id),
+                        ref kind => (kind.clone(), None),
                     };
                     // The sibling keeps the history this row SHOWED, which is
                     // the session the row held until now. That is normally the
@@ -4719,12 +5452,17 @@ impl ConnectionManager {
                     }
                     active.external_id = Set(Some(forked_session_id));
                     active.updated_at = Set(now);
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                     if clear_interruption {
                         active.turn_state = Set(None);
                     }
                     if mode == ForkMode::Branch {
                         active.critical = Set(false);
                         active.critical_stall = Set(true);
+=======
+                    if write_current && inherited_selection.is_some() {
+                        active.selector_state = Set(inherited_selection.clone());
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                     }
                     active.update(txn).await?;
 
@@ -4767,6 +5505,7 @@ impl ConnectionManager {
                         .one(txn)
                         .await?
                     {
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                         // An edit still marks the branch it preserved, whoever
                         // inserted the row: the lifecycle side copies the
                         // original's title, which is the edited conversation's
@@ -4795,6 +5534,20 @@ impl ConnectionManager {
                             adopted.update(txn).await?;
                         }
                         return Ok(adopted_id);
+=======
+                        // Adopted sibling: it copied whatever the column held
+                        // when the lifecycle path split it off, which may
+                        // predate the last pick — give it what the fork
+                        // really inherited.
+                        if let Some(sel) = inherited_selection.clone() {
+                            conversation::Entity::update_many()
+                                .col_expr(conversation::Column::SelectorState, Expr::value(sel))
+                                .filter(conversation::Column::Id.eq(existing.id))
+                                .exec(txn)
+                                .await?;
+                        }
+                        return Ok(existing.id);
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                     }
 
                     // INSERT sibling row preserving pre-fork (S1) history.
@@ -4809,8 +5562,13 @@ impl ConnectionManager {
                         kind: Set(sibling_kind),
                         model: Set(None),
                         git_branch: Set(git_branch),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                         external_id: Set(Some(preserved_session_id)),
                         parent_id: Set(None),
+=======
+                        external_id: Set(Some(original_session_id)),
+                        parent_id: Set(sibling_parent_id),
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                         parent_tool_use_id: Set(None),
                         delegation_call_id: Set(None),
                         message_count: Set(0),
@@ -4838,8 +5596,13 @@ impl ConnectionManager {
                         auto_resume_count: Set(0),
                         assistant_id: Set(None),
                         assistant_snapshot: Set(None),
+                        bot_uid: Set(None),
                         source: Set(source),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                         continued_from_id: Set(None),
+=======
+                        selector_state: Set(inherited_selection.clone()),
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                     };
                     let inserted = sibling.insert(txn).await?;
                     // The sibling keeps the pre-fork history under the
@@ -5493,11 +6256,48 @@ impl ConnectionManager {
     }
 
     pub async fn disconnect(&self, conn_id: &str) -> Result<(), AcpError> {
+        self.remove_connection(conn_id, None).await.map(|_| ())
+    }
+
+    /// Passive releases recheck the authoritative state while removing the
+    /// entry. A client can be one background frame behind, and a selected
+    /// sweep victim can have received a prompt in the meantime.
+    pub(crate) async fn release_idle(
+        &self,
+        conn_id: &str,
+        deadline: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, AcpError> {
+        self.remove_connection(conn_id, Some(deadline)).await
+    }
+
+    async fn remove_connection(
+        &self,
+        conn_id: &str,
+        idle_before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<bool, AcpError> {
         let removed = {
             // The map lock is held ACROSS the handoff into `draining`, and
             // readers take it in the same order, so an observer can never see
             // the connection in neither place.
             let mut connections = self.connections.lock().await;
+            if let (Some(deadline), Some(conn)) = (idle_before, connections.get(conn_id)) {
+                let Ok(state) = conn.state.try_read() else {
+                    return Ok(false);
+                };
+                // Closing an unclaimed tab may still cancel an unused handshake.
+                // A sweep selects connected sessions first and also rechecks
+                // its original inactivity deadline below.
+                if state.status == ConnectionStatus::Prompting
+                    || state.turn_in_flight
+                    || state.last_activity_at > deadline
+                    || teardown_blocker(&state, chrono::Utc::now(), |id| {
+                        connections.contains_key(id)
+                    })
+                    .is_some()
+                {
+                    return Ok(false);
+                }
+            }
             let removed = connections.remove(conn_id);
             if let Some(conn) = &removed {
                 self.park_draining(conn).await;
@@ -5513,7 +6313,7 @@ impl ConnectionManager {
             // did. Cancelled, it stops and drops the receiver instead.
             conn.handshake.cancel();
             let _ = conn.cmd_tx.send(ConnectionCommand::Disconnect).await;
-            Ok(())
+            Ok(true)
         } else {
             Err(AcpError::ConnectionNotFound(conn_id.into()))
         }
@@ -6057,7 +6857,7 @@ impl ConnectionManager {
                 if pid == 0 {
                     continue;
                 }
-                match kill_tree::blocking::kill_tree(pid) {
+                match crate::process_tree::blocking::kill_tree(pid) {
                     Ok(_) => {
                         tracing::info!(
                             "[ACP] disconnect_all backstop killed process tree pid={pid}"
@@ -6116,6 +6916,39 @@ impl ConnectionManager {
         result
     }
 
+    /// Whether any live connection bound to `conversation_id`, or running in
+    /// `folder_id`, has a turn going right now — prompted and not yet
+    /// complete. Either id may be absent; with both absent nothing matches.
+    /// Used by the work-task engine to hold an unattended merge off a task
+    /// whose session (or worktree) someone is still working in.
+    pub async fn has_turn_in_flight_for(
+        &self,
+        conversation_id: Option<i32>,
+        folder_id: Option<i32>,
+    ) -> bool {
+        if conversation_id.is_none() && folder_id.is_none() {
+            return false;
+        }
+        let states = {
+            let connections = self.connections.lock().await;
+            connections
+                .values()
+                .map(|connection| Arc::clone(&connection.state))
+                .collect::<Vec<_>>()
+        };
+        for state in states {
+            let state = state.read().await;
+            let bound = (conversation_id.is_some() && state.conversation_id == conversation_id)
+                || (folder_id.is_some() && state.folder_id == folder_id);
+            if bound
+                && (state.turn_in_flight || matches!(state.status, ConnectionStatus::Prompting))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Raw per-connection rows for the pet panel's active-session list.
     /// "Active" = the connection is currently `Prompting`, awaiting a
     /// permission, or in an `Error` state — the sessions a user would want to
@@ -6144,7 +6977,9 @@ impl ConnectionManager {
                 .pending_permission
                 .as_ref()
                 .map(crate::models::pet::PetPermissionSummary::from);
+            let ask = pet_ask(&state);
             let is_active = pending.is_some()
+                || ask.is_some()
                 || matches!(
                     state.status,
                     ConnectionStatus::Prompting | ConnectionStatus::Error
@@ -6160,6 +6995,7 @@ impl ConnectionManager {
                 title: String::new(),
                 status: state.status.clone(),
                 pending,
+                ask,
                 // Same reason as `title`: resolving a delegation child's parent
                 // needs the DB. Filled by `pet_list_active_sessions_core`.
                 parent: None,
@@ -6169,6 +7005,7 @@ impl ConnectionManager {
         out
     }
 
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
     /// Every live session's background activity, one value per conversation —
     /// the snapshot half of the `conversation://background` broadcast (see
     /// `acp::background_status`). Unbound connections are skipped, and two
@@ -6224,10 +7061,62 @@ impl ConnectionManager {
             {
                 out.push((conversation_id, kind));
             }
+=======
+    /// A glance at every live session (the assistants' `session_list` and
+    /// `overview`, plan 8.1): what waits on the owner — an approval, an
+    /// answer, a plan — and what runs. The handles are taken under the map
+    /// lock and each state is read after it is let go, so one busy session
+    /// holds up nobody.
+    pub async fn session_glances(&self) -> Vec<SessionGlance> {
+        let handles: Vec<(String, std::sync::Arc<tokio::sync::RwLock<crate::acp::SessionState>>)> = {
+            let connections = self.connections.lock().await;
+            connections
+                .iter()
+                .map(|(id, c)| (id.clone(), c.state.clone()))
+                .collect()
+        };
+        let mut out = Vec::with_capacity(handles.len());
+        for (id, state) in handles {
+            let s = state.read().await;
+            let wait = if let Some(p) = &s.pending_permission {
+                let title = p
+                    .tool_call
+                    .get("title")
+                    .and_then(|t| t.as_str())
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or("a tool call");
+                Some(SessionWait {
+                    kind: "permission",
+                    text: title.chars().take(200).collect(),
+                    since: p.created_at,
+                })
+            } else {
+                ask_wait(&s).map(|(kind, text, since)| SessionWait { kind, text, since })
+            };
+            let running = s.turn_in_flight || matches!(s.status, ConnectionStatus::Prompting);
+            out.push(SessionGlance {
+                connection_id: id,
+                conversation_id: s.conversation_id,
+                folder_id: s.folder_id,
+                agent_type: s.agent_type,
+                status: s.status.clone(),
+                personal_agent: s.personal_agent,
+                wait,
+                running,
+                turn_started_at: if running {
+                    s.pending_user_message_started_at
+                } else {
+                    None
+                },
+                last_activity_at: s.last_activity_at,
+            });
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         }
         out
     }
 
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
     /// Every live connection's state, cloned out from under the connections
     /// mutex so the caller reads each without holding it (the pending
     /// registry's once-a-second pass, `crate::pending::watch`).
@@ -6236,6 +7125,46 @@ impl ConnectionManager {
     ) -> Vec<std::sync::Arc<tokio::sync::RwLock<crate::acp::SessionState>>> {
         let connections = self.connections.lock().await;
         connections.values().map(|conn| conn.state.clone()).collect()
+=======
+    /// Install the database the selection persister writes to. Called once at
+    /// bootstrap (`lifecycle_subscriber_task`).
+    pub fn install_selection_db(&self, db: sea_orm::DatabaseConnection) {
+        self.selection.install_db(db);
+    }
+
+    /// Bind a connection to an existing conversation row so its selection is
+    /// persisted there before the first prompt links it (see
+    /// `acp::selection::SelectionPersister::bind`).
+    pub async fn bind_selection_conversation(
+        &self,
+        conn_id: &str,
+        row_id: i32,
+        stored_composer_mode_id: Option<String>,
+    ) -> Result<(), AcpError> {
+        let (state, emitter) = self
+            .get_state_and_emitter(conn_id)
+            .await
+            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+        self.selection
+            .bind(conn_id, &state, &emitter, row_id, stored_composer_mode_id)
+            .await
+    }
+
+    /// Record the composer's pending mode pick on a connection, without
+    /// talking to the agent (see `acp::selection::set_composer_mode`).
+    pub async fn set_composer_mode(
+        &self,
+        conn_id: &str,
+        mode_id: Option<String>,
+        initial: bool,
+    ) -> Result<bool, AcpError> {
+        let (state, emitter) = self
+            .get_state_and_emitter(conn_id)
+            .await
+            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+        crate::acp::selection::set_composer_mode(conn_id, &state, &emitter, mode_id, initial)
+            .await
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
     }
 
     /// Clone the `Arc<RwLock<SessionState>>` for a given connection id so the
@@ -6338,6 +7267,7 @@ impl ConnectionManager {
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
     ) -> Result<FeedbackItem, AcpError> {
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         self.submit_feedback_with_id(conn_id, text, blocks, None)
             .await
     }
@@ -6345,10 +7275,24 @@ impl ConnectionManager {
     /// As [`Self::submit_feedback`], recording the note under `note_id` (the
     /// sending client's message id) instead of a fresh one.
     pub async fn submit_feedback_with_id(
+=======
+        self.submit_feedback_for_turn(conn_id, text, blocks, None).await
+    }
+
+    /// [`Self::submit_feedback`] aimed at one turn: `expect_turns_completed`
+    /// is `SessionState.turns_completed` as the caller saw it while that
+    /// turn ran. Should another turn be running by the time the note goes
+    /// out — the one aimed at ended and the next began — it is answered
+    /// [`AcpError::NoActiveTurn`], the caller's reroute, at admission and
+    /// again where the connection takes the steer. Native channel only: the
+    /// pull path's note waits for whatever turn pulls it.
+    pub async fn submit_feedback_for_turn(
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         &self,
         conn_id: &str,
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         note_id: Option<String>,
     ) -> Result<FeedbackItem, AcpError> {
         self.submit_feedback_talking(
@@ -6379,6 +7323,10 @@ impl ConnectionManager {
         // (`strip_route_separator_from_prompt`): an insert now carries a talk
         // frame, and only codeg may write one.
         text.retain(|c| c != '\u{1e}');
+=======
+        expect_turns_completed: Option<u64>,
+    ) -> Result<FeedbackItem, AcpError> {
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(AcpError::InvalidFeedback("empty note".into()));
@@ -6426,11 +7374,17 @@ impl ConnectionManager {
                 state,
                 cmd_tx,
                 emitter,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                 note_id,
                 text,
                 blocks,
                 talk.frame.clone(),
                 talk.spoken,
+=======
+                text,
+                blocks,
+                expect_turns_completed,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             )
             .await;
         }
@@ -6507,9 +7461,14 @@ impl ConnectionManager {
         note_id: String,
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         talk_frame: Option<String>,
         spoken: bool,
     ) -> Result<(FeedbackItem, bool), AcpError> {
+=======
+        expect_turns_completed: Option<u64>,
+    ) -> Result<FeedbackItem, AcpError> {
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
         // Cheap pre-flight, NOT the authoritative check (that's the loop's
         // idle arm replying `NoActiveTurn`): skip the round-trip when no turn
         // is in flight at all. The counter read alongside it identifies WHICH
@@ -6527,6 +7486,10 @@ impl ConnectionManager {
             if s.pending_permission.is_some()
                 && crate::acp::registry::steering_waits_out_open_permission(s.agent_type)
             {
+                return Err(AcpError::NoActiveTurn);
+            }
+            // Not the turn the caller aimed at: it ended meanwhile.
+            if expect_turns_completed.is_some_and(|e| e != s.turns_completed) {
                 return Err(AcpError::NoActiveTurn);
             }
             s.turns_completed
@@ -6620,7 +7583,11 @@ impl ConnectionManager {
                 cmd_tx
                     .send(ConnectionCommand::Steer {
                         blocks: wire_blocks,
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
                         talk_frame,
+=======
+                        expect_turns_completed,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
                         reply: reply_tx,
                     })
                     .await
@@ -6820,7 +7787,7 @@ impl ConnectionManager {
         // A pending question that yields is withdrawn for this one; any other
         // pending question refuses it. Dropping a withdrawn entry's sender
         // resolves its waiter with an error, as a cancel does.
-        let withdrawn: Vec<String> = {
+        let withdrawn: Vec<(String, crate::acp::types::AnswerResolution)> = {
             let mut reg = self.pending_questions.lock().await;
             let held: Vec<(String, bool)> = reg
                 .iter()
@@ -6842,16 +7809,26 @@ impl ConnectionManager {
                     yields_to_newer,
                 },
             );
-            held.into_iter().map(|(id, _)| id).collect()
+            // Recorded as withdrawn under the map's lock, in the step that
+            // takes them out (see `answers`).
+            held.into_iter()
+                .map(|(id, _)| {
+                    let resolution = self.settled(&id);
+                    (id, resolution)
+                })
+                .collect()
         };
         #[cfg(test)]
         question_registration_test_gate::pause(conn_id).await;
         // Clear the withdrawn card before the new one goes up.
-        for id in withdrawn {
+        for (id, resolution) in withdrawn {
             emit_with_state(
                 &state,
                 &emitter,
-                AcpEvent::QuestionResolved { question_id: id },
+                AcpEvent::QuestionResolved {
+                    question_id: id,
+                    resolution: Some(resolution),
+                },
             )
             .await;
         }
@@ -6897,18 +7874,86 @@ impl ConnectionManager {
         state: &std::sync::Arc<tokio::sync::RwLock<crate::acp::SessionState>>,
         emitter: &EventEmitter,
     ) -> bool {
-        if self.pending_questions.lock().await.contains_key(question_id) {
-            return false;
-        }
+        let resolution = {
+            let reg = self.pending_questions.lock().await;
+            if reg.contains_key(question_id) {
+                return false;
+            }
+            self.settled(question_id)
+        };
         emit_with_state(
             state,
             emitter,
             AcpEvent::QuestionResolved {
                 question_id: question_id.to_string(),
+                resolution: Some(resolution),
             },
         )
         .await;
         true
+    }
+
+    /// How request `id` settled; a withdrawal is recorded when nothing was.
+    /// Call with the request's pending map locked.
+    fn settled(&self, id: &str) -> crate::acp::types::AnswerResolution {
+        let mut log = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = log.by_id.get(id) {
+            return r.clone();
+        }
+        let r = crate::acp::types::AnswerResolution::withdrawn();
+        log.record(id, r.clone());
+        r
+    }
+
+    /// Record how request `id` settled. Call with its pending map locked.
+    fn record_settled(&self, id: &str, resolution: crate::acp::types::AnswerResolution) {
+        self.answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(id, resolution);
+    }
+
+    /// How a question or plan approval settled, when the manager still
+    /// remembers it (7.3.1). `None`: still pending, or never seen here.
+    pub fn resolution_of(&self, request_id: &str) -> Option<crate::acp::types::AnswerResolution> {
+        self.answers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_id
+            .get(request_id)
+            .cloned()
+    }
+
+    /// Mark connection `conn_id` as answered for the owner by an assistant
+    /// (7.3.1), or not (`None`), and tell its windows.
+    pub async fn set_ask_delegate(
+        &self,
+        conn_id: &str,
+        delegate: Option<crate::acp::types::AskDelegate>,
+    ) {
+        if let Some((state, emitter)) = self.get_state_and_emitter(conn_id).await {
+            if state.read().await.ask_delegate == delegate {
+                return;
+            }
+            state.write().await.ask_delegate = delegate;
+            emit_with_state(&state, &emitter, AcpEvent::AskDelegate { delegate }).await;
+        }
+    }
+
+    /// A question or plan approval of `conn_id` the assistant was answering
+    /// is now the owner's: its windows notify them (7.3.1).
+    pub async fn ask_forwarded(&self, conn_id: &str, request_id: &str, kind: &str) {
+        if let Some((state, emitter)) = self.get_state_and_emitter(conn_id).await {
+            emit_with_state(
+                &state,
+                &emitter,
+                AcpEvent::AskForwarded {
+                    request_id: request_id.to_string(),
+                    kind: kind.to_string(),
+                },
+            )
+            .await;
+        }
     }
 
     /// Resolve a pending `ask_user_question` with the user's submission (from any
@@ -6924,13 +7969,53 @@ impl ConnectionManager {
         question_id: &str,
         answer: QuestionAnswer,
     ) -> Result<(), AcpError> {
+        // Already answered / canceled / gone elsewhere — idempotent success.
+        self.answer_question_from(
+            conn_id,
+            question_id,
+            answer,
+            crate::acp::types::AnswerOrigin::User,
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Answer a pending question as `origin` — the one point every answer
+    /// goes through (7.3.1). The first answer wins: the entry is taken out
+    /// and its resolution recorded in one step, so a later answer learns
+    /// whose took effect (`AlreadyAnswered`) instead of a bare success; one
+    /// to a request no longer there is `Withdrawn`. Routing uses the entry's
+    /// stored parent connection, so a stale `conn_id` can't misroute.
+    pub async fn answer_question_from(
+        &self,
+        conn_id: &str,
+        question_id: &str,
+        answer: QuestionAnswer,
+        origin: crate::acp::types::AnswerOrigin,
+    ) -> crate::acp::types::AnswerOutcome {
+        use crate::acp::types::{AnswerOutcome, AnswerResolution};
         let _ = conn_id;
-        let entry = self.pending_questions.lock().await.remove(question_id);
-        let Some(entry) = entry else {
-            // Already answered / canceled / gone elsewhere — idempotent success.
-            return Ok(());
+        let (entry, outcome, resolution) = {
+            let mut reg = self.pending_questions.lock().await;
+            let Some(entry) = reg.remove(question_id) else {
+                let earlier = self.resolution_of(question_id);
+                return match earlier {
+                    Some(r) if r.is_answer() => AnswerOutcome::AlreadyAnswered(r),
+                    _ => AnswerOutcome::Withdrawn,
+                };
+            };
+            let outcome = build_outcome(&entry.questions, &answer);
+            // The record is read back to people and assistants: a secret
+            // the owner typed is the executor's alone.
+            let recorded = crate::acp::question::redacted_outcome(&entry.questions, &answer);
+            let resolution = AnswerResolution {
+                answer: serde_json::to_value(&recorded).ok(),
+                origin: Some(origin),
+                at: chrono::Utc::now(),
+            };
+            self.record_settled(question_id, resolution.clone());
+            (entry, outcome, resolution)
         };
-        let outcome = build_outcome(&entry.questions, &answer);
         // Ignore a dropped receiver: the listener may have abandoned the wait
         // (peer-close) at the same instant; the resolved-event below still clears
         // the card.
@@ -6942,11 +8027,12 @@ impl ConnectionManager {
                 &emitter,
                 AcpEvent::QuestionResolved {
                     question_id: question_id.to_string(),
+                    resolution: Some(resolution.clone()),
                 },
             )
             .await;
         }
-        Ok(())
+        AnswerOutcome::Answered(resolution)
     }
 
     /// Cancel a pending `ask_user_question` — the companion's tool call was
@@ -6956,9 +8042,12 @@ impl ConnectionManager {
     /// the question was already answered / gone.
     pub async fn cancel_question(&self, conn_id: &str, question_id: &str) {
         let _ = conn_id;
-        let removed = self.pending_questions.lock().await.remove(question_id);
-        let Some(entry) = removed else {
-            return;
+        let (entry, resolution) = {
+            let mut reg = self.pending_questions.lock().await;
+            let Some(entry) = reg.remove(question_id) else {
+                return;
+            };
+            (entry, self.settled(question_id))
         };
         if let Some((state, emitter)) = self.get_state_and_emitter(&entry.parent_connection_id).await
         {
@@ -6967,6 +8056,7 @@ impl ConnectionManager {
                 &emitter,
                 AcpEvent::QuestionResolved {
                     question_id: question_id.to_string(),
+                    resolution: Some(resolution),
                 },
             )
             .await;
@@ -6985,17 +8075,20 @@ impl ConnectionManager {
         // Remove every entry for this parent under the lock (dropping their
         // senders unblocks the parked listeners), then emit outside the lock —
         // the registry mutex is never held across an await.
-        let drained: Vec<String> = {
+        let drained: Vec<(String, crate::acp::types::AnswerResolution)> = {
             let mut reg = self.pending_questions.lock().await;
             let ids: Vec<String> = reg
                 .iter()
                 .filter(|(_, e)| e.parent_connection_id == conn_id)
                 .map(|(id, _)| id.clone())
                 .collect();
-            for id in &ids {
-                reg.remove(id);
-            }
-            ids
+            ids.into_iter()
+                .map(|id| {
+                    reg.remove(&id);
+                    let r = self.settled(&id);
+                    (id, r)
+                })
+                .collect()
         };
         if drained.is_empty() {
             return;
@@ -7005,8 +8098,16 @@ impl ConnectionManager {
         // run_connection cleanup guard fires this sweep), so tolerate `None` — the
         // core removal above already ran and the frontend clears on disconnect.
         if let Some((state, emitter)) = self.get_state_and_emitter(conn_id).await {
-            for question_id in drained {
-                emit_with_state(&state, &emitter, AcpEvent::QuestionResolved { question_id }).await;
+            for (question_id, resolution) in drained {
+                emit_with_state(
+                    &state,
+                    &emitter,
+                    AcpEvent::QuestionResolved {
+                        question_id,
+                        resolution: Some(resolution),
+                    },
+                )
+                .await;
             }
         }
     }
@@ -7081,14 +8182,19 @@ impl ConnectionManager {
         state: &std::sync::Arc<tokio::sync::RwLock<crate::acp::SessionState>>,
         emitter: &EventEmitter,
     ) -> bool {
-        if self.pending_plan_approvals.lock().await.contains_key(approval_id) {
-            return false;
-        }
+        let resolution = {
+            let reg = self.pending_plan_approvals.lock().await;
+            if reg.contains_key(approval_id) {
+                return false;
+            }
+            self.settled(approval_id)
+        };
         emit_with_state(
             state,
             emitter,
             AcpEvent::PlanApprovalResolved {
                 approval_id: approval_id.to_string(),
+                resolution: Some(resolution),
             },
         )
         .await;
@@ -7108,11 +8214,44 @@ impl ConnectionManager {
         approval_id: &str,
         answer: PlanApprovalAnswer,
     ) -> Result<(), AcpError> {
+        // Already answered / canceled / gone elsewhere — idempotent success.
+        self.answer_plan_approval_from(
+            conn_id,
+            approval_id,
+            answer,
+            crate::acp::types::AnswerOrigin::User,
+        )
+        .await;
+        Ok(())
+    }
+
+    /// Answer a pending plan approval as `origin`: the one point every answer
+    /// goes through. As [`Self::answer_question_from`].
+    pub async fn answer_plan_approval_from(
+        &self,
+        conn_id: &str,
+        approval_id: &str,
+        answer: PlanApprovalAnswer,
+        origin: crate::acp::types::AnswerOrigin,
+    ) -> crate::acp::types::AnswerOutcome {
+        use crate::acp::types::{AnswerOutcome, AnswerResolution};
         let _ = conn_id;
-        let entry = self.pending_plan_approvals.lock().await.remove(approval_id);
-        let Some(entry) = entry else {
-            // Already answered / canceled / gone elsewhere — idempotent success.
-            return Ok(());
+        let (entry, resolution) = {
+            let mut reg = self.pending_plan_approvals.lock().await;
+            let Some(entry) = reg.remove(approval_id) else {
+                let earlier = self.resolution_of(approval_id);
+                return match earlier {
+                    Some(r) if r.is_answer() => AnswerOutcome::AlreadyAnswered(r),
+                    _ => AnswerOutcome::Withdrawn,
+                };
+            };
+            let resolution = AnswerResolution {
+                answer: serde_json::to_value(&answer).ok(),
+                origin: Some(origin),
+                at: chrono::Utc::now(),
+            };
+            self.record_settled(approval_id, resolution.clone());
+            (entry, resolution)
         };
         // Ignore a dropped receiver: the handler may have abandoned the wait
         // (teardown) at the same instant; the resolved event below still clears
@@ -7126,11 +8265,12 @@ impl ConnectionManager {
                 &emitter,
                 AcpEvent::PlanApprovalResolved {
                     approval_id: approval_id.to_string(),
+                    resolution: Some(resolution.clone()),
                 },
             )
             .await;
         }
-        Ok(())
+        AnswerOutcome::Answered(resolution)
     }
 
     /// Cancel every pending plan approval parked on a connection that is tearing
@@ -7139,17 +8279,20 @@ impl ConnectionManager {
     /// plan mode active, re-surfaces on reconnect); the `PlanApprovalResolved`
     /// broadcast clears the card. Mirrors [`Self::cancel_questions_by_parent`].
     pub async fn cancel_plan_approvals_by_parent(&self, conn_id: &str) {
-        let drained: Vec<String> = {
+        let drained: Vec<(String, crate::acp::types::AnswerResolution)> = {
             let mut reg = self.pending_plan_approvals.lock().await;
             let ids: Vec<String> = reg
                 .iter()
                 .filter(|(_, e)| e.parent_connection_id == conn_id)
                 .map(|(id, _)| id.clone())
                 .collect();
-            for id in &ids {
-                reg.remove(id);
-            }
-            ids
+            ids.into_iter()
+                .map(|id| {
+                    reg.remove(&id);
+                    let r = self.settled(&id);
+                    (id, r)
+                })
+                .collect()
         };
         if drained.is_empty() {
             return;
@@ -7157,9 +8300,16 @@ impl ConnectionManager {
         // Best-effort card clear: the connection may already be out of the map
         // (disconnect removes it before this sweep), so tolerate `None`.
         if let Some((state, emitter)) = self.get_state_and_emitter(conn_id).await {
-            for approval_id in drained {
-                emit_with_state(&state, &emitter, AcpEvent::PlanApprovalResolved { approval_id })
-                    .await;
+            for (approval_id, resolution) in drained {
+                emit_with_state(
+                    &state,
+                    &emitter,
+                    AcpEvent::PlanApprovalResolved {
+                        approval_id,
+                        resolution: Some(resolution),
+                    },
+                )
+                .await;
             }
         }
     }
@@ -7528,6 +8678,38 @@ impl ConnectionManager {
 /// includes the git credential helper — without it, delegated subagents
 /// fail any git command that depends on the codeg-injected helper.
 /// The internal suffix carrying an assistant brief, if there is one.
+/// The question or plan approval a session waits on: its kind (`question`
+/// or `plan`), the first question or the plan's first line, and since when.
+fn ask_wait(
+    s: &crate::acp::SessionState,
+) -> Option<(&'static str, String, chrono::DateTime<chrono::Utc>)> {
+    if let Some(q) = &s.pending_question {
+        let text = q
+            .questions
+            .first()
+            .map(|x| x.question.chars().take(200).collect())
+            .unwrap_or_default();
+        return Some(("question", text, q.created_at));
+    }
+    s.pending_plan_approval.as_ref().map(|p| {
+        let text = p
+            .plan_markdown
+            .lines()
+            .map(|l| l.trim().trim_start_matches('#').trim())
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect();
+        ("plan", text, p.created_at)
+    })
+}
+
+/// [`ask_wait`] as the pet panel shows it (18 #2).
+fn pet_ask(s: &crate::acp::SessionState) -> Option<crate::models::pet::PetAsk> {
+    ask_wait(s).map(|(kind, text, _)| crate::models::pet::PetAsk { kind, text })
+}
+
 fn brief_suffix(brief: Option<String>) -> Vec<PromptInputBlock> {
     brief
         .map(|text| vec![PromptInputBlock::Text { text }])
@@ -7896,6 +9078,20 @@ impl SessionQuestionAccess for ConnectionManagerQuestionLookup {
         self.manager
             .cancel_questions_by_parent(parent_connection_id)
             .await
+    }
+
+    async fn cancel_turn(&self, connection_id: &str) {
+        // The database the lifecycle installed at bootstrap; there is no other
+        // way to reach it from inside a connection.
+        let Some(db) = self.manager.selection.db().cloned() else {
+            tracing::warn!(
+                "[ACP] cannot stop the turn conn={connection_id}: no database installed"
+            );
+            return;
+        };
+        if let Err(e) = self.manager.cancel(&db, connection_id).await {
+            tracing::warn!("[ACP] stopping the turn failed conn={connection_id}: {e}");
+        }
     }
 }
 
@@ -8601,7 +9797,7 @@ mod tests {
         }
         // Bail-out path still reaps the tree, so a failing test can't leave a
         // `sleep` behind for 30s.
-        let _ = kill_tree::blocking::kill_tree(child.id());
+        let _ = crate::process_tree::blocking::kill_tree(child.id());
         let _ = child.wait();
         panic!("grandchild never recorded its pid");
     }
@@ -9190,7 +10386,7 @@ mod tests {
             "backstop killed a tree whose pid the driver had already cleared"
         );
 
-        let _ = kill_tree::blocking::kill_tree(child.id());
+        let _ = crate::process_tree::blocking::kill_tree(child.id());
         let _ = child.wait();
     }
 
@@ -9446,7 +10642,7 @@ mod tests {
             signal: "SIGKILL".to_string(),
             ..Default::default()
         };
-        let _ = kill_tree::blocking::kill_tree_with_config(child.id(), &config);
+        let _ = crate::process_tree::blocking::kill_tree_with_config(child.id(), &config);
         let _ = child.wait();
         panic!("grandchild never recorded its pid");
     }
@@ -10103,11 +11299,13 @@ mod tests {
                     parent_tool_use_id: "pt-brief".into(),
                     delegation_call_id: "call-brief".into(),
                     assistant: Some(AssistantLink {
-                        id: 3,
+                        id: Some(3),
+                        bot_uid: None,
                         snapshot: crate::models::AssistantRunSnapshot {
                             name: "Reviewer".into(),
                             agent_options: Default::default(),
                             instructions: "Cite lines.".into(),
+                            avatar: None,
                         },
                     }),
                 }),
@@ -10145,12 +11343,11 @@ mod tests {
         assert_eq!(row.title.as_deref(), Some("Review the diff"));
         assert_eq!(row.assistant_id, Some(3));
         assert_eq!(row.assistant_name.as_deref(), Some("Reviewer"));
-        let (assistant_id, snapshot) =
+        let snapshot =
             crate::db::service::conversation_service::get_assistant_run(&db.conn, child_id)
                 .await
                 .unwrap()
                 .expect("assistant run recorded");
-        assert_eq!(assistant_id, 3);
         assert_eq!(
             snapshot.expect("snapshot readable").instructions,
             "Cite lines."
@@ -10923,6 +12120,7 @@ mod tests {
                 let _ = reply.send(Ok(crate::acp::types::ForkProtocolResult {
                     forked_session_id: "session-S2".into(),
                     original_session_id: "session-S1".into(),
+                    inherited_selection: Default::default(),
                 }));
             }
             rx // keep the receiver alive
@@ -11009,6 +12207,8 @@ mod tests {
                 user_message: None,
                 talk: PromptTalk::default(),
                 internal_suffix: Vec::new(),
+                reply_token: None,
+                receipt: None,
             })
             .await
             .unwrap();
@@ -11023,6 +12223,9 @@ mod tests {
             None,
             PromptTalk::default(),
             Vec::new(),
+            None,
+            None,
+            None,
         );
         let res = tokio::time::timeout(std::time::Duration::from_millis(50), fut).await;
         assert!(
@@ -11038,6 +12241,90 @@ mod tests {
                 .turn_in_flight,
             "the gate must NOT be set while blocked on channel capacity (cancellation-safe)"
         );
+    }
+
+    /// A session cut for an edited message takes that message and nothing
+    /// else (`RewindHold`): another prompt is busy, the edited one is admitted
+    /// and releases the hold.
+    #[tokio::test]
+    async fn a_rewind_hold_admits_only_the_edited_message() {
+        let mgr = ConnectionManager::new();
+        let conn_id = "conn-hold";
+        let _rx = insert_live_connection(&mgr, conn_id, AgentType::ClaudeCode, None).await;
+        let state = mgr.get_state(conn_id).await.unwrap();
+        state.write().await.rewind_hold = Some(crate::acp::rewind::RewindHold::new(
+            "optimistic-edit".into(),
+        ));
+        let prompt = |id: Option<&str>| {
+            (
+                vec![PromptInputBlock::Text { text: "x".into() }],
+                id.map(|id| (id.to_string(), Vec::new())),
+            )
+        };
+
+        let (blocks, user) = prompt(Some("optimistic-other"));
+        let other = mgr
+            .send_prompt_inner(conn_id, blocks, user, Vec::new(), None, None, None)
+            .await;
+        assert!(matches!(other, Err(AcpError::TurnInProgress)));
+        let (blocks, user) = prompt(None);
+        let anonymous = mgr
+            .send_prompt_inner(conn_id, blocks, user, Vec::new(), None, None, None)
+            .await;
+        assert!(matches!(anonymous, Err(AcpError::TurnInProgress)));
+        assert!(!state.read().await.turn_in_flight);
+
+        let (blocks, user) = prompt(Some("optimistic-edit"));
+        mgr.send_prompt_inner(conn_id, blocks, user, Vec::new(), None, None, None)
+            .await
+            .expect("the edited message is admitted");
+        let s = state.read().await;
+        assert!(s.turn_in_flight);
+        assert!(s.rewind_hold.is_none());
+    }
+
+    /// An edited message whose rewind cannot even be asked for (here: the
+    /// agent does not offer it) fails before any side effect — no turn, no
+    /// hold, no prompt on the wire.
+    #[tokio::test]
+    async fn an_edited_message_the_agent_cannot_rewind_sends_nothing() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/rw-none").await;
+        let mgr = ConnectionManager::new();
+        let conn_id = "conn-rw-none";
+        let mut cmd_rx = insert_live_connection(
+            &mgr,
+            conn_id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/rw-none")),
+        )
+        .await;
+
+        let err = mgr
+            .send_prompt_linked_rewinding(
+                &db,
+                conn_id,
+                vec![PromptInputBlock::Text {
+                    text: "edited".into(),
+                }],
+                Some(folder_id),
+                None,
+                Some("optimistic-edit".to_string()),
+                crate::acp::rewind::RewindTarget {
+                    agent_message_id: "u2".into(),
+                    text: "original".into(),
+                },
+            )
+            .await
+            .expect_err("no rewind, no send");
+        assert!(!matches!(err, AcpError::RewindRefused(_)));
+        let state = mgr.get_state(conn_id).await.unwrap();
+        let s = state.read().await;
+        assert!(!s.turn_in_flight);
+        assert!(s.rewind_hold.is_none());
+        drop(s);
+        assert!(drain_prompt_user_messages(&mut cmd_rx).is_empty());
     }
 
     #[tokio::test]
@@ -12788,6 +14075,7 @@ mod tests {
     }
 
     #[tokio::test]
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
     async fn sweep_idle_skips_a_pending_question() {
         use crate::acp::question::PendingQuestionState;
         let mgr = ConnectionManager::new();
@@ -12795,10 +14083,20 @@ mod tests {
             &mgr,
             "asking",
             AgentType::ClaudeCode,
+=======
+    async fn passive_release_rechecks_an_antigravity_task_while_explicit_disconnect_still_stops_it()
+    {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(
+            &mgr,
+            "agy",
+            AgentType::Antigravity,
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
             None,
             EventEmitter::Noop,
         )
         .await;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/manager.rs
         backdate_last_activity(&mgr, "asking", 6 * 3600).await;
         {
             let state = mgr.get_state("asking").await.unwrap();
@@ -12811,6 +14109,30 @@ mod tests {
         let n = mgr.sweep_idle(Duration::from_secs(300)).await;
         assert_eq!(n, 0, "a question waiting for the user is never swept");
         assert!(mgr.connections.lock().await.contains_key("asking"));
+=======
+        let state = mgr.get_state("agy").await.unwrap();
+        backdate_last_activity(&mgr, "agy", 600).await;
+        state.write().await.antigravity_reconcile_at = Some(chrono::Utc::now());
+        assert!(!mgr.release_idle("agy", chrono::Utc::now()).await.unwrap());
+        assert_eq!(mgr.sweep_idle(Duration::from_secs(180)).await, 0);
+        {
+            let mut state = state.write().await;
+            state.antigravity_reconcile_at = None;
+            state.background_outstanding = 1;
+            state.background_activity_at = Some(chrono::Utc::now());
+        }
+        assert!(!mgr.release_idle("agy", chrono::Utc::now()).await.unwrap());
+        mgr.disconnect("agy").await.unwrap();
+        assert!(mgr.get_state("agy").await.is_none());
+
+        insert_fake_connection(
+            &mgr, "opening", AgentType::Antigravity, None, EventEmitter::Noop,
+        )
+        .await;
+        let opening = mgr.get_state("opening").await.unwrap();
+        opening.write().await.status = ConnectionStatus::Connecting;
+        assert!(mgr.release_idle("opening", chrono::Utc::now()).await.unwrap());
+>>>>>>> upstream/main:src-tauri/src/acp/manager.rs
     }
 
     #[tokio::test]
@@ -12872,6 +14194,7 @@ mod tests {
                 .apply_event(&crate::acp::types::AcpEvent::RemoteControl {
                     remote_control: Some(crate::acp::types::RemoteControlInfo {
                         session_url: Some("https://claude.ai/code/session_01".into()),
+                        at_startup: false,
                     }),
                 });
         }
@@ -12898,6 +14221,39 @@ mod tests {
         backdate_last_activity(&mgr, "remote", 600).await;
         let n = mgr.sweep_idle(Duration::from_secs(300)).await;
         assert_eq!(n, 1, "Remote Control off no longer exempts the sweep");
+    }
+
+    /// Remote Control that started with the session on its own
+    /// (claude-agent-acp 0.113.0, `remoteControlAtStartup` or a rollout) was
+    /// not handed over by the user, so it does not keep the connection up.
+    #[tokio::test]
+    async fn sweep_idle_reaps_remote_control_started_with_the_session() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(
+            &mgr,
+            "startup",
+            AgentType::ClaudeCode,
+            None,
+            EventEmitter::Noop,
+        )
+        .await;
+        {
+            let state = mgr.get_state("startup").await.unwrap();
+            let mut state = state.write().await;
+            state.apply_event(&crate::acp::types::AcpEvent::RemoteControl {
+                remote_control: Some(crate::acp::types::RemoteControlInfo {
+                    session_url: Some("https://claude.ai/code/session_01".into()),
+                    at_startup: true,
+                }),
+            });
+            assert!(
+                teardown_blocker(&state, chrono::Utc::now(), |_| false).is_none(),
+                "nor does it block a move"
+            );
+        }
+        backdate_last_activity(&mgr, "startup", 600).await;
+        let n = mgr.sweep_idle(Duration::from_secs(300)).await;
+        assert_eq!(n, 1, "Remote Control started with the session is swept");
     }
 
     /// An async delegation outlives the turn that started it, so its parent
@@ -13393,6 +14749,7 @@ mod tests {
                     let _ = reply.send(Ok(crate::acp::types::ForkProtocolResult {
                         forked_session_id: forked.clone(),
                         original_session_id: original.clone(),
+                        inherited_selection: Default::default(),
                     }));
                     return fork_point;
                 }
@@ -14358,6 +15715,7 @@ mod tests {
                     let _ = reply.send(Ok(crate::acp::types::ForkProtocolResult {
                         forked_session_id: "session-S2".to_string(),
                         original_session_id: "session-S1".to_string(),
+                        inherited_selection: Default::default(),
                     }));
                     return;
                 }
@@ -16638,6 +17996,42 @@ mod tests {
         })
     }
 
+    /// A steer aimed at a turn that is over by the time it is admitted —
+    /// the next is running — is refused before anything goes to the loop,
+    /// and carries the turn it is aimed at to the loop when admitted.
+    #[tokio::test]
+    async fn a_steer_for_a_turn_that_ended_is_refused_at_admission() {
+        let mgr = ConnectionManager::new();
+        let mut rx = mgr
+            .insert_test_connection_live("c1", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        mark_native_steering_ready(&mgr, "c1").await;
+        mgr.get_state("c1").await.unwrap().write().await.turns_completed = 4;
+        let err = mgr
+            .submit_feedback_for_turn("c1", "for the turn before".into(), None, Some(3))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AcpError::NoActiveTurn));
+        assert!(rx.try_recv().is_err(), "nothing went to the loop");
+        let taken = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(ConnectionCommand::Steer {
+                    expect_turns_completed,
+                    reply,
+                    ..
+                }) => {
+                    let _ = reply.send(Ok(SteerOutcome::Injected));
+                    expect_turns_completed
+                }
+                _ => panic!("expected a Steer command"),
+            }
+        });
+        mgr.submit_feedback_for_turn("c1", "for this turn".into(), None, Some(4))
+            .await
+            .unwrap();
+        assert_eq!(taken.await.unwrap(), Some(4), "the loop checks it again");
+    }
+
     /// [`answer_steer`] for a test that submits more than once: answers `n`
     /// Steer commands with the same outcome. The loop is what makes concurrent
     /// submits resolvable — each waits on its own reply channel, so a
@@ -16995,6 +18389,7 @@ mod tests {
             s.turns_completed
         };
         state.write().await.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),

@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
+import type { PromptRewindTarget } from "@/lib/api"
 import {
   useAcpActions,
   useConnectionStore,
@@ -92,6 +93,7 @@ export interface UseConnectionReturn {
   connectError: ConnectErrorInfo | null
   promptCapabilities: PromptCapabilitiesInfo
   supportsFork: boolean
+<<<<<<< HEAD
   /** See `ConnectionState.forkStrictPoint`. */
   forkStrictPoint: boolean
   /** See `ConnectionState.forkWhileRunning`. */
@@ -102,7 +104,16 @@ export interface UseConnectionReturn {
   /** The predicted next prompt for the empty composer, or null (see
    *  `ConnectionState.promptSuggestion`). */
   promptSuggestion: PromptSuggestionInfo | null
+=======
+  /** See `ConnectionState.supportsRewind`. */
+  supportsRewind: boolean
+>>>>>>> upstream/main
   selectorsReady: boolean
+  /** The composer's pending mode pick recorded on this connection (see
+   *  `ConnectionState.composerModeId`), or `null`. */
+  composerModeId: string | null
+  /** True while a draft's first send is being admitted: selectors disabled. */
+  selectorsLocked: boolean
   hasCachedSelectors: boolean
   sessionId: string | null
   /** The working directory the live connection was established with (null when
@@ -188,11 +199,15 @@ export interface UseConnectionReturn {
     conversationId?: number,
     options?: ConnectOptions
   ) => Promise<void>
+<<<<<<< HEAD
   disconnect: () => Promise<void>
   /** Let go of the connection because this surface went away (tab closed,
    *  preview replaced). The backend keeps a recently viewed session warm;
    *  see `AcpActionsValue.release`. */
   release: () => Promise<void>
+=======
+  disconnect: (onlyIfIdle?: boolean) => Promise<void>
+>>>>>>> upstream/main
   /** Restart the session (disconnect + resume same sessionId) so it picks up
    *  current agent/model settings. Returns `true` if it actually restarted,
    *  `false` on a no-op (viewer / delegation child / no connection). */
@@ -205,17 +220,34 @@ export interface UseConnectionReturn {
       folderId?: number | null
       conversationId?: number | null
       clientMessageId?: string | null
+<<<<<<< HEAD
       unlinked?: boolean
       /** Said in Talk (see `acpPrompt`). */
       spoken?: boolean
     }
   ) => Promise<PromptAccepted>
+=======
+      rewind?: PromptRewindTarget | null
+    }
+  ) => Promise<boolean>
+>>>>>>> upstream/main
   setMode: (modeId: string) => Promise<void>
   setConfigOption: (
     configId: string,
     valueId: string,
+<<<<<<< HEAD
     opts?: { remember?: boolean }
   ) => Promise<void>
+=======
+    opts?: { saveAsDefault?: boolean }
+  ) => Promise<void>
+  setComposerMode: (
+    modeId: string | null,
+    opts?: { initial?: boolean }
+  ) => Promise<boolean>
+  beginFirstSend: () => number
+  releaseFirstSend: (token: number) => void
+>>>>>>> upstream/main
   cancel: () => Promise<void>
   respondPermission: (requestId: string, optionId: string) => Promise<void>
   answerQuestion: (questionId: string, answer: QuestionAnswer) => Promise<void>
@@ -372,11 +404,17 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const promptCapabilities =
     connection?.promptCapabilities ?? DEFAULT_PROMPT_CAPABILITIES
   const supportsFork = connection?.supportsFork ?? false
+<<<<<<< HEAD
   const forkStrictPoint = connection?.forkStrictPoint ?? false
   const forkWhileRunning = connection?.forkWhileRunning ?? false
   const sideQuestionSupported = connection?.sideQuestion ?? false
   const promptSuggestion = connection?.promptSuggestion ?? null
+=======
+  const supportsRewind = connection?.supportsRewind ?? false
+>>>>>>> upstream/main
   const selectorsReady = connection?.selectorsReady ?? false
+  const composerModeId = connection?.composerModeId ?? null
+  const selectorsLocked = connection?.selectorsLocked ?? false
   const sessionId = connection?.sessionId ?? null
   const cached = connection?.agentType
     ? getCachedSelectors(connection.agentType)
@@ -453,9 +491,13 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   // Drops `actions.disconnect`'s teardown-confirmed flag: this hook's callers
   // are closing a surface, and only a caller that reports a restart back to the
   // user (see `reapplyConfig`) has anything to do with that answer.
-  const disconnect = useCallback(async () => {
-    await actions.disconnect(contextKey)
-  }, [actions, contextKey])
+  const disconnect = useCallback(
+    async (onlyIfIdle?: boolean) => {
+      if (onlyIfIdle) await actions.disconnectIfIdle(contextKey)
+      else await actions.disconnect(contextKey)
+    },
+    [actions, contextKey]
+  )
 
   const release = useCallback(async () => {
     await actions.release(contextKey)
@@ -468,8 +510,12 @@ export function useConnection(contextKey: string): UseConnectionReturn {
         folderId?: number | null
         conversationId?: number | null
         clientMessageId?: string | null
+<<<<<<< HEAD
         unlinked?: boolean
         spoken?: boolean
+=======
+        rewind?: PromptRewindTarget | null
+>>>>>>> upstream/main
       }
     ) => actions.sendPrompt(contextKey, blocks, opts),
     [actions, contextKey]
@@ -481,10 +527,31 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   )
 
   const setConfigOption = useCallback(
+<<<<<<< HEAD
     (configId: string, valueId: string, opts?: { remember?: boolean }) =>
       opts === undefined
         ? actions.setConfigOption(contextKey, configId, valueId)
         : actions.setConfigOption(contextKey, configId, valueId, opts),
+=======
+    (configId: string, valueId: string, opts?: { saveAsDefault?: boolean }) =>
+      actions.setConfigOption(contextKey, configId, valueId, opts),
+    [actions, contextKey]
+  )
+
+  const setComposerMode = useCallback(
+    (modeId: string | null, opts?: { initial?: boolean }) =>
+      actions.setComposerMode(contextKey, modeId, opts),
+    [actions, contextKey]
+  )
+
+  const beginFirstSend = useCallback(
+    () => actions.beginFirstSend(contextKey),
+    [actions, contextKey]
+  )
+
+  const releaseFirstSend = useCallback(
+    (token: number) => actions.releaseFirstSend(contextKey, token),
+>>>>>>> upstream/main
     [actions, contextKey]
   )
 
@@ -528,11 +595,17 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       connectError,
       promptCapabilities,
       supportsFork,
+<<<<<<< HEAD
       forkStrictPoint,
       forkWhileRunning,
       sideQuestionSupported,
       promptSuggestion,
+=======
+      supportsRewind,
+>>>>>>> upstream/main
       selectorsReady,
+      composerModeId,
+      selectorsLocked,
       hasCachedSelectors,
       sessionId,
       connectedWorkingDir,
@@ -573,6 +646,9 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       sendPrompt,
       setMode,
       setConfigOption,
+      setComposerMode,
+      beginFirstSend,
+      releaseFirstSend,
       cancel,
       respondPermission,
       answerQuestion,
@@ -589,11 +665,17 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       connectError,
       promptCapabilities,
       supportsFork,
+<<<<<<< HEAD
       forkStrictPoint,
       forkWhileRunning,
       sideQuestionSupported,
       promptSuggestion,
+=======
+      supportsRewind,
+>>>>>>> upstream/main
       selectorsReady,
+      composerModeId,
+      selectorsLocked,
       hasCachedSelectors,
       sessionId,
       connectedWorkingDir,
@@ -634,6 +716,9 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       sendPrompt,
       setMode,
       setConfigOption,
+      setComposerMode,
+      beginFirstSend,
+      releaseFirstSend,
       cancel,
       respondPermission,
       answerQuestion,

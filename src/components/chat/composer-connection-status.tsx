@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState, useSyncExternalStore } from "react"
+import { useCallback, useRef, useState, useSyncExternalStore } from "react"
 import { getAgentLabel } from "@/lib/custom-agents"
 import {
   HeartHandshake,
@@ -24,11 +24,15 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover"
 import { isConnectionBusy } from "@/lib/connection-teardown"
+<<<<<<< HEAD
 import {
   backgroundTaskCount,
   isAwaitingBackground,
 } from "@/lib/background-idle"
 import { useAttachPhaseLabel } from "@/hooks/use-attach-phase-label"
+=======
+import { connRenderEqual } from "@/hooks/use-connection"
+>>>>>>> upstream/main
 import { cn } from "@/lib/utils"
 
 // Connection-only states. The session "prompting" state is intentionally
@@ -109,9 +113,34 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
     },
     [store, tabId]
   )
+<<<<<<< HEAD
   // Render-stable: a streamed token or an accepted envelope changes the
   // store's entry but nothing shown here.
   const conn = useRenderedConnection(tabId)
+=======
+  // The connection as last drawn, kept while only what streams through it
+  // changes (`connRenderEqual`, as `useConnection` does): the connection is a
+  // new object on every event of a streaming reply, and nothing this reads
+  // moves with them — taken whole, it drew the heart and its popover again
+  // some forty times a second.
+  const drawnRef = useRef<{
+    key: string | null
+    conn: ReturnType<typeof store.getConnection>
+  }>({ key: tabId, conn: undefined })
+  const getConnSnapshot = useCallback(() => {
+    const raw = tabId ? store.getConnection(tabId) : undefined
+    const drawn = drawnRef.current
+    if (drawn.key === tabId && connRenderEqual(drawn.conn ?? null, raw ?? null))
+      return drawn.conn
+    drawnRef.current = { key: tabId, conn: raw }
+    return raw
+  }, [store, tabId])
+  const conn = useSyncExternalStore(
+    subscribeConn,
+    getConnSnapshot,
+    getConnSnapshot
+  )
+>>>>>>> upstream/main
   // A `connect()` in flight has no store entry yet — the backend call that
   // creates one only returns once the agent has spawned and resumed the
   // session. Without this the whole (often multi-second) establishment showed

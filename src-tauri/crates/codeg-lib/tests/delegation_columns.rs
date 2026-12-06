@@ -57,8 +57,13 @@ async fn delegation_columns_round_trip() {
         auto_resume_count: Set(0),
         assistant_id: Set(None),
         assistant_snapshot: Set(None),
+        bot_uid: Set(None),
         source: Set(None),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/tests/delegation_columns.rs
         continued_from_id: Set(None),
+=======
+        selector_state: Set(None),
+>>>>>>> upstream/main:src-tauri/tests/delegation_columns.rs
     };
     let inserted = active.insert(&db.conn).await.expect("insert");
     let id = inserted.id;

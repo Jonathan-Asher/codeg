@@ -52,6 +52,9 @@ pub mod clipboard;
 pub mod codex_catalog;
 /// The ✨ commit message generator (both runtimes).
 pub mod commit_message;
+/// The ✨ pull request title and description generator of a task's delivery
+/// (both runtimes).
+pub mod pr_text;
 /// Computer use: sharing windows, the helper, the agent reads — the desktop
 /// app's, and codeg-server's where it is let share the screen it runs on.
 pub mod computer;
@@ -97,6 +100,9 @@ pub mod harness;
 /// Installing MCP servers from Harness, and the record of what was installed
 /// (both runtimes).
 pub mod harness_mcp;
+/// Installing plugins from Harness, updating, switching and repairing them
+/// (both runtimes).
+pub mod harness_plugins;
 /// Installing skills from Harness through the skills engine (both
 /// runtimes).
 pub mod harness_skills;
@@ -122,8 +128,13 @@ pub mod office_tools;
 /// runtimes).
 pub mod opencode_credentials;
 pub mod open_in;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/commands/mod.rs
 /// `stat_paths`: existence, kind, size and mtime for a batch of paths.
 pub mod path_stat;
+=======
+/// The personal agent's page (both runtimes).
+pub mod personal_agent;
+>>>>>>> upstream/main:src-tauri/src/commands/mod.rs
 #[cfg(feature = "tauri-runtime")]
 pub mod notification;
 /// What a pending item's macOS notification answers, and when it is stale.

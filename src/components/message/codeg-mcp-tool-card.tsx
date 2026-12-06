@@ -41,14 +41,17 @@ import {
 } from "@/lib/codeg-mcp-tool"
 import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
 import { MessageResponse } from "@/components/ai-elements/message"
-import { Shimmer } from "@/components/ai-elements/shimmer"
 import {
   RowChevron,
   RowFigure,
 } from "@/components/message/activity/activity-row"
 import { StatusFigure } from "@/components/message/activity/step-visuals"
 import { StatusBadge } from "@/components/message/delegation-status-badge"
+<<<<<<< HEAD
 import { detectTextDirection } from "@/lib/text-direction"
+=======
+import { ShimmerText } from "@/components/ui/shimmer-text"
+>>>>>>> upstream/main
 
 interface Props {
   /** Canonical tool name — selects the label, icon and argument to state. */
@@ -201,15 +204,16 @@ export function CodegMcpToolCard({
     // label is in the light ink of the delegation checks it sits among.
     <>
       <span className="flex min-w-0 items-start gap-1">
-        <span
+        <ShimmerText
+          active={isRunning}
           title={label}
           className={cn(
             "min-w-0 truncate font-medium",
-            isRunning ? "activity-shimmer" : "text-muted-foreground"
+            !isRunning && "text-muted-foreground"
           )}
         >
           {label}
-        </span>
+        </ShimmerText>
         {expandable ? <RowChevron open={expanded} /> : null}
       </span>
       {isError ? (
@@ -226,17 +230,16 @@ export function CodegMcpToolCard({
           isError ? "text-destructive" : "text-muted-foreground"
         )}
       />
-      <span
-        title={label}
-        className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
-      >
-        {isRunning ? (
-          <Shimmer as="span" duration={1} shineColor="var(--primary)">
-            {label}
-          </Shimmer>
-        ) : (
-          label
-        )}
+      {/* The label as wide as its words, in the room it fills: a running
+          label's light crosses its box. */}
+      <span className="flex min-w-0 flex-1">
+        <ShimmerText
+          active={isRunning}
+          title={label}
+          className="min-w-0 truncate text-xs font-medium text-foreground"
+        >
+          {label}
+        </ShimmerText>
       </span>
       <StatusBadge status={model.status} />
       {expandable &&

@@ -893,6 +893,7 @@ where
             );
         }
     }
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/web/event_bridge.rs
 
     // Same idea for "waiting on the user": the per-connection stream above only
     // reaches clients attached to this connection, and a blocked session is
@@ -907,10 +908,30 @@ where
     }
     for change in background_changes {
         emit_event(emitter, CONVERSATION_BACKGROUND_EVENT, change);
+=======
+    // A session's request raised or answered: every client's activity panel
+    // reads its rows again (7.5) — the per-connection stream above reaches
+    // only clients attached to this one.
+    if matches!(
+        &envelope_arc.payload,
+        AcpEvent::PermissionRequest { .. }
+            | AcpEvent::PermissionResolved { .. }
+            | AcpEvent::QuestionRequest { .. }
+            | AcpEvent::QuestionResolved { .. }
+            | AcpEvent::PlanApprovalRequest { .. }
+            | AcpEvent::PlanApprovalResolved { .. }
+    ) {
+        emit_event(
+            emitter,
+            ACTIVITY_ASKS_EVENT,
+            serde_json::json!({ "connection_id": envelope_arc.connection_id }),
+        );
+>>>>>>> upstream/main:src-tauri/src/web/event_bridge.rs
     }
     true
 }
 
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/web/event_bridge.rs
 /// Announce a background-status change that no event caused: an async-task
 /// row aging out of the keep-alive window is the case in practice. Called on
 /// a timer (the transcript watcher's poll, the idle sweep). A read lock first,
@@ -950,6 +971,11 @@ fn attention_transition(
     let changed = before.1 != kind || (before.0 != Some(id) && kind.is_some());
     changed.then_some(ConversationAttentionChange { id, kind })
 }
+=======
+/// The global side-channel telling every client a session's request was
+/// raised or answered: what the activity panel reads its asks again on.
+pub const ACTIVITY_ASKS_EVENT: &str = "activity://asks";
+>>>>>>> upstream/main:src-tauri/src/web/event_bridge.rs
 
 #[cfg(test)]
 mod tests {

@@ -33,6 +33,10 @@ interface ModelOptionListProps {
   /** Localized chip text for that row (like the search/empty labels below, the
    *  translation is the caller's). */
   recommendedLabel?: string
+  /** A short fact per option, by value, set at the end of its row (a model's
+   *  reasoning-effort range); `asideTitle` turns one into its tooltip. */
+  asides?: ReadonlyMap<string, string> | null
+  asideTitle?: (aside: string) => string
   onSelect: (value: string) => void
   searchPlaceholder: string
   searchAriaLabel: string
@@ -83,6 +87,8 @@ export function ModelOptionList({
   currentValue,
   recommendedValue = null,
   recommendedLabel,
+  asides = null,
+  asideTitle,
   onSelect,
   searchPlaceholder,
   searchAriaLabel,
@@ -246,6 +252,7 @@ export function ModelOptionList({
           {emptyLabel}
         </div>
       ) : (
+<<<<<<< HEAD
         <ModelRows
           rows={rows}
           listId={listId}
@@ -262,6 +269,96 @@ export function ModelOptionList({
           onHover={setActiveKey}
           onSelect={onSelect}
         />
+=======
+        // A real DOM scrollbar (OverlayScrollbars `ScrollArea`) that lives INSIDE
+        // the Radix popover, replacing virtua's native `VList` scrollbar. Because
+        // the content `contains()` it, Radix never reads grabbing it as an
+        // outside *pointer* interaction. (The remaining WebKit dismiss — the grab
+        // blurring focus to an outside element — is handled separately by
+        // `useScrollbarSafeDismiss` on the popover.) The `Virtualizer` scrolls the
+        // OS viewport (bound via `scrollRef`) and mounts only once that viewport
+        // exists (surfaced through `onViewportRef`).
+        // `height` is the *wanted* height; the column below it distributes the
+        // height it actually gets. `min-h-0` lets this box shrink past that
+        // wanted height when the popover is capped to the available room, and
+        // the ScrollArea takes the shrunken height through `flex-1` rather than
+        // a percentage (`h-full` would resolve against the unshrunken value).
+        <div className="flex min-h-0 flex-col" style={{ height: listHeight }}>
+          <ScrollArea
+            onViewportRef={handleViewportRef}
+            className="min-h-0 flex-1"
+          >
+            <div
+              role="listbox"
+              id={listId}
+              aria-label={listAriaLabel}
+              className="p-1"
+            >
+              {viewportEl ? (
+                <Virtualizer
+                  ref={virtualizerRef}
+                  scrollRef={viewportRef}
+                  keepMounted={
+                    activeFlatIndex != null ? [activeFlatIndex] : undefined
+                  }
+                >
+                  {rows.map((row, flatIndex) => {
+                    if (row.kind === "header") {
+                      return (
+                        <div
+                          key={row.key}
+                          role="presentation"
+                          className="truncate px-2 pt-2 pb-0.5 text-xs font-medium text-muted-foreground"
+                        >
+                          {row.name}
+                        </div>
+                      )
+                    }
+                    const optionIndex = optionIndexByRow.get(flatIndex) ?? 0
+                    const selected = row.option.value === currentValue
+                    const active = optionIndex === activeIndexClamped
+                    const aside = asides?.get(row.option.value) ?? null
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        role="option"
+                        id={optionId(optionIndex)}
+                        aria-selected={selected}
+                        title={row.option.name}
+                        onMouseMove={() => setActiveKey(row.key)}
+                        onClick={() => onSelect(row.option.value)}
+                        className={cn(
+                          "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
+                          active && "bg-accent text-accent-foreground",
+                          selected && !active && "bg-accent/60"
+                        )}
+                      >
+                        <span className="flex size-4 shrink-0 items-center justify-center pt-0.5">
+                          {selected ? <Check className="size-4" /> : null}
+                        </span>
+                        <DropdownRadioItemContent
+                          label={row.option.name}
+                          description={row.option.description}
+                          recommendedLabel={
+                            row.option.value === recommendedValue
+                              ? recommendedLabel
+                              : null
+                          }
+                          aside={aside}
+                          asideTitle={
+                            aside && asideTitle ? asideTitle(aside) : null
+                          }
+                        />
+                      </button>
+                    )
+                  })}
+                </Virtualizer>
+              ) : null}
+            </div>
+          </ScrollArea>
+        </div>
+>>>>>>> upstream/main
       )}
     </div>
   )

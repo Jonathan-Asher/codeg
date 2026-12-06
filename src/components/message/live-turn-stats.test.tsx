@@ -1,4 +1,8 @@
+<<<<<<< HEAD
 import { act, render, screen } from "@testing-library/react"
+=======
+import { act, render } from "@testing-library/react"
+>>>>>>> upstream/main
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -166,6 +170,7 @@ describe("LiveTurnStats", () => {
     }
   })
 
+<<<<<<< HEAD
   // A background tab's clock stops re-rendering, and is right again the
   // moment the tab shows.
   it("holds its clock in a background tab and catches up when shown", () => {
@@ -197,5 +202,34 @@ describe("LiveTurnStats", () => {
       vi.advanceTimersByTime(1_000)
     })
     expect(clock().textContent).toBe("1m 16s")
+=======
+  it("suspends the elapsed timer while paused and catches up on resume", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(10_000)
+    const message = msg([textBlock("Working on it")])
+
+    const view = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <LiveTurnStats message={message} paused />
+      </NextIntlClientProvider>
+    )
+    expect(view.container.textContent).toBe("10s")
+
+    act(() => {
+      vi.advanceTimersByTime(15_000)
+    })
+    expect(view.container.textContent).toBe("10s")
+
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <LiveTurnStats message={message} paused={false} />
+      </NextIntlClientProvider>
+    )
+    act(() => {
+      vi.advanceTimersByTime(0)
+    })
+    expect(view.container.textContent).toBe("25s")
+    view.unmount()
+>>>>>>> upstream/main
   })
 })

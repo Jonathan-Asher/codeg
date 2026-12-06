@@ -58,7 +58,12 @@ vi.mock("@/contexts/sidebar-context", () => ({
   useSidebarContext: () => ({ toggle: vi.fn() }),
 }))
 vi.mock("@/contexts/aux-panel-context", () => ({
+<<<<<<< HEAD
   useAuxPanelActions: () => ({ toggle: vi.fn() }),
+=======
+  useAuxPanelContext: () => ({ toggle: vi.fn() }),
+  useOptionalAuxPanelContext: () => null,
+>>>>>>> upstream/main
 }))
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ toggle: vi.fn() }),

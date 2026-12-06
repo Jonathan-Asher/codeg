@@ -35,6 +35,8 @@ import {
 } from "@/lib/selector-prefs-storage"
 import { TurnBusyError } from "@/lib/turn-busy"
 import { ConversationMovedError } from "@/lib/conversation-moved"
+import { RewindRefusedError } from "@/lib/rewind-refused"
+import type { PromptRewindTarget } from "@/lib/api"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { outsideWriterFromError } from "@/lib/outside-writer"
 import type { PromptAccepted } from "@/lib/api"
@@ -130,8 +132,23 @@ export interface UseConnectionLifecycleReturn {
       folderId?: number | null
       conversationId?: number | null
       clientMessageId?: string | null
+<<<<<<< HEAD
       /** Said in Talk rather than typed (see `acpPrompt`). */
       spoken?: boolean
+=======
+      /** An edited message's rewind, done with the send (`acpPrompt`). */
+      rewind?: PromptRewindTarget | null
+      /**
+       * Called instead of the error toast when the agent declined the
+       * `rewind`: nothing changed and nothing was sent.
+       */
+      onRewindRefused?: (reason: string) => void
+      /**
+       * Called when nothing was sent because there was no connection to send
+       * on (a reconnect removed it while the send waited for a setter).
+       */
+      onNotSent?: () => void
+>>>>>>> upstream/main
       /**
        * Called when the backend rejected the send because a turn was already
        * in flight (a second, concurrent prompt). The caller re-queues the
@@ -157,8 +174,14 @@ export interface UseConnectionLifecycleReturn {
        *  again. */
       onAccepted?: (accepted: PromptAccepted) => void
     }
+  ) => Promise<void>
+  /** `saveAsDefault`: the pick also becomes the new-conversation default —
+   *  only for an explicit pick in a draft (codeg#1179). */
+  handleSetConfigOption: (
+    configId: string,
+    valueId: string,
+    opts?: { saveAsDefault?: boolean }
   ) => void
-  handleSetConfigOption: (configId: string, valueId: string) => void
   handleCancel: () => void
   handleRespondPermission: (requestId: string, optionId: string) => void
   /** A new chat's picks made before its session was ready have not reached
@@ -706,7 +729,11 @@ export function useConnectionLifecycle({
           transientUnmount,
         })
       ) {
+<<<<<<< HEAD
         connReleaseRef.current().catch(() => {})
+=======
+        connDisconnectRef.current(true).catch(() => {})
+>>>>>>> upstream/main
       }
       // The active key names the view on screen, and this one is gone. Left
       // claimed, it would hold the busy owner kept running above out of both
@@ -780,7 +807,13 @@ export function useConnectionLifecycle({
         folderId?: number | null
         conversationId?: number | null
         clientMessageId?: string | null
+<<<<<<< HEAD
         spoken?: boolean
+=======
+        rewind?: PromptRewindTarget | null
+        onRewindRefused?: (reason: string) => void
+        onNotSent?: () => void
+>>>>>>> upstream/main
         onTurnInProgress?: () => void
         /** The account pool had no account that could take it: the backend
          *  held it back. The caller keeps it queued and waits for the pool;
@@ -794,8 +827,14 @@ export function useConnectionLifecycle({
       const onTurnInProgress = opts?.onTurnInProgress
       const onPoolExhausted = opts?.onPoolExhausted
       const onSendFailed = opts?.onSendFailed
+<<<<<<< HEAD
       const onAccepted = opts?.onAccepted
       void (async () => {
+=======
+      // Returned (handled: it never rejects) so a draft's first send can hold
+      // its selector lock until the prompt was acknowledged or failed.
+      return (async () => {
+>>>>>>> upstream/main
         const currentModeId = modeIdRef.current
         if (modeId && modeId !== currentModeId) {
           await connSetMode(modeId)
@@ -803,6 +842,7 @@ export function useConnectionLifecycle({
           // calls before CurrentModeUpdate arrives from the agent.
           modeIdRef.current = modeId
         }
+<<<<<<< HEAD
         const accepted = await sendPrompt(draft.blocks, {
           folderId: opts?.folderId,
           conversationId: opts?.conversationId,
@@ -816,6 +856,12 @@ export function useConnectionLifecycle({
           // and goes out once the pool has room again.
           if (onPoolExhausted) onPoolExhausted({ resumesAt: e.resumesAt })
           else onTurnInProgress?.()
+=======
+        if (!(await sendPrompt(draft.blocks, opts))) opts?.onNotSent?.()
+      })().catch((e: unknown) => {
+        if (e instanceof RewindRefusedError && opts?.onRewindRefused) {
+          opts.onRewindRefused(e.reason)
+>>>>>>> upstream/main
           return
         }
         if (e instanceof TurnBusyError) {
@@ -881,6 +927,7 @@ export function useConnectionLifecycle({
     liveReadyRef.current = liveReady
   }, [liveReady])
   const handleSetConfigOption = useCallback(
+<<<<<<< HEAD
     (configId: string, valueId: string) => {
       if (newSession && !liveReadyRef.current) {
         // A new chat whose session is not ready for it — not started yet,
@@ -904,9 +951,18 @@ export function useConnectionLifecycle({
       // value from a list that isn't its own, and file it under that agent's
       // saved preferences. Dropped, as an edit is when there is no connection
       // here at all.
+=======
+    (configId: string, valueId: string, opts?: { saveAsDefault?: boolean }) => {
+      // The connection here still belongs to another agent (a draft mid-switch,
+      // or one whose new pick could not connect), so the options on screen are
+      // the selected agent's cached ones. Applying the edit would hand the
+      // other agent a value from a list that isn't its own, and file it under
+      // that agent's saved preferences. Dropped, as an edit is when there is
+      // no connection here at all.
+>>>>>>> upstream/main
       if (connAgentType != null && connAgentType !== agentType) return
       touchActivity(contextKey)
-      connSetConfigOption(configId, valueId).catch((e: unknown) =>
+      connSetConfigOption(configId, valueId, opts).catch((e: unknown) =>
         console.error("[ConnLifecycle] setConfigOption:", e)
       )
     },

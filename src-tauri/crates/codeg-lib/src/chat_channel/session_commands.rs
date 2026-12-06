@@ -889,6 +889,7 @@ pub async fn handle_resume(
     // Spawn agent with session_id for resume, where the session runs: the
     // folder's path, or where one moved without its files keeps running.
     let owner_label = owner_label_for(channel_id, sender_id, target);
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/chat_channel/session_commands.rs
     let connection_id = match conn_mgr
         .spawn_agent(
             conv.agent_type,
@@ -905,6 +906,23 @@ pub async fn handle_resume(
             BTreeMap::new(),
         )
         .await
+=======
+    // The conversation's own stored selection is replayed (codeg#1179).
+    let connection_id = match crate::commands::acp::spawn_with_conversation_selection(
+        conn_mgr,
+        db,
+        conv.agent_type,
+        Some(folder.path.clone()),
+        conv.external_id.clone(),
+        runtime_env,
+        owner_label,
+        emitter.clone(),
+        Some(conv.id),
+        None,
+        BTreeMap::new(),
+    )
+    .await
+>>>>>>> upstream/main:src-tauri/src/chat_channel/session_commands.rs
     {
         Ok(id) => id,
         Err(e) => {
@@ -998,7 +1016,11 @@ pub async fn handle_cancel(
 
     // Cancel the ACP connection (also CAS-updates the row to Cancelled and
     // emits ConversationStatusChanged when the row is still InProgress).
-    let _ = conn_mgr.cancel(db, &session_ref.connection_id).await;
+    // A plain turn cancel leaves delegated sub-agents running; `/cancel` also
+    // unbinds the session from the channel, so it stops them with the turn.
+    let _ = conn_mgr
+        .cancel_with_delegated_children(db, &session_ref.connection_id)
+        .await;
 
     // Remove from bridge
     bridge.lock().await.remove(&session_ref.connection_id);
@@ -1548,6 +1570,7 @@ async fn spawn_chat_connection_for_conversation(
             .await
             .map_err(|e| e.to_string())?;
     let owner_label = owner_label_for(channel_id, sender_id, target);
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/chat_channel/session_commands.rs
     // Where the session runs (`working_dir`): the folder's path, or where one
     // moved without its files keeps running.
     let connection_id = conn_mgr
@@ -1567,6 +1590,24 @@ async fn spawn_chat_connection_for_conversation(
         )
         .await
         .map_err(|e| e.to_string())?;
+=======
+    // The conversation's own stored selection is replayed (codeg#1179).
+    let connection_id = crate::commands::acp::spawn_with_conversation_selection(
+        conn_mgr,
+        db,
+        conv.agent_type,
+        Some(folder.path.clone()),
+        conv.external_id.clone(),
+        runtime_env,
+        owner_label,
+        emitter.clone(),
+        Some(conv.id),
+        None,
+        BTreeMap::new(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+>>>>>>> upstream/main:src-tauri/src/chat_channel/session_commands.rs
 
     Ok((connection_id, folder))
 }
@@ -2062,7 +2103,7 @@ mod tests {
             agent_setting_service::AgentSettingsUpdate {
                 enabled: false,
                 env_json: None,
-                model_provider_id: None,
+                binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
             },
         )
         .await

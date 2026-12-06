@@ -20,6 +20,14 @@ import {
   RotateCw,
   FolderSymlink,
   SquareTerminal,
+<<<<<<< HEAD
+=======
+  ListChecks,
+  Hand,
+  MessageCircleQuestionMark,
+  ShieldCheck,
+  Unlink,
+>>>>>>> upstream/main
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useTabStore } from "@/contexts/tab-context"
@@ -77,9 +85,11 @@ import { limitPauseReason, limitStopReason } from "@/lib/limit-continue"
 import { useLimitResetParts } from "./limit-pause"
 import { ConversationTagChips } from "./conversation-tag-chip"
 import { AgentIcon } from "@/components/agent-icon"
-import { AssistantAvatar } from "@/components/assistants/assistant-avatar"
+import { useIdentityAssistant } from "@/components/message/delegation-identity"
+import { BotAvatar } from "@/components/personal-agent/bot-avatar"
 import { useBranchChip, useResolvedTags } from "@/hooks/use-conversation-tags"
-import { useAssistant } from "@/stores/assistants-store"
+import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import { useDetachAskConversation } from "./use-detach-ask-conversation"
 
 /**
  * Horizontal indent added per delegation-nesting level. Chosen so a child's
@@ -93,6 +103,7 @@ import { useAssistant } from "@/stores/assistants-store"
 export const CONV_RAIL_DEPTH_STEP = "1.25rem"
 
 /**
+<<<<<<< HEAD
  * Gap from a session row's rail axis to its title. A folder or group heading
  * puts its title `0.875rem` past the same axis; a session sits `0.5rem` deeper
  * so it reads as nested under the heading. Only the text moves: the icon and
@@ -111,10 +122,30 @@ export const SIDEBAR_SUBHEADING_WEIGHT = "font-medium"
 /** Space above a folder or group heading, so each reads as a section start.
  *  `box-content` adds it on top of the row's fixed `h-[2rem]`. */
 export const SIDEBAR_HEADING_GAP = "box-content pt-[0.25rem]"
+=======
+ * One look for every rail of the list, the message steps' timeline's: a 1px
+ * hairline in `--activity-rail` — px, not rem, so the app zoom (which scales
+ * the root font size) moves it with the rows but never thickens it. Each rail
+ * sits at `axis − 0.5px`, so its centre is the axis the row's icon is centred
+ * on.
+ */
+const CONV_RAIL_CLASS = "pointer-events-none absolute z-0 w-px bg-activity-rail"
+
+/**
+ * A rail's run down its row: exactly the row's 2rem slot, no more. Drawn in a
+ * row's pill (1.9375rem, at the top of its slot), it reaches the 1px under
+ * the pill; drawn in a box that is the whole slot (`fullHeight`), it is that
+ * box. Never past it: the rail is translucent, so where two rows' rails
+ * overlapped the join would show as a darker dot down the line.
+ */
+function railSpan(fullHeight: boolean): CSSProperties {
+  return { top: 0, bottom: fullHeight ? 0 : "-0.0625rem" }
+}
+>>>>>>> upstream/main
 
 /**
  * Vertical guide rails for a delegation sub-session's ANCESTORS. A row at `depth`
- * draws one rail per ancestor level (axis 0 … depth−1), each a 2px line at
+ * draws one rail per ancestor level (axis 0 … depth−1), each a 1px line centred on
  * `axis(level) = 0.875rem + level·CONV_RAIL_DEPTH_STEP` from the row's left edge
  * — the same x as that ancestor row's own rail. Stacked across a contiguous
  * subtree they render each parent's rail as a single continuous vertical line
@@ -126,7 +157,14 @@ export const SIDEBAR_HEADING_GAP = "box-content pt-[0.25rem]"
  * Renders nothing for a root (depth 0). Shared with the list's sub-session
  * loading placeholder so the spine stays continuous while children are fetched.
  */
-export function SubsessionAncestorRails({ depth }: { depth: number }) {
+export function SubsessionAncestorRails({
+  depth,
+  fullHeight = false,
+}: {
+  depth: number
+  /** Drawn in a box that is the row's whole slot (not in its pill). */
+  fullHeight?: boolean
+}) {
   if (depth <= 0) return null
   return (
     <>
@@ -135,13 +173,10 @@ export function SubsessionAncestorRails({ depth }: { depth: number }) {
           key={level}
           aria-hidden
           data-subsession-rail
-          className="pointer-events-none absolute z-0 bg-sidebar-border"
+          className={CONV_RAIL_CLASS}
           style={{
-            top: "-0.0625rem",
-            bottom: "-0.0625rem",
-            left: `calc(0.875rem + ${level} * ${CONV_RAIL_DEPTH_STEP})`,
-            width: "0.125rem",
-            transform: "translateX(-50%)",
+            ...railSpan(fullHeight),
+            left: `calc(0.875rem + ${level} * ${CONV_RAIL_DEPTH_STEP} - 0.5px)`,
           }}
         />
       ))}
@@ -206,10 +241,21 @@ interface SidebarConversationCardProps {
   expanded?: boolean
   /** Toggle this conversation's sub-session subtree (lazily loads on expand). */
   onToggleExpand?: (id: number) => void
+<<<<<<< HEAD
   /** Pick an interrupted turn back up (open the conversation and send
    *  "continue"). Offered as a hover action on interrupted rows only; absent
    *  hides it. */
   onContinue?: (conversation: DbConversationSummary) => void
+=======
+  /**
+   * The agent is parked on a decision and will not move until the user acts:
+   * which one, or `null`. Derived from the live connection rather than from
+   * `conversation.status` — see `conversation-attention` — and passed DOWN by
+   * the list, which holds the one subscription. A card subscribing on its own
+   * would put a store listener on every visible row.
+   */
+  awaiting?: BlockingPromptKind | null
+>>>>>>> upstream/main
 }
 
 export const SidebarConversationCard = memo(function SidebarConversationCard({
@@ -234,12 +280,24 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   hasChildren = false,
   expanded = false,
   onToggleExpand,
+<<<<<<< HEAD
   onContinue,
+=======
+  awaiting = null,
+>>>>>>> upstream/main
 }: SidebarConversationCardProps) {
   const t = useTranslations("Folder.conversationCard")
   const tSidebar = useTranslations("Folder.sidebar")
+<<<<<<< HEAD
   const tActivity = useTranslations("Folder.sessionActivity")
   const tPhase = useTranslations("Folder.chat.attachPhase")
+=======
+  const tStatus = useTranslations("Folder.statusLabels")
+  const tDetails = useTranslations("Folder.sessionDetails")
+  const tAsk = useTranslations("Folder.askConversations")
+  const tCheck = useTranslations("Folder.checkConversations")
+  const detachAsk = useDetachAskConversation()
+>>>>>>> upstream/main
   const timeLabelClassName = cn(
     "relative shrink-0 tabular-nums text-[0.71875rem]",
     isSelected
@@ -283,6 +341,12 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   // time / running badge then stays visible on hover (nothing swaps in for it).
   // Nor a branch chip, like they get no tags: their parent row carries it.
   const isSubsession = conversation.parent_id != null
+  // An ask conversation ("ask about this selection") nests under the
+  // conversation it was asked from like a sub-agent run, and can be turned
+  // into an ordinary conversation from its menu. So does a check of one of
+  // its messages, under the conversation it checks.
+  const isAsk = conversation.kind === "ask"
+  const isCheck = conversation.kind === "check"
   const branch = useBranchChip(isSubsession ? null : conversation.git_branch)
 
   const handleClick = useCallback(
@@ -343,6 +407,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   }, [])
 
   const status = conversation.status as ConversationStatus
+<<<<<<< HEAD
   // Blocked on the user (permission / question / plan approval). Outranks
   // "running" everywhere it shows: the session IS in progress, but the thing
   // to know about it is that it can't continue without you.
@@ -415,6 +480,14 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
       )
     : null
   const isCancelled = status === "cancelled"
+=======
+  // A blocked session is ALSO `in_progress`, so the answer wins the right slot:
+  // "running" is true but useless there, while "waiting for you" is the one
+  // thing the user has to act on. Everything else keeps its old precedence.
+  const isAwaiting = awaiting != null
+  const isRunning = status === "in_progress" && !isAwaiting
+  const isCancelled = status === "cancelled" && !isAwaiting
+>>>>>>> upstream/main
   const isPinned = conversation.pinned_at != null
   const isCritical = conversation.critical === true
   const isTalk = conversation.talk_mode === true
@@ -489,15 +562,10 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     shifted) rail axis. */}
                     <span
                       aria-hidden
-                      className={cn(
-                        "pointer-events-none absolute z-0 bg-sidebar-border"
-                      )}
+                      className={CONV_RAIL_CLASS}
                       style={{
-                        top: "-0.0625rem",
-                        bottom: "-0.0625rem",
-                        left: "var(--conv-rail-axis, 0.875rem)",
-                        width: "0.125rem",
-                        transform: "translateX(-50%)",
+                        ...railSpan(false),
+                        left: "calc(var(--conv-rail-axis, 0.875rem) - 0.5px)",
                       }}
                     />
                     <div
@@ -519,9 +587,11 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       }}
                       aria-hidden
                     >
-                      {conversation.assistant_id != null ? (
+                      {conversation.assistant_id != null ||
+                      conversation.bot_uid != null ? (
                         <SubsessionAssistantAvatar
-                          id={conversation.assistant_id}
+                          id={conversation.assistant_id ?? null}
+                          botUid={conversation.bot_uid ?? null}
                           name={conversation.assistant_name ?? ""}
                         />
                       ) : (
@@ -530,6 +600,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                           className="h-[0.75rem] w-[0.75rem]"
                         />
                       )}
+<<<<<<< HEAD
                       {attentionVisual ? (
                         // Left-edge cue, on the agent glyph where the status dot
                         // sits: visible in a scan down the list even before the
@@ -549,6 +620,19 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                           className="absolute -right-0.5 -bottom-0.5 ring-2 ring-sidebar"
                         />
                       )}
+=======
+                      <ConversationStatusDot
+                        status={status}
+                        attention={awaiting}
+                        size="sm"
+                        className="absolute -right-0.5 -bottom-0.5 ring-2 ring-sidebar"
+                        title={
+                          awaiting
+                            ? tSidebar(`statusAwaiting.${awaiting}`)
+                            : undefined
+                        }
+                      />
+>>>>>>> upstream/main
                     </div>
 
                     {/* Grows into the free width only as far as its own text
@@ -607,7 +691,9 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       className="relative -ml-[0.25rem] max-w-[calc(100%-3.875rem)] shrink overflow-hidden"
                     />
                     {/* Started by `codeg-cli`: told apart from the window's
-                    own, and found again with the Recent filter. */}
+                    own, and found again with the Recent filter. An ask or a
+                    check conversation is told apart from the sub-agent runs
+                    it nests beside. */}
                     {conversation.source === "cli" ? (
                       <span
                         className="ml-auto inline-flex shrink-0 items-center"
@@ -618,6 +704,28 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                           aria-hidden
                         />
                         <span className="sr-only">{tSidebar("cliBadge")}</span>
+                      </span>
+                    ) : isAsk ? (
+                      <span
+                        className="ml-auto inline-flex shrink-0 items-center"
+                        title={tAsk("title")}
+                      >
+                        <MessageCircleQuestionMark
+                          className="h-3 w-3 text-muted-foreground/60"
+                          aria-hidden
+                        />
+                        <span className="sr-only">{tAsk("title")}</span>
+                      </span>
+                    ) : isCheck ? (
+                      <span
+                        className="ml-auto inline-flex shrink-0 items-center"
+                        title={tCheck("title")}
+                      >
+                        <ShieldCheck
+                          className="h-3 w-3 text-muted-foreground/60"
+                          aria-hidden
+                        />
+                        <span className="sr-only">{tCheck("title")}</span>
                       </span>
                     ) : null}
                   </button>
@@ -697,6 +805,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         !isSubsession && "group-hover:hidden"
                       )}
                     >
+<<<<<<< HEAD
                       {attention && attentionVisual ? (
                         <AttentionKindBadge
                           kind={attention}
@@ -708,6 +817,27 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                         // slow pulse, quieter than the working spinner, with
                         // the task count beside it and the tasks by name in
                         // the tooltip.
+=======
+                      {awaiting != null ? (
+                        // 最值得打断用户的一个状态，所以占用运行中转圈和时间
+                        // 争的那一格。只画一个静态紫色的 Hand 图标：等待原因
+                        // 留在 title 和 sr-only 里，行上不再有可见文案。容器与
+                        // 下面取消状态的 XCircle 完全一致，两个图标于是落在同一
+                        // 个 x 上；悬停也一视同仁地让位给快捷操作。
+                        <span
+                          className="relative inline-flex shrink-0 items-center justify-center"
+                          title={tSidebar(`statusAwaiting.${awaiting}`)}
+                        >
+                          <Hand
+                            className="h-3.5 w-3.5 text-violet-700 dark:text-violet-300"
+                            aria-hidden
+                          />
+                          <span className="sr-only">
+                            {tSidebar(`statusAwaiting.${awaiting}`)}
+                          </span>
+                        </span>
+                      ) : isRunning ? (
+>>>>>>> upstream/main
                         <span
                           className="relative inline-flex shrink-0 items-center justify-center gap-0.5"
                           title={backgroundTitle}
@@ -944,12 +1074,124 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
             </HoverCardTrigger>
           </ContextMenuTrigger>
           <ContextMenuContent>
+<<<<<<< HEAD
             <SessionActionsMenuItems
               conversation={conversation}
               handlers={handlers}
               onOpenDialog={setDialog}
               item={ContextMenuItem}
             />
+=======
+            {onNewConversation && (
+              <>
+                <ContextMenuItem
+                  onSelect={() => onNewConversation(conversation.folder_id)}
+                >
+                  <SquarePen className="h-4 w-4" />
+                  {t("newConversation")}
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+              </>
+            )}
+            <ContextMenuItem onSelect={handleRenameOpen}>
+              <Pencil className="h-4 w-4" />
+              {t("rename")}
+            </ContextMenuItem>
+            {onTogglePin && (
+              <ContextMenuItem
+                onSelect={() => onTogglePin(conversation.id, !isPinned)}
+              >
+                {isPinned ? (
+                  <PinOff className="h-4 w-4" />
+                ) : (
+                  <Pin className="h-4 w-4" />
+                )}
+                {isPinned ? t("unpin") : t("pin")}
+              </ContextMenuItem>
+            )}
+            <ContextMenuItem onSelect={() => setDetailsOpen(true)}>
+              <Info className="h-4 w-4" />
+              {tDetails("menuLabel")}
+            </ContextMenuItem>
+            {/* Mirrors the file tree's "add to session": inserts an `@`-style
+              mention of THIS conversation into the active session's composer.
+              Disabled only when no conversation tab is open — there is no
+              composer to write into then. */}
+            <ContextMenuItem
+              onSelect={handleAttachToSession}
+              disabled={!attachTabId}
+            >
+              <AtSign className="h-4 w-4" />
+              {t("attachToCurrentSession")}
+            </ContextMenuItem>
+            {(isAsk || isCheck) && (
+              <ContextMenuItem onSelect={() => detachAsk(conversation.id)}>
+                <Unlink className="h-4 w-4" />
+                {tAsk("convertToRegular")}
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+            {/* Sub-sessions opt out like they do of pinning: a sub-agent run
+                is not a conversation the user files away, and the sidebar
+                filter only ever matches root rows. */}
+            {!isSubsession && (
+              <ConversationTagContextSubmenu
+                conversationId={conversation.id}
+                folderId={conversation.folder_id}
+                tagIds={conversation.tag_ids}
+                onNewTag={() => setNewTagOpen(true)}
+              />
+            )}
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>
+                <Circle className="h-4 w-4" />
+                {t("status")}
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                {STATUS_ORDER.filter((s) => s !== conversation.status).map(
+                  (s) => (
+                    <ContextMenuItem
+                      key={s}
+                      onSelect={() => onStatusChange(conversation.id, s)}
+                    >
+                      <ConversationStatusDot status={s} />
+                      {tStatus(s)}
+                    </ContextMenuItem>
+                  )
+                )}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+            {onMoveToFolder &&
+              !isSubsession &&
+              (conversation.kind === "regular" ||
+                conversation.kind === "chat") && (
+                <MoveToFolderContextSubmenu
+                  currentFolderId={conversation.folder_id}
+                  onPick={(folderId) => onMoveToFolder(conversation, folderId)}
+                />
+              )}
+            {onManageConversations &&
+              !isSubsession &&
+              conversation.kind !== "chat" && (
+                <>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem
+                    onSelect={() => onManageConversations(conversation)}
+                  >
+                    <ListChecks className="h-4 w-4" />
+                    {tSidebar("folderHeaderMenu.manageConversations")}
+                  </ContextMenuItem>
+                </>
+              )}
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              variant="destructive"
+              onSelect={() => setDeleteOpen(true)}
+            >
+              <Trash2 className="h-4 w-4" />
+              {t("delete")}
+            </ContextMenuItem>
+>>>>>>> upstream/main
           </ContextMenuContent>
         </ContextMenu>
         {/* Inert to the pointer. Radix keeps a hover card open for as long as a
@@ -985,10 +1227,18 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
 /** A sub-session run as an assistant shows the assistant's avatar where the
  *  agent icon goes: its current look from the store, or the generic assistant
  *  glyph for a row the store does not hold. */
-function SubsessionAssistantAvatar({ id, name }: { id: number; name: string }) {
-  const assistant = useAssistant(id)
+function SubsessionAssistantAvatar({
+  id,
+  botUid,
+  name,
+}: {
+  id: number | null
+  botUid: string | null
+  name: string
+}) {
+  const assistant = useIdentityAssistant({ assistantId: id, botUid })
   return (
-    <AssistantAvatar
+    <BotAvatar
       avatar={assistant?.avatar ?? null}
       name={assistant?.name ?? name}
       size={14}

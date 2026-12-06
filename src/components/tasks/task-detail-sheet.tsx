@@ -33,7 +33,9 @@ import {
   ListX,
   Loader2,
   MessageSquareReply,
+  MessageSquareShare,
   MessageSquareText,
+  Navigation,
   Pencil,
   Play,
   RotateCw,
@@ -48,6 +50,7 @@ import {
   workTaskChangedFiles,
   workTaskCleanup,
   workTaskDefer,
+  workTaskGet,
   workTaskDelete,
   workTaskDiff,
   workTaskEvents,
@@ -95,6 +98,16 @@ import {
   type TaskMessageComposerHandle,
 } from "./task-message-composer"
 import { TaskTranscriptDialog } from "./task-transcript-dialog"
+import { canGuideTask, TaskGuideBox } from "./task-guide-box"
+import { hasGuideDraft } from "./task-guide-drafts"
+import {
+  canContinueSession,
+  TaskRequeueSessionSelect,
+} from "./task-requeue-session-select"
+import {
+  taskConversationSettling,
+  useOpenTaskConversation,
+} from "./use-open-task-conversation"
 import {
   duplicateActiveSource,
   duplicateActiveSourceLabel,
@@ -145,6 +158,7 @@ import {
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import type {
+  WorkTaskConversationSelection,
   AgentType,
   PromptInputBlock,
   WorkTask,
@@ -248,9 +262,15 @@ export function TaskDetailSheet({
   // Mirrors the composer's attached-file count so an image-only follow-up (or
   // restart note) still enables the send — the text alone would read as empty.
   const [composerAttachments, setComposerAttachments] = useState(0)
+  /** The guide box ("引导") under the action row of a running task — its own
+   *  disclosure, since a running task never has the follow-up / restart box. */
+  const [guideOpen, setGuideOpen] = useState(false)
   /** Set when the resurrection guard refused a restart — see `submitRestart`. */
   const [restartDuplicate, setRestartDuplicate] =
     useState<DuplicateActiveSource | null>(null)
+  /** A requeue's session choice: continue the canceled one (the default) or
+   *  start over. Belongs to one box, like the guard's refusal above. */
+  const [requeueContinue, setRequeueContinue] = useState(true)
   const [intent, setIntent] = useState<FollowUpIntent>(DEFAULT_FOLLOW_UP_INTENT)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteWorktree, setDeleteWorktree] = useState(false)
@@ -273,6 +293,39 @@ export function TaskDetailSheet({
   const [sessionOpen, setSessionOpen] = useState(false)
   const [diffFile, setDiffFile] = useState<string | null | false>(false)
   const [busy, setBusy] = useState(false)
+  // "Open conversation to change" (codeg#1179): the task's model / options
+  // are its conversation's own, changed with that conversation's selectors —
+  // also from review, before Return / Merge continue it. Resolves the CURRENT
+  // binding at click time; disabled while the binding may still change.
+  const openTaskConversation = useOpenTaskConversation()
+  const [openingConversation, setOpeningConversation] = useState(false)
+  // The bound conversation's own selection, read fresh (the board row does
+  // not carry it), and re-read when the binding or the status moves — an
+  // inline retry can re-link the task while the sheet stays open.
+  const [conversationSelection, setConversationSelection] =
+    useState<WorkTaskConversationSelection | null>(null)
+  const selTaskId = task?.id ?? null
+  const selConversationId = task?.conversation_id ?? null
+  const selStatus = task?.status ?? null
+  useEffect(() => {
+    if (!open || selTaskId == null || selConversationId == null) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clears the selection owned by the fetch below
+      setConversationSelection(null)
+      return
+    }
+    let cancelled = false
+    workTaskGet(selTaskId)
+      .then((row) => {
+        if (!cancelled)
+          setConversationSelection(row.conversation_selection ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setConversationSelection(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, selTaskId, selConversationId, selStatus])
   /** Synchronous in-flight latch for the follow-up send (see submitFollowUp). */
   const submittingRef = useRef(false)
   const reqRef = useRef(0)
@@ -351,6 +404,9 @@ export function TaskDetailSheet({
     setComposerOpen(false)
     setComposerText("")
     setComposerAttachments(0)
+    // Guidance typed for this task and not sent yet — its box closed with an
+    // earlier host — opens again with the words.
+    setGuideOpen(hasGuideDraft(taskId))
     setRestartDuplicate(null)
     setIntent(DEFAULT_FOLLOW_UP_INTENT)
     void reload()
@@ -401,6 +457,8 @@ export function TaskDetailSheet({
   ) {
     setDupScope({ composerOpen, status: taskStatus })
     setRestartDuplicate(null)
+    // Every box opens on the default, whatever the last one was set to.
+    setRequeueContinue(true)
   }
 
   /// A restart that consumed the note closes the box with it, so the text
@@ -428,21 +486,41 @@ export function TaskDetailSheet({
   // Snapshot first (it carries the model the run actually used); otherwise the
   // resolved agent's display name, so a task that simply follows the folder's
   // defaults still names its agent beside the icon.
+  //
+  // A task with a conversation runs that conversation's own selection
+  // (codeg#1179), so its model is the conversation's once known — the
+  // snapshot's label only while it names that same value.
   const agentLabel = useMemo(() => {
     const snap = task?.config?.label_snapshot
     const name =
       snap?.agent_label ??
       (agentType ? (getAgentLabel(agentType) ?? agentType) : null)
     if (!name) return null
-    const model = snap?.config_labels?.model
+    const sel =
+      conversationSelection && !conversationSelection.replaces_conversation
+        ? conversationSelection
+        : null
+    const snapModel = snap?.config_labels?.model
+    const convModel = sel?.config_values?.model
+    const model =
+      convModel == null
+        ? sel
+          ? null
+          : snapModel
+        : convModel === task?.config?.config_values?.model && snapModel
+          ? snapModel
+          : convModel
     return model ? `${name} · ${model}` : name
-  }, [task, agentType])
+  }, [task, agentType, conversationSelection])
 
   // The project's forge remote, for an ordinary reviewed task that could be
-  // delivered to a pull request. Read again whenever the sheet opens on one:
-  // what decides it — an account added for the host, a changed `origin` — can
-  // move while the app is open. A task that already knows where it delivers
-  // (its provenance, or a pull request it reached) does not ask.
+  // delivered to a pull request: it only words the button (pull vs merge
+  // request) — the button is offered either way, and the dialog reads the
+  // remote fresh and explains one it cannot deliver to. Read again whenever
+  // the sheet opens on one: an account added for the host or a changed
+  // `origin` can move it while the app is open. A task that already knows
+  // where it delivers (its provenance, or a pull request it reached) does not
+  // ask.
   const remoteFolderId =
     open &&
     task != null &&
@@ -515,6 +593,10 @@ export function TaskDetailSheet({
         : null
   const isRestart =
     !archived && (task.status === "failed" || task.status === "canceled")
+  // A requeue chooses what the next start does with the canceled session —
+  // only when there is one to continue.
+  const offerSessionChoice =
+    isRestart && task.status === "canceled" && canContinueSession(task)
   // A note for a restart (failed / canceled): both stopped for a reason the
   // user usually knows and the agent doesn't. The restart button itself opens
   // the box and the box sends — the same shape as "follow up", instead of a
@@ -581,14 +663,15 @@ export function TaskDetailSheet({
         })
       }
       // A second way to accept, not a replacement: a task that came from an
-      // issue — or from nowhere, in a project whose `origin` lives on a forge —
-      // can still legitimately be landed locally, so both stay on offer and
+      // issue — or from nowhere, whatever its project's `origin` (the dialog
+      // explains one it cannot deliver to) — can still legitimately be landed
+      // locally, so both stay on offer and
       // the merge keeps the filled slot. Once a delivery opened a pull request
       // the task stayed in review after, the next one pushes into it, and the
       // button says so — beside "complete" too, when the round left nothing
       // new: finishing on that pull request is still the way it lands. A
       // pull-request task's own push back is its primary, above.
-      if (!mustDeliverToPr(task) && canDeliverToPr(task, folderRemote)) {
+      if (!mustDeliverToPr(task) && canDeliverToPr(task)) {
         const into = deliversIntoOpenPr(task)
         zoneActions.push({
           icon: GitPullRequestArrow,
@@ -655,7 +738,17 @@ export function TaskDetailSheet({
         case "queued":
         case "preparing":
         case "running":
-        case "awaiting_input":
+        case "awaiting_input": {
+          // More information or a correction for the live agent, into its
+          // own session (the box below sends) — no cancel and re-queue.
+          const guide: ZoneAction | null = canGuideTask(task)
+            ? {
+                icon: Navigation,
+                label: t("actionGuide"),
+                expanded: guideOpen,
+                onClick: () => setGuideOpen((v) => !v),
+              }
+            : null
           // The card's swap (see `buildTaskActions`): answering leads, and it
           // opens this sheet's own session viewer, stacked over it, where the
           // pending prompt is pinned. Cancel holds the right edge as the
@@ -667,6 +760,7 @@ export function TaskDetailSheet({
               filled: true,
               onClick: () => setSessionOpen(true),
             })
+            if (guide) zoneActions.push(guide)
             zoneActions.push({
               icon: Ban,
               label: t("actionCancelTask"),
@@ -681,7 +775,9 @@ export function TaskDetailSheet({
             filled: true,
             onClick: () => onCancel(task),
           })
+          if (guide) zoneActions.push(guide)
           break
+        }
         case "merging":
           break
         // The two restarts open the note box rather than firing: the send
@@ -787,7 +883,13 @@ export function TaskDetailSheet({
         if (task.status === "failed") {
           await workTaskRetry(task.id, note, blocks, allowDuplicateSource)
         } else {
-          await workTaskRequeue(task.id, note, blocks, allowDuplicateSource)
+          await workTaskRequeue(
+            task.id,
+            note,
+            blocks,
+            allowDuplicateSource,
+            offerSessionChoice && requeueContinue
+          )
         }
         setRestartDuplicate(null)
         return true
@@ -1004,7 +1106,10 @@ export function TaskDetailSheet({
                   the shape never does. The primary grows to fill the row, so
                   a single-action status reads as a deliberate call to action
                   rather than a lone button afloat in the drawer. */}
-              {zoneActions.length > 0 ? (
+              {/* Kept while the guide box is open: the task moving on (a merge
+                  with no actions of its own, say) must not take the text
+                  being written with it. */}
+              {zoneActions.length > 0 || guideOpen ? (
                 <section
                   className={cn(
                     "flex flex-col gap-3 rounded-xl border p-3",
@@ -1176,11 +1281,12 @@ export function TaskDetailSheet({
                           })}
                         </p>
                       ) : null}
-                      {/* One footer for every case: the scenario picker on the
-                          left (reviewed tasks only — a restart's purpose is
-                          already fixed by the button that opened this box) and
-                          the send on the right. A restart sends from here too,
-                          so the button above is purely the disclosure. */}
+                      {/* One footer for every case: a picker on the left —
+                          the scenario for a reviewed task, the session choice
+                          for a requeue (a retry's purpose is already fixed by
+                          the button that opened this box) — and the send on
+                          the right. A restart sends from here too, so the
+                          button above is purely the disclosure. */}
                       <div className="flex items-center gap-2">
                         {isReview ? (
                           <Select
@@ -1218,6 +1324,13 @@ export function TaskDetailSheet({
                               ))}
                             </SelectContent>
                           </Select>
+                        ) : offerSessionChoice ? (
+                          <TaskRequeueSessionSelect
+                            value={requeueContinue}
+                            onChange={setRequeueContinue}
+                            disabled={busy}
+                            className="bg-background"
+                          />
                         ) : null}
                         <div className="flex-1" />
                         <Button
@@ -1248,6 +1361,19 @@ export function TaskDetailSheet({
                         </Button>
                       </div>
                     </div>
+                  ) : null}
+
+                  {/* Not tied to the running state: should the task move on
+                      while the user writes, the box stays with the text and
+                      offers the send the task takes now (`GuideMode`). */}
+                  {guideOpen ? (
+                    <TaskGuideBox
+                      task={task}
+                      agentType={convAgentType}
+                      autoFocus
+                      onSent={() => setGuideOpen(false)}
+                      onDismiss={() => setGuideOpen(false)}
+                    />
                   ) : null}
                 </section>
               ) : null}
@@ -1488,6 +1614,41 @@ export function TaskDetailSheet({
                   label={t("actionViewSession")}
                   busy={false}
                   onClick={() => setSessionOpen(true)}
+                />
+              ) : null}
+              {task.conversation_id != null &&
+              !archived &&
+              conversationSelection?.replaces_conversation === true &&
+              task.status === "review" ? (
+                // A legacy task whose agent changed while bound: Return /
+                // Merge start a NEW conversation with the task's own tuple,
+                // so that tuple is what to change (agent locked).
+                <FooterAction
+                  icon={Pencil}
+                  label={t("actionEditTaskConfig")}
+                  busy={busy}
+                  onClick={() => onEdit(task)}
+                />
+              ) : null}
+              {task.conversation_id != null &&
+              !archived &&
+              conversationSelection?.replaces_conversation !== true ? (
+                <FooterAction
+                  icon={MessageSquareShare}
+                  label={t("conversationSelectionOpen")}
+                  busy={openingConversation || taskConversationSettling(task)}
+                  onClick={() => {
+                    setOpeningConversation(true)
+                    openTaskConversation(task.id)
+                      .then((result) => {
+                        if (result === "opened") onOpenChange(false)
+                        else if (result === "starting")
+                          toast.info(t("conversationSelectionStarting"))
+                        else toast.info(t("conversationSelectionUnavailable"))
+                      })
+                      .catch((e: unknown) => toast.error(toErrorMessage(e)))
+                      .finally(() => setOpeningConversation(false))
+                  }}
                 />
               ) : null}
               {canEdit ? (
@@ -1892,6 +2053,7 @@ const EVENT_KIND_KEYS = {
   background_wait: "eventBackgroundWait",
   background_wait_end: "eventBackgroundWaitEnd",
   user_action: "eventUserAction",
+  guide: "eventGuide",
   diff_stat: "eventDiffStat",
   forge_writeback: "eventForgeWriteback",
   forge_writeback_failed: "eventForgeWritebackFailed",
@@ -1959,8 +2121,15 @@ function TimelineRow({ event }: { event: WorkTaskEvent }) {
   // auto-processing, and which trigger woke it.
   const rawAuto = event.kind === "created" ? event.payload?.auto : undefined
   const autoTrigger = typeof rawAuto === "string" ? rawAuto : null
+  // Guidance an assistant sent the work it dispatched, not the user's own.
   const label =
-    autoTrigger != null ? t("eventCreatedAuto") : key ? t(key) : event.kind
+    autoTrigger != null
+      ? t("eventCreatedAuto")
+      : event.kind === "guide" && event.actor === "assistant"
+        ? t("eventGuideAssistant")
+        : key
+          ? t(key)
+          : event.kind
   const detail =
     autoTrigger != null
       ? autoTrigger in AUTO_TRIGGER_KEYS
@@ -2118,9 +2287,13 @@ function timelineDetail(event: WorkTaskEvent): string | null {
           .join(" · ") || null
       )
     }
+    case "guide":
+      return str("text")
     case "user_action": {
       const action = str("action")
-      const feedback = str("feedback")
+      // A follow-up's words, or a note added for the next run.
+      const feedback =
+        str("feedback") ?? (action === "note" ? str("note") : null)
       return [action, feedback].filter(Boolean).join(": ") || null
     }
     case "diff_stat": {

@@ -769,8 +769,13 @@ async fn import_one(
         auto_resume_count: Set(0),
         assistant_id: Set(None),
         assistant_snapshot: Set(None),
+        bot_uid: Set(None),
         source: Set(None),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/db/service/import_service.rs
         continued_from_id: Set(None),
+=======
+        selector_state: Set(None),
+>>>>>>> upstream/main:src-tauri/src/db/service/import_service.rs
     };
     conv.insert(conn).await?;
     Ok(ImportOutcome::Imported)
@@ -1438,8 +1443,13 @@ mod tests {
             auto_resume_count: Set(0),
             assistant_id: Set(None),
             assistant_snapshot: Set(None),
+            bot_uid: Set(None),
             source: Set(None),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/db/service/import_service.rs
             continued_from_id: Set(None),
+=======
+            selector_state: Set(None),
+>>>>>>> upstream/main:src-tauri/src/db/service/import_service.rs
         }
         .insert(&db.conn)
         .await
@@ -1753,8 +1763,13 @@ mod tests {
             auto_resume_count: Set(0),
             assistant_id: Set(None),
             assistant_snapshot: Set(None),
+            bot_uid: Set(None),
             source: Set(None),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/db/service/import_service.rs
             continued_from_id: Set(None),
+=======
+            selector_state: Set(None),
+>>>>>>> upstream/main:src-tauri/src/db/service/import_service.rs
         }
         .insert(&db.conn)
         .await

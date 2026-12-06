@@ -398,6 +398,7 @@ describe("denormalizeSnapshot — config staleness", () => {
   })
 })
 
+<<<<<<< HEAD
 describe("denormalizeSnapshot — last stop reason", () => {
   it("carries how the last turn ended into the patch", () => {
     const patch = denormalizeSnapshot(
@@ -449,6 +450,28 @@ describe("denormalizeSnapshot — side questions and prompt suggestions", () => 
     const patch = denormalizeSnapshot(baseSnapshot())
     expect(patch.sideQuestion).toBe(false)
     expect(patch.promptSuggestion).toBeNull()
+=======
+describe("denormalizeSnapshot — failed turn", () => {
+  // A snapshot taken between the turn's terminal failure and `TurnComplete`
+  // (an attach, a reconnect) closes the turn on the same failure line the
+  // watching clients drew from the event.
+  it("hydrates the failure line the backend kept, as the agent's words", () => {
+    const patch = denormalizeSnapshot(
+      baseSnapshot({
+        live_message: {
+          id: "lm-1",
+          role: "assistant",
+          started_at: "2026-11-24T00:00:00Z",
+          content: [{ kind: "text", text: "Let me look." }],
+          turn_error: "Not eligible.",
+        },
+      })
+    )
+    expect(patch.liveMessage?.content).toEqual([
+      { type: "text", text: "Let me look.", parentToolUseId: undefined },
+      { type: "turn_error", message: "Not eligible.", fromAgent: true },
+    ])
+>>>>>>> upstream/main
   })
 })
 

@@ -28,6 +28,7 @@ interface LiveTurnStatsProps {
   message: LiveMessage | null
   /** Drawn after the figures, at the row's end — the "N running" chip. */
   trailing?: ReactNode
+<<<<<<< HEAD
   /** The turn is held open only for background work: the agent answered and
    *  is idle (`0` = task count unknown). The row opens with "Idle — N
    *  background tasks running", and the output speed goes, since nothing is
@@ -38,6 +39,11 @@ interface LiveTurnStatsProps {
    *  is the one exception, and it has no footer of its own until it settles,
    *  so this bar carries its fork button — greyed out, saying why. */
   forkInFlight?: boolean
+=======
+  /** Suspend the elapsed clock and token-speed sampler while the surface is
+   *  hidden (background tab, covered workspace, or minimized window). */
+  paused?: boolean
+>>>>>>> upstream/main
 }
 
 interface LineChangeStats {
@@ -341,11 +347,16 @@ export function extractLiveEditStats(message: LiveMessage): LiveEditStats {
 export function LiveTurnStats({
   message,
   trailing,
+<<<<<<< HEAD
   heldBackgroundTasks = null,
   forkInFlight = false,
 }: LiveTurnStatsProps) {
   const t = useTranslations("Folder.chat.liveTurnStats")
   const tList = useTranslations("Folder.chat.messageList")
+=======
+  paused = false,
+}: LiveTurnStatsProps) {
+>>>>>>> upstream/main
   return (
     // Squeezed (a tall card docked under a short window leaves the message
     // list less than this row), the row gives way and clips instead of
@@ -356,11 +367,15 @@ export function LiveTurnStats({
         {/* Keyed by its turn: a turn that starts while the last one's figures
             are still on screen gets figures of its own, its clock from zero. */}
         {message && (
+<<<<<<< HEAD
           <LiveTurnFigures
             key={message.id}
             message={message}
             heldBackgroundTasks={heldBackgroundTasks}
           />
+=======
+          <LiveTurnFigures key={message.id} message={message} paused={paused} />
+>>>>>>> upstream/main
         )}
         {message && trailing ? (
           <span className="text-border leading-none">|</span>
@@ -396,6 +411,7 @@ export function LiveTurnStats({
 
 function LiveTurnFigures({
   message,
+<<<<<<< HEAD
   heldBackgroundTasks,
 }: {
   message: LiveMessage
@@ -412,6 +428,20 @@ function LiveTurnFigures({
   // moment the tab shows.
   const offscreen = useOverlayHostHidden()
   const tps = useTokenOutputSpeed(message, offscreen)
+=======
+  paused,
+}: {
+  message: LiveMessage
+  paused: boolean
+}) {
+  const locale = useLocale()
+  const t = useTranslations("Folder.chat.liveTurnStats")
+  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+    Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+  )
+  const editStats = useMemo(() => extractLiveEditStats(message), [message])
+  const tps = useTokenOutputSpeed(message, paused)
+>>>>>>> upstream/main
   const compactNumberFormatter = useMemo(
     () =>
       new Intl.NumberFormat(locale, {
@@ -422,6 +452,7 @@ function LiveTurnFigures({
   )
 
   useEffect(() => {
+<<<<<<< HEAD
     if (offscreen) return
     const tick = () => setElapsed(Date.now() - message.startedAt)
     // Shown again: the clock is right on the next task, not a second later.
@@ -432,8 +463,23 @@ function LiveTurnFigures({
       clearInterval(timer)
     }
   }, [message.startedAt, offscreen])
+=======
+    if (paused) return
+    const tick = () => {
+      setElapsedSeconds(
+        Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+      )
+    }
+    const resumeTimer = setTimeout(tick, 0)
+    const timer = setInterval(tick, 1_000)
+    return () => {
+      clearTimeout(resumeTimer)
+      clearInterval(timer)
+    }
+  }, [message.startedAt, paused])
+>>>>>>> upstream/main
 
-  const elapsedLabel = formatElapsedLabel(elapsed, t)
+  const elapsedLabel = formatElapsedLabel(elapsedSeconds * 1_000, t)
 
   return (
     <>

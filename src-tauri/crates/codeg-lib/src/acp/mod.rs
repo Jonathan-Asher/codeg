@@ -2,6 +2,7 @@ pub mod agent_mentions;
 pub mod air_contract;
 pub mod agent_process;
 pub mod agent_session;
+pub(crate) mod antigravity_gateway;
 pub mod antigravity_login;
 pub mod auto_resume;
 pub mod background_snapshot;
@@ -48,8 +49,12 @@ pub mod limit_continue;
 pub mod manager;
 pub mod message_receipts;
 pub mod minimax_code;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/mod.rs
 pub mod move_frame;
 pub mod one_session;
+=======
+pub(crate) mod npm_package;
+>>>>>>> upstream/main:src-tauri/src/acp/mod.rs
 pub mod one_shot;
 pub mod opencode_catalog;
 pub(crate) mod opencode_config;
@@ -63,15 +68,23 @@ pub mod pi_meta;
 pub mod plan_approval;
 pub mod preflight;
 pub mod prompt_hydration;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/mod.rs
 pub mod prompt_suggestions;
+=======
+pub mod prompt_receipt;
+pub(crate) mod provider_binding;
+>>>>>>> upstream/main:src-tauri/src/acp/mod.rs
 pub mod provider_models;
 pub mod question;
 pub(crate) mod qoder;
 pub mod registry;
+pub mod reply_turn;
 pub mod remote_registry;
 pub(crate) mod reported_usage;
 pub mod result_tool;
+pub mod rewind;
 pub mod scratch_dir;
+pub mod selection;
 pub mod service_error;
 pub mod session_info;
 pub mod session_name;
@@ -80,8 +93,11 @@ pub mod session_title;
 pub mod side_question;
 pub mod session_state;
 pub mod stderr_tail;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/acp/mod.rs
 pub mod talk_frame;
 pub mod temp_reclaim;
+=======
+>>>>>>> upstream/main:src-tauri/src/acp/mod.rs
 pub mod terminal_runtime;
 pub mod trae;
 pub(crate) mod turn_end_hold;

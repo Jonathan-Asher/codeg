@@ -77,6 +77,7 @@ mod m20261112_000001_conversation_background_resume;
 mod m20261112_000001_work_task_writeback_drafts;
 mod m20261112_000002_side_question;
 mod m20261116_000001_srn_web;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/db/migration/mod.rs
 mod m20261118_000001_conversation_continued_from;
 mod m20261118_000002_message_fts_rows;
 mod m20261122_000001_opened_tab_anchored;
@@ -84,6 +85,16 @@ mod m20261123_000001_prepared_prompt;
 mod m20261123_000005_token_usage_accounts;
 mod m20261129_000001_conversation_draft;
 mod m20261205_000001_space;
+=======
+mod m20261123_000001_conversation_selector_state;
+mod m20261125_000001_personal_agent;
+mod m20261125_000002_personal_agent_item_closure;
+mod m20261125_000003_personal_agent_indexes;
+mod m20261128_000001_personal_agent_watch_error_kind;
+mod m20261130_000001_model_provider_protocols;
+mod m20261201_000001_personal_agent_handoff;
+mod m20261206_000001_personal_agent_turn_step;
+>>>>>>> upstream/main:src-tauri/src/db/migration/mod.rs
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -167,6 +178,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261112_000001_work_task_writeback_drafts::Migration),
             Box::new(m20261112_000002_side_question::Migration),
             Box::new(m20261116_000001_srn_web::Migration),
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/db/migration/mod.rs
             Box::new(m20261118_000001_conversation_continued_from::Migration),
             Box::new(m20261118_000002_message_fts_rows::Migration),
             Box::new(m20261122_000001_opened_tab_anchored::Migration),
@@ -174,6 +186,16 @@ impl MigratorTrait for Migrator {
             Box::new(m20261123_000005_token_usage_accounts::Migration),
             Box::new(m20261129_000001_conversation_draft::Migration),
             Box::new(m20261205_000001_space::Migration),
+=======
+            Box::new(m20261123_000001_conversation_selector_state::Migration),
+            Box::new(m20261125_000001_personal_agent::Migration),
+            Box::new(m20261125_000002_personal_agent_item_closure::Migration),
+            Box::new(m20261125_000003_personal_agent_indexes::Migration),
+            Box::new(m20261128_000001_personal_agent_watch_error_kind::Migration),
+            Box::new(m20261130_000001_model_provider_protocols::Migration),
+            Box::new(m20261201_000001_personal_agent_handoff::Migration),
+            Box::new(m20261206_000001_personal_agent_turn_step::Migration),
+>>>>>>> upstream/main:src-tauri/src/db/migration/mod.rs
         ]
     }
 }

@@ -43,6 +43,8 @@ import { remarkRewriteFileUriLinks } from "./remark-file-uri-links"
 import { remarkRestoreWindowsPaths } from "./remark-windows-paths"
 import { remarkLocalImages } from "./remark-local-images"
 import { markdownLocalImageComponents } from "./markdown-local-image"
+import { markdownImageComponents } from "./markdown-image-zoom"
+import { rehypeLinkedImages } from "./rehype-linked-images"
 import { MATH_FENCE_PAD, useStreamdownPlugins } from "./streamdown-plugins"
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
@@ -500,7 +502,13 @@ const remarkPlugins = [
 // rehype-block-direction).
 const rehypePlugins = [
   ...rehypePluginsAllowingCodeg(withRelativeFileLinks(defaultRehypePlugins)),
+<<<<<<< HEAD
   rehypeBlockDirection,
+=======
+  rehypeListDirection,
+  // Last, so it sees the links sanitize and harden kept.
+  rehypeLinkedImages,
+>>>>>>> upstream/main
 ]
 
 /**
@@ -597,6 +605,7 @@ function MessageResponseImpl({
         // `-webkit-match-parent`, which would align an English item in an
         // Arabic list (or the reverse) by the list's side, not its own.
         "[&_li]:text-start",
+<<<<<<< HEAD
         // Streamdown gives `blockquote` its own `border-l-4
         // border-muted-foreground/30 … italic`, but those class names live in
         // node_modules, which Tailwind v4 does not scan — so the two border
@@ -611,6 +620,19 @@ function MessageResponseImpl({
         // padding. Upright, not italic: CJK has no true italic, so a browser
         // fakes it by skewing, which looks broken.
         "[&_blockquote]:border-s-2 [&_blockquote]:border-e-0 [&_blockquote]:border-border [&_blockquote]:ps-4 [&_blockquote]:pe-0 [&_blockquote]:not-italic",
+=======
+        // Streamdown gives `blockquote` its own `border-s-4
+        // border-muted-foreground/30 ps-4 … italic`, but those class names live
+        // in node_modules, which Tailwind v4 does not scan — so a utility of
+        // theirs only has CSS when src happens to use it too, and the border
+        // ones do not: a quote would render as bare indented text with no rule.
+        // Re-declare the rule and the indent here, where they ARE scanned; the
+        // descendant selector also outranks Streamdown's plain utility classes.
+        // Both sit on the quote's start side, which follows its text.
+        // Upright, not italic: CJK has no true italic, so a browser fakes it by
+        // skewing, which looks broken.
+        "[&_blockquote]:border-s-2 [&_blockquote]:border-border [&_blockquote]:ps-4 [&_blockquote]:not-italic",
+>>>>>>> upstream/main
         className
       )}
       plugins={plugins}
@@ -630,6 +652,8 @@ function MessageResponseImpl({
       // json-render blocks on `pre` and the table's scrollbars always win.
       components={{
         ...markdownLocalImageComponents,
+        // A remote image opens at full size when clicked, as a local one does.
+        ...markdownImageComponents,
         ...props.components,
         ...markdownLinkComponents,
         ...messageBlockComponents,

@@ -512,6 +512,7 @@ async fn mutate_tabs_and_bump(
     bump_every_space_version(&txn).await?;
     let changed: BTreeSet<TabScope> = match mutation {
         TabMutation::DeleteConversation(conversation_id) => {
+<<<<<<< ours
             let rows = Condition::all().add(opened_tab::Column::ConversationId.eq(conversation_id));
             let scopes = scopes_of(&txn, rows.clone()).await?;
             opened_tab::Entity::delete_many()
@@ -519,6 +520,9 @@ async fn mutate_tabs_and_bump(
                 .exec(&txn)
                 .await?;
             scopes
+=======
+            delete_conversations_tab_rows(&txn, &[conversation_id]).await?
+>>>>>>> theirs
         }
         TabMutation::DeleteFolder(folder_id) => {
             let rows = Condition::all().add(opened_tab::Column::FolderId.eq(folder_id));
@@ -579,10 +583,45 @@ async fn mutate_tabs_and_bump(
     })
 }
 
+<<<<<<< ours
 /// Point every persisted tab of `conversation_ids`, in every space, at the
 /// folder its conversation row is in NOW (read inside the same transaction, so
 /// a move that lands after another one still leaves the tab on the final
 /// folder). Returns the scopes whose rows changed.
+=======
+async fn delete_conversations_tab_rows<C: ConnectionTrait>(
+    conn: &C,
+    conversation_ids: &[i32],
+) -> Result<u64, DbError> {
+    Ok(opened_tab::Entity::delete_many()
+        .filter(opened_tab::Column::ConversationId.is_in(conversation_ids.to_vec()))
+        .exec(conn)
+        .await?
+        .rows_affected)
+}
+
+/// [`delete_conversation_tabs_and_bump`] for several conversations, inside a
+/// transaction the caller holds and commits, with no event to send: for a
+/// caller that runs before anything listens (a migration). Bumps the version
+/// all the same.
+pub async fn delete_conversations_tabs_in<C: ConnectionTrait>(
+    conn: &C,
+    conversation_ids: &[i32],
+) -> Result<(), DbError> {
+    if conversation_ids.is_empty() {
+        return Ok(());
+    }
+    delete_conversations_tab_rows(conn, conversation_ids).await?;
+    let next = get_tabs_version(conn).await? + 1;
+    app_metadata_service::upsert_value(conn, OPENED_TABS_VERSION_KEY, &next.to_string()).await?;
+    Ok(())
+}
+
+/// Point every persisted tab of `conversation_ids` at the folder its
+/// conversation row is in NOW (read inside the same transaction, so a move
+/// that lands after another one still leaves the tab on the final folder).
+/// Returns how many rows changed.
+>>>>>>> theirs
 async fn retarget_rows<C: ConnectionTrait>(
     conn: &C,
     conversation_ids: &[i32],

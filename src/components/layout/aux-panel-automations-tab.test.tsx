@@ -33,9 +33,16 @@ vi.mock("@/hooks/use-active-project-folder", () => ({
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ setRoute: scene.setRoute }),
+  useOptionalWorkbenchRoute: () => null,
 }))
 vi.mock("@/contexts/aux-panel-context", () => ({
+<<<<<<< HEAD
   useAuxPanelActions: () => ({ setOpen: scene.setOpen }),
+=======
+  useAuxPanelContext: () => ({ setOpen: scene.setOpen }),
+  // No panel above the tab in these renderings, so nothing is hiding it.
+  useOptionalAuxPanelContext: () => null,
+>>>>>>> upstream/main
 }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => scene.mobile }))
 vi.mock("@/stores/app-workspace-store", () => {

@@ -71,6 +71,7 @@ export function useAuxPanelContext() {
   return ctx
 }
 
+<<<<<<< HEAD
 /** The panel's actions, without its state. */
 export type AuxPanelActions = Pick<
   AuxPanelContextValue,
@@ -102,6 +103,16 @@ const AuxPanelPendingRevealContext = createContext<string | null>(null)
 
 export function useAuxPanelPendingReveal(): string | null {
   return useContext(AuxPanelPendingRevealContext)
+=======
+/**
+ * The panel's state when there is a panel above, `null` when the tree is
+ * rendered on its own (outside the workspace shell). A tab body mounted
+ * outside the panel cannot be hidden by it, so callers that only ask "is this
+ * tab on screen" treat `null` as yes.
+ */
+export function useOptionalAuxPanelContext(): AuxPanelContextValue | null {
+  return useContext(AuxPanelContext)
+>>>>>>> upstream/main
 }
 
 function clampWidth(width: number, minWidth: number) {

@@ -34,9 +34,12 @@ const MAX_TPS = 999.9
  */
 export function useTokenOutputSpeed(
   message: LiveMessage,
+<<<<<<< HEAD
   /** Nobody sees the reading (a background tab): keep measuring, so the
    *  rate stays true, but publish nothing — each published sample is a
    *  render. The next sample after it unpauses publishes again. */
+=======
+>>>>>>> upstream/main
   paused = false
 ): number | null {
   const [tps, setTps] = useState<number | null>(null)
@@ -53,6 +56,7 @@ export function useTokenOutputSpeed(
   })
 
   useEffect(() => {
+    if (paused) return
     const counts = new TokenCountAccumulator()
     const tracker = new TokenSpeedTracker()
     let messageId: string | null = null
@@ -128,7 +132,7 @@ export function useTokenOutputSpeed(
     }, SAMPLE_MS)
 
     return () => clearInterval(timer)
-  }, [])
+  }, [paused])
 
   return tps
 }

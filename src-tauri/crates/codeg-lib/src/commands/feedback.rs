@@ -151,6 +151,7 @@ pub async fn submit_session_feedback(
     db: tauri::State<'_, crate::db::AppDatabase>,
     manager: tauri::State<'_, crate::acp::manager::ConnectionManager>,
 ) -> Result<crate::acp::feedback::FeedbackItem, crate::acp::error::AcpError> {
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/commands/feedback.rs
     manager
         .submit_client_feedback_spoken(
             &db,
@@ -161,6 +162,12 @@ pub async fn submit_session_feedback(
             spoken.unwrap_or(false),
         )
         .await
+=======
+    let item = manager.submit_feedback(&connection_id, text, blocks).await?;
+    // A person steering a dispatched conversation has taken it over.
+    crate::personal_agent::note_owner_prompt(&connection_id, None);
+    Ok(item)
+>>>>>>> upstream/main:src-tauri/src/commands/feedback.rs
 }
 
 #[cfg(test)]

@@ -22,7 +22,17 @@ pub use super::folder_group::Entity as FolderGroup;
 pub use super::folder_link::Entity as FolderLink;
 pub use super::model_provider::Entity as ModelProvider;
 pub use super::opened_tab::Entity as OpenedTab;
+<<<<<<< HEAD:src-tauri/crates/codeg-lib/src/db/entities/prelude.rs
 pub use super::prepared_prompt::Entity as PreparedPrompt;
+=======
+pub use super::personal_agent::Entity as PersonalAgent;
+pub use super::personal_agent_batch::Entity as PersonalAgentBatch;
+pub use super::personal_agent_dispatch::Entity as PersonalAgentDispatch;
+pub use super::personal_agent_event::Entity as PersonalAgentEvent;
+pub use super::personal_agent_item::Entity as PersonalAgentItem;
+pub use super::personal_agent_segment::Entity as PersonalAgentSegment;
+pub use super::personal_agent_timeline::Entity as PersonalAgentTimeline;
+>>>>>>> upstream/main:src-tauri/src/db/entities/prelude.rs
 pub use super::quick_message::Entity as QuickMessage;
 pub use super::space::Entity as Space;
 pub use super::token_usage_call::Entity as TokenUsageCall;

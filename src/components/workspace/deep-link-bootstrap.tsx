@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabStore, useTabActions } from "@/contexts/tab-context"
+<<<<<<< HEAD
 import { setConversationFocusHandler } from "@/lib/conversation-focus"
 import {
   resolveSessionLink,
@@ -12,6 +13,10 @@ import {
   takePendingHarnessLink,
   type PendingDeepLink,
 } from "@/lib/deep-link"
+=======
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { takePendingDeepLink, takePendingHarnessLink } from "@/lib/deep-link"
+>>>>>>> upstream/main
 import { queueHarnessLink } from "@/lib/harness-link"
 import {
   onQuickAskFocusPending,
@@ -38,6 +43,10 @@ import type { AgentType } from "@/lib/types"
  * the window straight at this query string before the webview exists. (macOS
  * learns about the link too late for that and uses {@link PetFocusBridge}'s
  * parked-target drain instead.)
+ *
+ * The conversations are shown for it: the tab it opens may be the one already
+ * active under the view the window opened on (the assistants page, say),
+ * which an activation alone would leave hidden.
  */
 export function DeepLinkBootstrap() {
   const foldersHydrated = useAppWorkspaceStore((s) => s.foldersHydrated)
@@ -53,7 +62,11 @@ export function DeepLinkBootstrap() {
     (s) => s.conversationsLoading
   )
   const { openTab } = useTabActions()
+<<<<<<< HEAD
   const tSpaces = useTranslations("Spaces")
+=======
+  const openConversations = useOptionalWorkbenchRoute()?.openConversations
+>>>>>>> upstream/main
   const ranRef = useRef(false)
 
   useEffect(() => {
@@ -135,6 +148,7 @@ export function DeepLinkBootstrap() {
           return
         }
 
+<<<<<<< HEAD
         // In its space: the window goes there, or the window showing it
         // brings it forward.
         await openSessionInItsSpace(
@@ -146,11 +160,25 @@ export function DeepLinkBootstrap() {
               toast(tSpaces("openElsewhere", { name: space.name })),
           }
         )
+=======
+        openConversations?.()
+        openTab(folderId, conversationId, rawAgent, true)
+>>>>>>> upstream/main
       } finally {
         clearUrl()
       }
     })()
+<<<<<<< HEAD
   }, [foldersHydrated, tabsHydrated, conversationsLoading, openTab, tSpaces])
+=======
+  }, [
+    foldersHydrated,
+    tabsHydrated,
+    conversationsLoading,
+    openTab,
+    openConversations,
+  ])
+>>>>>>> upstream/main
 
   return null
 }
@@ -183,8 +211,8 @@ type FocusRequest = {
  * A `codeg://harness/install?ref=…` link travels the same way, in a slot of
  * its own, behind the same nudge: every drain here takes both slots. What the
  * Harness slot gives is an item's address, handed on to `HarnessLinkBootstrap`
- * (inside the providers the Harness page needs, which this sits outside of),
- * which opens it once the workspace is ready.
+ * (which may mount after this, or not at all on this route), which opens it
+ * once the workspace is ready.
  *
  * A link can name the codeg server its session lives on
  * (`codeg://session/<id>?server=…`). One for a saved remote connection is
@@ -209,6 +237,7 @@ export function PetFocusBridge() {
   const foldersHydrated = useAppWorkspaceStore((s) => s.foldersHydrated)
   const tabsHydrated = useTabStore((s) => s.tabsHydrated)
   const { openTab } = useTabActions()
+<<<<<<< HEAD
   const t = useTranslations("DeepLink")
   const tSpaces = useTranslations("Spaces")
   // Read when a link is handled, without re-subscribing on a locale change.
@@ -218,13 +247,18 @@ export function PetFocusBridge() {
     tRef.current = t
     tSpacesRef.current = tSpaces
   }, [t, tSpaces])
+=======
+  // Shown for each conversation it opens, as DeepLinkBootstrap does.
+  const openConversations = useOptionalWorkbenchRoute()?.openConversations
+>>>>>>> upstream/main
 
   // Workspace state is read via getState() at attempt time; only the tab
-  // half still needs a ref mirror (it lives in a context, not a store).
-  const stateRef = useRef({ tabsHydrated, openTab })
+  // half (and the route) still needs a ref mirror (they live in contexts,
+  // not stores).
+  const stateRef = useRef({ tabsHydrated, openTab, openConversations })
   useEffect(() => {
-    stateRef.current = { tabsHydrated, openTab }
-  }, [tabsHydrated, openTab])
+    stateRef.current = { tabsHydrated, openTab, openConversations }
+  }, [tabsHydrated, openTab, openConversations])
 
   // Focus requests waiting for the workspace to hydrate. Both producers are
   // one-shot — a pet-panel click is an event with no replay, and a drained
@@ -269,6 +303,7 @@ export function PetFocusBridge() {
           // open the tab directly and let its title/content hydrate. We do NOT
           // gate on the conversations list — it loads independently of folders,
           // and waiting on it (without a ready flag) would drop the request.
+<<<<<<< HEAD
           const open = () =>
             stateRef.current.openTab(
               req.folderId,
@@ -294,6 +329,14 @@ export function PetFocusBridge() {
                   tSpacesRef.current("openElsewhere", { name: space.name })
                 ),
             }
+=======
+          stateRef.current.openConversations?.()
+          stateRef.current.openTab(
+            req.folderId,
+            req.conversationId,
+            req.agent,
+            true
+>>>>>>> upstream/main
           )
         }
       })
