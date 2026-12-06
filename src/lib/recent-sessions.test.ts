@@ -150,3 +150,66 @@ describe("compareByRecencyDesc (sidebar Recent)", () => {
     ])
   })
 })
+
+describe("switcher order with this device's focus history", () => {
+  const T = (min: number) => Date.parse("2026-12-06T10:00:00Z") + min * 60_000
+
+  it("puts the sessions focused here first, the latest first, then the rest", () => {
+    const list = [
+      // Viewed on the phone a moment ago: the server's view, not this
+      // device's focus.
+      conv(1, "2026-12-06T09:00:00Z", {
+        last_viewed_at: "2026-12-06T11:00:00Z",
+      }),
+      conv(2, "2026-12-06T09:00:00Z"),
+      conv(3, "2026-12-06T08:00:00Z"),
+      // The freshest activity, never focused here.
+      conv(4, "2026-12-06T11:30:00Z"),
+    ]
+    const focusedAt = new Map([
+      [3, T(20)],
+      [2, T(10)],
+    ])
+    const ids = recentSessions(list, {
+      knownFolderIds: known,
+      focusedAt,
+      limit: 10,
+    }).map((c) => c.id)
+    expect(ids).toEqual([3, 2, 1, 4])
+  })
+
+  it("still leaves out the session in front and what the sidebar does not list", () => {
+    const list = [
+      conv(1, "2026-12-06T09:00:00Z"),
+      conv(2, "2026-12-06T09:00:00Z", { kind: "loop" }),
+      conv(3, "2026-12-06T09:00:00Z"),
+    ]
+    const focusedAt = new Map([
+      [1, T(30)],
+      [2, T(20)],
+      [3, T(10)],
+    ])
+    const ids = recentSessions(list, {
+      knownFolderIds: known,
+      excludeId: 1,
+      focusedAt,
+      limit: 10,
+    }).map((c) => c.id)
+    expect(ids).toEqual([3])
+  })
+
+  it("falls back to the switch order with no history yet", () => {
+    const list = [
+      conv(1, "2026-12-06T09:00:00Z", {
+        last_viewed_at: "2026-12-06T10:00:00Z",
+      }),
+      conv(2, "2026-12-06T11:00:00Z"),
+    ]
+    const ids = recentSessions(list, {
+      knownFolderIds: known,
+      focusedAt: new Map(),
+      limit: 10,
+    }).map((c) => c.id)
+    expect(ids).toEqual([1, 2])
+  })
+})

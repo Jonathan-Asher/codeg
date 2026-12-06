@@ -15,6 +15,13 @@ export interface RecentSessionOptions {
    * that folder's sessions, archived or not.
    */
   excludeFolderIds?: ReadonlySet<number>
+  /**
+   * When the user last brought each session to the front on this device (ms,
+   * `session-focus-history`). Those sessions come first, the most recently
+   * focused first, whatever space they are in or whether they are still
+   * open; the rest follow in {@link compareBySwitchOrder} order.
+   */
+  focusedAt?: ReadonlyMap<number, number>
   limit: number
 }
 
@@ -72,18 +79,28 @@ export function compareBySwitchOrder(
   )
 }
 
-/** Sorts newest first by `first`, then `second`, then id, reading each
- *  row's times once (the lists re-sort on every row update). */
+/** Sorts newest first by `first`, then `second`, then `third` (when given),
+ *  then id, reading each row's times once (the lists re-sort on every row
+ *  update). */
 function sortedBy(
   list: readonly DbConversationSummary[],
   first: (conv: DbConversationSummary) => number,
-  second: (conv: DbConversationSummary) => number
+  second: (conv: DbConversationSummary) => number,
+  third?: (conv: DbConversationSummary) => number
 ): DbConversationSummary[] {
   return list
-    .map((conv) => ({ conv, first: first(conv), second: second(conv) }))
+    .map((conv) => ({
+      conv,
+      first: first(conv),
+      second: second(conv),
+      third: third ? third(conv) : 0,
+    }))
     .sort(
       (a, b) =>
-        b.first - a.first || b.second - a.second || b.conv.id - a.conv.id
+        b.first - a.first ||
+        b.second - a.second ||
+        b.third - a.third ||
+        b.conv.id - a.conv.id
     )
     .map((keyed) => keyed.conv)
 }
@@ -102,10 +119,25 @@ export function sortBySwitchOrder(
   return sortedBy(list, viewedTime, activityTime)
 }
 
+/** `list` by when this device last brought each to the front (`focusedAt`;
+ *  never reads as 0, so those come last), then in switch order. */
+export function sortByFocusThenSwitchOrder(
+  list: readonly DbConversationSummary[],
+  focusedAt: ReadonlyMap<number, number>
+): DbConversationSummary[] {
+  return sortedBy(
+    list,
+    (conv) => focusedAt.get(conv.id) ?? 0,
+    viewedTime,
+    activityTime
+  )
+}
+
 /**
- * The sessions worth switching to, in switcher order
- * ({@link compareBySwitchOrder}): the rows the sidebar lists (top-level, not
- * deleted — delegation children and loop runs are reached through their
+ * The sessions worth switching to, in switcher order: the ones this device
+ * brought to the front most recently first (`focusedAt`), then the rest by
+ * {@link compareBySwitchOrder}. Only the rows the sidebar lists (top-level,
+ * not deleted — delegation children and loop runs are reached through their
  * parent and the loops workbench instead).
  */
 export function recentSessions(
@@ -118,6 +150,7 @@ export function recentSessions(
     folderId,
     agentType,
     excludeFolderIds,
+    focusedAt,
     limit,
   } = options
   const listed = conversations.filter(
@@ -133,5 +166,9 @@ export function recentSessions(
         !excludeFolderIds.has(c.folder_id)) &&
       (agentType == null || c.agent_type === agentType)
   )
-  return sortBySwitchOrder(listed).slice(0, limit)
+  const sorted =
+    focusedAt != null && focusedAt.size > 0
+      ? sortByFocusThenSwitchOrder(listed, focusedAt)
+      : sortBySwitchOrder(listed)
+  return sorted.slice(0, limit)
 }

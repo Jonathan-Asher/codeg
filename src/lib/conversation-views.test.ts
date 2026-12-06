@@ -4,11 +4,18 @@ import type { DbConversationSummary } from "@/lib/types"
 
 const h = vi.hoisted(() => ({
   mark: vi.fn<(views: unknown) => Promise<void>>(async () => {}),
+  remoteActivation: false,
 }))
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   markConversationsViewed: (views: unknown) => h.mark(views),
+}))
+
+// Whether the last change of the tab in front mirrored another client.
+vi.mock("@/lib/composer-focus", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/composer-focus")>()),
+  isRemoteActivation: () => h.remoteActivation,
 }))
 
 const {
@@ -22,7 +29,11 @@ const { selectRecentConversationsWithReuse } =
   await import("@/components/conversations/sidebar-conversation-grouping")
 const { resetAppWorkspaceStore, useAppWorkspaceStore } =
   await import("@/stores/app-workspace-store")
-const { useTabStore } = await import("@/stores/tab-store")
+const { reloadTabSet, useTabStore } = await import("@/stores/tab-store")
+const { __resetWorkspaceWindowForTests } =
+  await import("@/lib/workspace-window")
+const { __resetFocusHistoryForTests, focusHistory, noteSessionFocused } =
+  await import("@/lib/session-focus-history")
 
 const T0 = Date.parse("2026-10-26T10:00:00.000Z")
 const MIN = 60_000
@@ -112,6 +123,10 @@ beforeEach(async () => {
   vi.setSystemTime(T0 + 60 * MIN)
   await flushConversationViews()
   h.mark.mockClear()
+  h.remoteActivation = false
+  localStorage.clear()
+  __resetFocusHistoryForTests()
+  __resetWorkspaceWindowForTests()
   resetAppWorkspaceStore()
   useTabStore.setState({
     tabsHydrated: false,
@@ -265,5 +280,172 @@ describe("startConversationViewTracking", () => {
     stop()
     await vi.runAllTimersAsync()
     expect(h.mark).toHaveBeenCalledWith([{ conversationId: 2, ageMs: 0 }])
+  })
+})
+
+describe("focus across spaces (the switcher's history on this device)", () => {
+  const inline = { defer: (fn: () => void) => fn() }
+
+  /** The window shows a set holding `ids`, `active` in front. */
+  function showSet(ids: number[], active: number | null, hydrated = true) {
+    const tabs = ids.map((id) => ({
+      id: `tab-${id}`,
+      kind: "conversation",
+      folderId: 1,
+      agentType: "claude_code",
+      conversationId: id,
+    }))
+    useTabStore.setState({
+      tabsHydrated: hydrated,
+      activeTabId: active == null ? null : `tab-${active}`,
+      rawTabs: tabs,
+      tabs,
+    } as never)
+  }
+
+  /** The window moves to space `spaceId` in place and its tabs load. */
+  function switchToSpace(spaceId: number, ids: number[], active: number) {
+    reloadTabSet({ kind: "space", spaceId })
+    showSet(ids, active)
+  }
+
+  const history = () => focusHistory().map((entry) => entry.id)
+
+  /** The switcher with nothing typed, `current` in front. */
+  const switcherHere = (current: number | null) =>
+    recentSessions(useAppWorkspaceStore.getState().conversations, {
+      knownFolderIds: new Set([1]),
+      excludeId: current,
+      focusedAt: new Map(focusHistory().map((e) => [e.id, e.at])),
+      limit: 10,
+    }).map((c) => c.id)
+
+  beforeEach(() => {
+    seed([1, 2, 3, 4, 5, 6].map((id) => conv(id, T0)))
+  })
+
+  afterEach(() => {
+    __resetWorkspaceWindowForTests()
+  })
+
+  it("1 → 2 → 3: the space-2 tab comes first, though only passed through", () => {
+    showSet([1, 2], 1) // space 1 restored
+    const stop = startConversationViewTracking(inline)
+    expect(history()).toEqual([])
+
+    vi.advanceTimersByTime(MIN)
+    switchToSpace(2, [3, 4], 3)
+    vi.advanceTimersByTime(MIN)
+    switchToSpace(3, [5, 6], 5)
+
+    expect(history()).toEqual([5, 3])
+    expect(switcherHere(5)[0]).toBe(3)
+    // The server hears of the arrivals too (every client's Recent).
+    expect(row(3).last_viewed_at).toBeDefined()
+    stop()
+  })
+
+  it("1 → 2 (a tab in the middle) → 3: that tab comes first", () => {
+    showSet([1, 2], 1)
+    const stop = startConversationViewTracking(inline)
+
+    vi.advanceTimersByTime(MIN)
+    showSet([1, 2], 2) // a click in space 1
+    vi.advanceTimersByTime(MIN)
+    switchToSpace(2, [3, 4], 3)
+    vi.advanceTimersByTime(MIN)
+    showSet([3, 4], 4) // a click on the middle tab of space 2
+    vi.advanceTimersByTime(MIN)
+    switchToSpace(3, [5, 6], 5)
+
+    expect(switcherHere(5).slice(0, 3)).toEqual([4, 3, 2])
+    stop()
+  })
+
+  it("keeps the order across a reload of the window", () => {
+    showSet([1, 2], 1)
+    const stop = startConversationViewTracking(inline)
+    vi.advanceTimersByTime(MIN)
+    showSet([1, 2], 2)
+    vi.advanceTimersByTime(MIN)
+    switchToSpace(2, [3, 4], 4)
+    stop()
+
+    __resetFocusHistoryForTests() // the window reloads
+    expect(history()).toEqual([4, 2])
+    expect(switcherHere(4)[0]).toBe(2)
+  })
+
+  it("does not count a space's tab replaced at once by the session picked there", () => {
+    const queued: Array<() => void> = []
+    showSet([1, 2], 1)
+    const stop = startConversationViewTracking({
+      defer: (fn) => queued.push(fn),
+    })
+
+    // ⌘K picks session 6, a tab of space 2: the window goes there and,
+    // once its tabs are in, brings 6 to the front in the same frame.
+    reloadTabSet({ kind: "space", spaceId: 2 })
+    showSet([3, 6], 3)
+    showSet([3, 6], 6)
+    for (const fn of queued.splice(0)) fn()
+
+    expect(history()).toEqual([6])
+    stop()
+  })
+
+  it("still does not count the tabs restored when the window first loads", () => {
+    const stop = startConversationViewTracking(inline)
+    showSet([1, 2], 1, false)
+    showSet([1, 2], 1)
+    // A backend reset loads the same set again.
+    showSet([1, 2], 1, false)
+    showSet([1, 2], 1)
+
+    expect(history()).toEqual([])
+    stop()
+  })
+
+  it("counts the window coming back to the front", () => {
+    // The window opened behind another one (jsdom's document has no focus).
+    showSet([1, 2], 1)
+    const stop = startConversationViewTracking(inline)
+    expect(history()).toEqual([])
+    window.dispatchEvent(new Event("focus"))
+    expect(history()).toEqual([1])
+    vi.advanceTimersByTime(MIN)
+    showSet([1, 2], 2)
+    expect(history()).toEqual([2, 1])
+
+    // Another window of this device brings 5 to the front meanwhile.
+    window.dispatchEvent(new Event("blur"))
+    vi.advanceTimersByTime(MIN)
+    noteSessionFocused(5)
+    vi.advanceTimersByTime(MIN)
+    window.dispatchEvent(new Event("focus"))
+    expect(history()).toEqual([2, 5, 1])
+
+    // Back from another app: 2 is the last focused already, nothing moves.
+    const at = focusHistory()[0].at
+    window.dispatchEvent(new Event("blur"))
+    vi.advanceTimersByTime(MIN)
+    window.dispatchEvent(new Event("focus"))
+    expect(focusHistory()[0]).toEqual({ id: 2, at })
+    stop()
+  })
+
+  it("leaves another client's focus, mirrored here, to that client", () => {
+    showSet([1, 2], 1)
+    const stop = startConversationViewTracking(inline)
+
+    h.remoteActivation = true
+    showSet([1, 2], 2) // the phone brought 2 to the front
+    expect(history()).toEqual([])
+    expect(row(2).last_viewed_at).toBeUndefined()
+
+    h.remoteActivation = false
+    showSet([1, 2], 1)
+    expect(history()).toEqual([1])
+    stop()
   })
 })

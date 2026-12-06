@@ -1,6 +1,11 @@
 import { markConversationsViewed } from "@/lib/api"
+import { isRemoteActivation } from "@/lib/composer-focus"
+import {
+  lastFocusedSession,
+  noteSessionFocused,
+} from "@/lib/session-focus-history"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { useTabStore } from "@/stores/tab-store"
+import { currentTabSetEpoch, useTabStore } from "@/stores/tab-store"
 
 /**
  * Views are reported this long after the last one, so a burst of switches
@@ -53,9 +58,24 @@ export async function flushConversationViews(
   }
 }
 
-function activeConversationId(): number | null {
+function activeTabIdentity(): {
+  tabId: string | null
+  conversationId: number | null
+} {
   const { activeTabId, tabs } = useTabStore.getState()
-  return tabs.find((tab) => tab.id === activeTabId)?.conversationId ?? null
+  return {
+    tabId: activeTabId,
+    conversationId:
+      tabs.find((tab) => tab.id === activeTabId)?.conversationId ?? null,
+  }
+}
+
+/** The user brought `conversationId` to the front at `at`: the switcher's
+ *  history on this device (`session-focus-history`) and the server's view
+ *  (`last_viewed_at`, every client's lists) both hear of it. */
+function noteFocus(conversationId: number, at: number = Date.now()): void {
+  noteSessionFocused(conversationId, at)
+  noteConversationViewed(conversationId, at)
 }
 
 /** Runs `fn` once the frame being drawn has painted: the switch itself
@@ -80,14 +100,31 @@ function pageVisible(): boolean {
   )
 }
 
+function windowFocused(): boolean {
+  return typeof document === "undefined" || document.hasFocus()
+}
+
 /**
- * Record a view each time a conversation BECOMES the active tab: picked in
- * the switcher, clicked in the sidebar, opened from a link or a
- * notification, switched to among the tabs. Moving through the switcher's
- * rows or hovering a session changes no tab, so it records nothing. Neither
- * does the tab restored when the tabs load: that is where the user left off,
- * not something just opened. A switch made while the page is hidden (another
- * window drove it) counts once the page is shown with it still active.
+ * Record a focus each time a conversation comes to the front of this window:
+ *
+ * - it BECOMES the active tab: picked in the switcher, clicked in the sidebar
+ *   or the strip, stepped to (⌃Tab, ⌘1–9), opened from a link or a
+ *   notification;
+ * - the window moves to another space in place, and the space's tab in front
+ *   is that conversation (the arriving tab is what the user now looks at);
+ * - the window comes back to the front with it in front (another window or
+ *   app was in front meanwhile).
+ *
+ * Moving through the switcher's rows or hovering a session changes no tab, so
+ * it records nothing. Neither does the tab restored when the window's tabs
+ * first load (or load again after a backend reset): that is where the user
+ * left off, not something just opened. Nor a change of the tab in front that
+ * mirrors another client (the phone, another window on the same set): that
+ * client records its own. A tab passed through on the way to another one in
+ * the same frame (a space's tab in front, replaced at once by the session the
+ * switcher picked there) is not recorded either. A switch made while the page
+ * is hidden (another window drove it) counts once the page is shown with it
+ * still in front.
  *
  * Returns the stop function; stopping reports whatever is still queued.
  */
@@ -95,48 +132,90 @@ export function startConversationViewTracking({
   defer = afterNextPaint,
 }: ViewTrackingOptions = {}): () => void {
   let hydrated = false
+  // The tab-set generation (`currentTabSetEpoch`) last seen loaded; null
+  // before the first load.
+  let hydratedEpoch: number | null = null
   let current: number | null = null
+  let currentTabId: string | null = null
   let hidden: number | null = null
+  // The window was seen losing focus since its last focus was recorded.
+  let blurred = !windowFocused()
+
+  const record = (id: number) => {
+    if (!pageVisible()) {
+      hidden = id
+      return
+    }
+    const at = Date.now()
+    defer(() => {
+      // Still in front once the switch has painted: not one passed through.
+      if (current === id) noteFocus(id, at)
+    })
+  }
 
   const check = () => {
     if (!useTabStore.getState().tabsHydrated) {
-      // Before the first load, or after a backend switch reset the tabs: the
-      // next load restores tabs, it does not open them.
+      // Before the first load, after a backend switch reset the tabs, or
+      // while a space the window moved to loads.
       hydrated = false
       return
     }
-    const id = activeConversationId()
+    const { tabId, conversationId: id } = activeTabIdentity()
+    const tabChanged = tabId !== currentTabId
+    currentTabId = tabId
     if (!hydrated) {
       hydrated = true
+      const epoch = currentTabSetEpoch()
+      // Another set than the one last loaded: the window moved to a space in
+      // place. The first load, or a reload of the same set, restores.
+      const arrived = hydratedEpoch != null && hydratedEpoch !== epoch
+      hydratedEpoch = epoch
       current = id
+      hidden = null
+      if (arrived && id != null) record(id)
       return
     }
     if (id === current) return
     current = id
     hidden = null
     if (id == null) return
-    if (!pageVisible()) {
-      hidden = id
-      return
-    }
-    const at = Date.now()
-    defer(() => noteConversationViewed(id, at))
+    // Another client's focus, mirrored here (`composer-focus`). Read only
+    // when the tab in front changed: the session of the same tab changing
+    // (a draft that became a session, "switch this tab") is this window's.
+    if (tabChanged && isRemoteActivation()) return
+    record(id)
   }
   const onVisibilityChange = () => {
     if (!pageVisible()) {
       void flushConversationViews()
       return
     }
-    if (hidden != null && hidden === current) noteConversationViewed(hidden)
+    if (hidden != null && hidden === current) noteFocus(hidden)
     hidden = null
+  }
+  const onWindowBlur = () => {
+    blurred = true
+  }
+  const onWindowFocus = () => {
+    if (!blurred) return
+    blurred = false
+    if (!hydrated || current == null || !pageVisible()) return
+    // Already the last one focused on this device (the window lost focus to
+    // another app, a menu or a dialog of its own): nothing moves.
+    if (lastFocusedSession() === current) return
+    noteFocus(current)
   }
 
   check()
   const unsubscribe = useTabStore.subscribe(check)
   document.addEventListener("visibilitychange", onVisibilityChange)
+  window.addEventListener("focus", onWindowFocus)
+  window.addEventListener("blur", onWindowBlur)
   return () => {
     unsubscribe()
     document.removeEventListener("visibilitychange", onVisibilityChange)
+    window.removeEventListener("focus", onWindowFocus)
+    window.removeEventListener("blur", onWindowBlur)
     void flushConversationViews()
   }
 }
