@@ -217,11 +217,7 @@ import {
   useOptionalConnectionStore,
 } from "@/contexts/acp-connection-contexts"
 import { useActiveFolder } from "@/contexts/active-folder-context"
-import {
-  HIDDEN_STREAM_FLUSH_MS,
-  onStreamViewShown,
-  streamViewHidden,
-} from "@/lib/stream-visibility"
+import { onStreamViewShown, streamHoldMs } from "@/lib/stream-visibility"
 
 /**
  * A session id we are willing to interpolate into a shell command we hand the
@@ -5336,14 +5332,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // A transcript nobody can see (a background tab, a hidden window)
         // waits longer; it lands at once when it shows (the
         // `onStreamViewShown` subscription above). See `stream-visibility.ts`.
-        const delay = streamViewHidden(contextKey)
-          ? HIDDEN_STREAM_FLUSH_MS
-          : streamFlushDelayMs(
-              liveRerenderChars(
-                storeRef.current.connections.get(contextKey)?.liveMessage
-                  ?.content
-              )
+        const delay =
+          streamHoldMs(contextKey) ??
+          streamFlushDelayMs(
+            liveRerenderChars(
+              storeRef.current.connections.get(contextKey)?.liveMessage?.content
             )
+          )
         flushTimersRef.current.set(
           contextKey,
           setTimeout(() => flushStreamingQueue(contextKey), delay)

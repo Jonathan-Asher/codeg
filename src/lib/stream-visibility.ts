@@ -8,9 +8,9 @@
  * the user: the reply re-parsed, laid out, scrolled to its end. Three
  * sessions streaming behind one idle tab kept the web view busy most of a
  * core with nothing visible changing. Nobody reads a hidden tab, so its
- * deltas coalesce for `HIDDEN_STREAM_FLUSH_MS` instead of a frame; the
- * moment it shows (its tab comes forward, the window comes back) whatever
- * is queued lands at once, before the view's first frame.
+ * deltas coalesce for a second instead of a frame (every tab's for longer
+ * while the whole window is hidden); the moment it shows (its tab comes
+ * forward, the window comes back) whatever is queued lands at once.
  *
  * Only the coalescing window changes. Every event that mutates the live
  * message — a tool card, a permission prompt, the end of the turn — still
@@ -20,8 +20,15 @@
  * normal window: nothing renders it either way.
  */
 
-/** How long a hidden transcript's deltas coalesce: one batch a second. */
+/** How long a background tab's deltas coalesce: one batch a second. */
 export const HIDDEN_STREAM_FLUSH_MS = 1000
+/**
+ * How long deltas coalesce while the whole page is hidden (the window
+ * minimized, covered, the app hidden): every tab, the front one included.
+ * The engine draws nothing then, so a batch is all script — rebuilding the
+ * reply and its rows — and fewer of them is all there is to save.
+ */
+export const PAGE_HIDDEN_STREAM_FLUSH_MS = 4000
 
 type ShownListener = (contextKey: string) => void
 
@@ -100,14 +107,16 @@ export function registerStreamView(
 }
 
 /**
- * Whether `contextKey` has a view and nobody can see it: its tab is in the
- * background, or the whole page is hidden (window minimized, covered, app
- * hidden).
+ * How long `contextKey`'s deltas may wait, when it has a view and nobody can
+ * see it: its tab is in the background (`HIDDEN_STREAM_FLUSH_MS`), or the
+ * whole page is hidden (`PAGE_HIDDEN_STREAM_FLUSH_MS`). `null` = on screen,
+ * or no view: the normal window.
  */
-export function streamViewHidden(contextKey: string): boolean {
+export function streamHoldMs(contextKey: string): number | null {
   const entry = views.get(contextKey)
-  if (!entry) return false
-  return !entry.shown || !pageVisible()
+  if (!entry) return null
+  if (!pageVisible()) return PAGE_HIDDEN_STREAM_FLUSH_MS
+  return entry.shown ? null : HIDDEN_STREAM_FLUSH_MS
 }
 
 /**

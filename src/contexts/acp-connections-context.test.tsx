@@ -5507,7 +5507,7 @@ describe("streaming flush window widens with the run it re-renders", () => {
         text: "away",
       })
       act(() => {
-        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
+        vi.advanceTimersByTime(HIDDEN_STREAM_FLUSH_MS)
       })
       expect(liveText()).toBe("")
       state = "visible"

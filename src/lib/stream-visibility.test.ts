@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
+  HIDDEN_STREAM_FLUSH_MS,
+  PAGE_HIDDEN_STREAM_FLUSH_MS,
   onStreamViewShown,
   registerStreamView,
   resetStreamVisibilityForTests,
-  streamViewHidden,
+  streamHoldMs,
 } from "./stream-visibility"
 
 let pageState: DocumentVisibilityState = "visible"
@@ -23,22 +25,25 @@ afterEach(() => {
 
 describe("stream visibility", () => {
   it("keeps the normal window for a key no view reports", () => {
-    expect(streamViewHidden("tab-1")).toBe(false)
+    expect(streamHoldMs("tab-1")).toBeNull()
   })
 
-  it("is hidden while the view's tab is in the background", () => {
+  it("holds a view's deltas while its tab is in the background", () => {
     const view = registerStreamView("tab-1", false)
-    expect(streamViewHidden("tab-1")).toBe(true)
+    expect(streamHoldMs("tab-1")).toBe(HIDDEN_STREAM_FLUSH_MS)
     view.update(true)
-    expect(streamViewHidden("tab-1")).toBe(false)
+    expect(streamHoldMs("tab-1")).toBeNull()
   })
 
-  it("is hidden while the page is, whatever the tab", () => {
+  it("holds every view's deltas longer while the page is hidden", () => {
     registerStreamView("tab-1", true)
+    registerStreamView("tab-2", false)
     setPage("hidden")
-    expect(streamViewHidden("tab-1")).toBe(true)
+    expect(streamHoldMs("tab-1")).toBe(PAGE_HIDDEN_STREAM_FLUSH_MS)
+    expect(streamHoldMs("tab-2")).toBe(PAGE_HIDDEN_STREAM_FLUSH_MS)
     setPage("visible")
-    expect(streamViewHidden("tab-1")).toBe(false)
+    expect(streamHoldMs("tab-1")).toBeNull()
+    expect(streamHoldMs("tab-2")).toBe(HIDDEN_STREAM_FLUSH_MS)
   })
 
   it("tells the listeners when a hidden view comes on screen", () => {
@@ -79,15 +84,15 @@ describe("stream visibility", () => {
   it("lets a later view of the key replace an earlier one", () => {
     const first = registerStreamView("tab-1", false)
     const second = registerStreamView("tab-1", true)
-    expect(streamViewHidden("tab-1")).toBe(false)
+    expect(streamHoldMs("tab-1")).toBeNull()
     // The replaced view can neither change nor remove the current one.
     first.update(false)
     first.dispose()
-    expect(streamViewHidden("tab-1")).toBe(false)
+    expect(streamHoldMs("tab-1")).toBeNull()
     second.update(false)
-    expect(streamViewHidden("tab-1")).toBe(true)
+    expect(streamHoldMs("tab-1")).toBe(HIDDEN_STREAM_FLUSH_MS)
     second.dispose()
-    expect(streamViewHidden("tab-1")).toBe(false)
+    expect(streamHoldMs("tab-1")).toBeNull()
   })
 
   it("stops telling a listener once it unsubscribes", () => {
