@@ -11781,3 +11781,47 @@ describe("hasPrompted: whether a turn has run on the connection", () => {
     expect(hasPrompted()).toBe(false)
   })
 })
+
+describe("a tab whose session is connected, brought back to the front", () => {
+  async function connected() {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    emitAcpEvent(latestAttachHandlers(), {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "connected",
+    } as EventEnvelope)
+    expect(h.store!.getConnection(TAB)?.status).toBe("connected")
+    h.acpGetAgentStatus.mockClear()
+    h.acpConnect.mockClear()
+  }
+
+  it("is left as it is: no preflight round trip, never shown as connecting", async () => {
+    await connected()
+    const seen: string[] = []
+    const unsub = h.store!.subscribeKey(TAB, () =>
+      seen.push(h.store!.getConnectPending(TAB) ? "pending" : "idle")
+    )
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    unsub()
+    expect(h.acpGetAgentStatus).not.toHaveBeenCalled()
+    expect(h.acpConnect).not.toHaveBeenCalled()
+    expect(seen).not.toContain("pending")
+    expect(h.store!.getConnection(TAB)?.status).toBe("connected")
+  })
+
+  it("still connects anew for another directory", async () => {
+    await connected()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/y", "sess-1", 42)
+    })
+    expect(h.acpGetAgentStatus).toHaveBeenCalled()
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+})
