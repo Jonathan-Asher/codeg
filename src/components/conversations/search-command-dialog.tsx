@@ -35,6 +35,11 @@ import {
 } from "@/lib/api"
 import { setPendingFind } from "@/lib/pending-find"
 import { recentSessions } from "@/lib/recent-sessions"
+import { useSessionFocusHistory } from "@/lib/session-focus-history"
+import {
+  startSessionSpaceIndex,
+  useSessionSpaces,
+} from "@/lib/session-space-index"
 import { archivedFolderIds } from "@/components/conversations/sidebar-conversation-grouping"
 import { useShowRecentOnSearch } from "@/lib/search-recent-prefs"
 import {
@@ -60,7 +65,14 @@ import {
   type SessionOpenIntent,
 } from "@/lib/session-open-decision"
 import { useOpenSession } from "@/hooks/use-open-session"
-import { openSessionInItsSpace } from "@/lib/open-session-in-space"
+import {
+  decideSessionSpace,
+  openSessionInItsSpace,
+} from "@/lib/open-session-in-space"
+import type { Space } from "@/lib/spaces-api"
+import { spaceSwatchHex } from "@/lib/space-colors"
+import { useSpacesStore } from "@/stores/spaces-store"
+import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
 import type {
   AgentType,
   ConversationStatus,
@@ -218,6 +230,36 @@ interface ConversationRowProps {
   time: string | null
   /** A short label after the title (an archived folder's "Archived"). */
   badge?: string
+  /** The space the session lives in when it is not the one on screen:
+   *  picking the row goes there. */
+  space?: Space | null
+}
+
+/** A row's space: its emoji or color dot, and its name. */
+function SpaceBadge({ space }: { space: Space }) {
+  const color = spaceSwatchHex(space.color)
+  return (
+    <span
+      data-space-badge={space.id}
+      className="flex max-w-32 shrink-0 items-center gap-1 rounded-sm bg-muted px-1.5 text-xs text-muted-foreground"
+    >
+      {space.icon ? (
+        <span aria-hidden="true" className="shrink-0 leading-none">
+          {space.icon}
+        </span>
+      ) : (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-2 shrink-0 rounded-full",
+            !color && "bg-muted-foreground/60"
+          )}
+          style={color ? { backgroundColor: color } : undefined}
+        />
+      )}
+      <span className="truncate">{space.name}</span>
+    </span>
+  )
 }
 
 /**
@@ -235,11 +277,13 @@ const ConversationRow = memo(function ConversationRow({
   agentType,
   time,
   badge,
+  space,
 }: ConversationRowProps) {
   return (
     <CommandItem value={value} onSelect={() => onPick(conversation)}>
       <ConversationStatusDot status={status as ConversationStatus} />
       <span className="flex-1 truncate">{title}</span>
+      {space && <SpaceBadge space={space} />}
       {badge && (
         <span className="shrink-0 rounded-sm bg-muted px-1.5 text-xs text-muted-foreground">
           {badge}
@@ -343,8 +387,9 @@ export function SearchCommandDialog({
     })
   }, [allFolders, folderGroups])
   // With nothing typed, the Conversations tab is a session switcher, like
-  // Alt-Tab: the conversation in front is left out and the most recently
-  // active other one comes first, selected, so Enter goes straight back to it.
+  // Alt-Tab: the conversation in front is left out and the one brought to
+  // the front before it comes first, selected, so Enter goes straight back
+  // to it, even in another space.
   const [showRecent] = useShowRecentOnSearch()
   const activeConversationId = useTabStore(
     (s) =>
@@ -484,6 +529,45 @@ export function SearchCommandDialog({
   }, [open, showRecent, storeEmpty])
   const recentSource = storeEmpty ? fetchedConversations : allConversations
 
+  // With nothing typed, the sessions this device brought to the front come
+  // first, the most recent first, in whatever space they are and whether or
+  // not they are still open (`session-focus-history`).
+  const focusHistory = useSessionFocusHistory()
+  const focusedAt = useMemo(
+    () => new Map(focusHistory.map((entry) => [entry.id, entry.at])),
+    [focusHistory]
+  )
+
+  // A row whose session is a tab of another space says which: picking it goes
+  // there (`open-session-in-space`). The spaces' sets are kept while the
+  // server has more than one space (`session-space-index`).
+  const spacesSupported = useSpacesStore((s) => s.supported)
+  const spaces = useSpacesStore((s) => s.spaces)
+  const tabSet = useCurrentTabSet()
+  const indexSpaces = spacesSupported === true && spaces.length > 1
+  useEffect(() => {
+    if (!indexSpaces) return
+    return startSessionSpaceIndex()
+  }, [indexSpaces])
+  const sessionSpaces = useSessionSpaces()
+  const spaceOfRow = useCallback(
+    (conv: DbConversationSummary): Space | null => {
+      if (!indexSpaces || openConversationIds.has(conv.id)) return null
+      const spaceIds = sessionSpaces.get(conv.id)
+      if (!spaceIds) return null
+      // Where a pick would go, the way the pick decides it.
+      const decision = decideSessionSpace({
+        supported: true,
+        inCurrentSet: false,
+        spaceIds,
+        spaces,
+        current: tabSet,
+      })
+      return decision.kind === "space" ? decision.space : null
+    },
+    [indexSpaces, openConversationIds, sessionSpaces, spaces, tabSet]
+  )
+
   // The conversation in the active tab. It is never offered: picking it would
   // only close the dialog, so it stays out of the recent list and the results.
   // Tracked while the dialog is hidden too, so it opens already right — but
@@ -508,6 +592,7 @@ export function SearchCommandDialog({
       folderId: tabFolderId,
       agentType: tabAgentFilter,
       excludeFolderIds: archivedIds,
+      focusedAt,
       limit: RECENT_SESSION_LIMIT,
     })
     return alsoExcludedId == null
@@ -522,6 +607,7 @@ export function SearchCommandDialog({
     tabFolderId,
     tabAgentFilter,
     archivedIds,
+    focusedAt,
   ])
 
   const shownResults = useMemo(
@@ -968,6 +1054,7 @@ export function SearchCommandDialog({
             folderName={folderLabel(conv.folder_id)}
             agentType={conv.agent_type}
             time={relativeTime(conv.updated_at)}
+            space={spaceOfRow(conv)}
           />
         ))}
       </CommandGroup>
@@ -991,6 +1078,7 @@ export function SearchCommandDialog({
             badge={
               archivedIds.has(conv.folder_id) ? t("archivedBadge") : undefined
             }
+            space={spaceOfRow(conv)}
           />
         ))}
       </CommandGroup>
