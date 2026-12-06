@@ -710,9 +710,9 @@ const STEP_DURATION_MS = 280
 
 /**
  * The next (1) or previous (-1) space with the transition: ⌘⌥ arrows and
- * ⌘[ ⌘] (which go round from the last to the first, `wrap`) and the mouse's
- * side buttons. A step asked for during a transition waits for it. False
- * when there is nowhere to go, so the key goes on.
+ * the mouse's side buttons (which may go round from the last to the first,
+ * `wrap`). A step asked for during a transition waits for it. False when
+ * there is nowhere to go, so the key goes on.
  */
 export function requestSpaceStep(
   delta: SwipeDirection,
