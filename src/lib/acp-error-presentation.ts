@@ -139,6 +139,7 @@ export function isTurnFailureCode(code: string | null | undefined): boolean {
  */
 const FAILED_TURN_VERDICTS: ReadonlySet<string> = new Set([
   "turn_failed_auth_required",
+  "turn_failed_safeguard_refusal",
   "turn_failed_empty",
   "turn_failed_empty_protocol",
   "turn_failed_empty_metadata",
@@ -148,6 +149,19 @@ const FAILED_TURN_VERDICTS: ReadonlySet<string> = new Set([
 
 export function isFailedTurnVerdict(code: string | null | undefined): boolean {
   return typeof code === "string" && FAILED_TURN_VERDICTS.has(code)
+}
+
+/**
+ * The safety classifier's category ("cyber") a `turn_failed_safeguard_refusal`
+ * verdict names, read from the backend's English line
+ * (`safeguard_refusal::message`: "… refused this request (cyber). …"). Null
+ * when it names none. Read from the message rather than sent on its own so a
+ * snapshot's `last_error`, which keeps only the code and the message, says it
+ * too.
+ */
+export function safeguardRefusalCategory(message: string): string | null {
+  const match = /refused this request \(([a-z0-9 ]{1,40})\)/.exec(message)
+  return match ? match[1] : null
 }
 
 /**

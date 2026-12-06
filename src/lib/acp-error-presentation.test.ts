@@ -6,6 +6,7 @@ import {
   isTurnFailureCode,
   rejectedPromptText,
   routeAcpError,
+  safeguardRefusalCategory,
 } from "./acp-error-presentation"
 
 describe("routeAcpError", () => {
@@ -154,6 +155,7 @@ describe("isFailedTurnVerdict", () => {
   it("is the verdicts where nothing came back or the agent would not run", () => {
     for (const code of [
       "turn_failed_auth_required",
+      "turn_failed_safeguard_refusal",
       "turn_failed_empty",
       "turn_failed_empty_protocol",
       "turn_failed_empty_metadata",
@@ -187,5 +189,29 @@ describe("rejectedPromptText", () => {
 
   it("leaves any other message as it is", () => {
     expect(rejectedPromptText("API key expired.")).toBe("API key expired.")
+  })
+})
+
+describe("safeguardRefusalCategory", () => {
+  it("reads the category the backend's line names", () => {
+    expect(
+      safeguardRefusalCategory(
+        "Claude Code's safety filter refused this request (cyber). Your sign-in is fine. Rephrase or split the request, or continue with another model."
+      )
+    ).toBe("cyber")
+    expect(
+      safeguardRefusalCategory(
+        "Claude Code's safety filter refused this request (reasoning extraction). Your sign-in is fine."
+      )
+    ).toBe("reasoning extraction")
+  })
+
+  it("is null when the line names none", () => {
+    expect(
+      safeguardRefusalCategory(
+        "Claude Code's safety filter refused this request. Your sign-in is fine."
+      )
+    ).toBeNull()
+    expect(safeguardRefusalCategory("")).toBeNull()
   })
 })

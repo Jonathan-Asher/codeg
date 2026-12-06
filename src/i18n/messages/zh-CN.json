@@ -4380,6 +4380,8 @@
           "turnFailedMaxTurnRequests": "{agent} 已达到本轮回复允许的最大请求次数。",
           "turnFailedUnknown": "{agent} 以未知的停止原因结束了本轮回复。",
           "turnFailedAuthRequired": "{agent} 需要你重新登录后才能执行本轮回复。请在设置中登录，然后重新发送这条消息。",
+          "turnFailedSafeguardRefusal": "{agent} 的安全过滤器拒绝了此请求。你的登录状态正常。请换种说法或拆分请求，或改用其他模型继续。",
+          "turnFailedSafeguardRefusalCategory": "{agent} 的安全过滤器拒绝了此请求（{category}）。你的登录状态正常。请换种说法或拆分请求，或改用其他模型继续。",
           "agentAuthRequired": "{agent} 无法建立会话：没有可用的登录凭据。请在 设置 → 智能体 → {agent} 中重新登录，然后重新打开该会话。",
           "agentRuntimeOutdated": "{agent} 版本过旧，无法配合当前版本的 Codeg 使用。请更新后重新打开该会话。",
           "grokModelSwitchIncompatibleAgent": "{agent} 无法在已有对话中切换到该模型，请新建会话以使用它。",

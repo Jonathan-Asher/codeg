@@ -4380,6 +4380,8 @@
           "turnFailedMaxTurnRequests": "{agent} hat die maximale Anzahl zulässiger Anfragen für diese Runde erreicht.",
           "turnFailedUnknown": "{agent} hat die Runde mit einem unbekannten Stoppgrund beendet.",
           "turnFailedAuthRequired": "{agent} benötigt eine erneute Anmeldung, bevor diese Runde ausgeführt werden kann. Melde dich in den Einstellungen an und sende die Nachricht erneut.",
+          "turnFailedSafeguardRefusal": "Der Sicherheitsfilter von {agent} hat diese Anfrage abgelehnt. Deine Anmeldung ist in Ordnung. Formuliere die Anfrage um, teile sie auf oder mach mit einem anderen Modell weiter.",
+          "turnFailedSafeguardRefusalCategory": "Der Sicherheitsfilter von {agent} hat diese Anfrage abgelehnt ({category}). Deine Anmeldung ist in Ordnung. Formuliere die Anfrage um, teile sie auf oder mach mit einem anderen Modell weiter.",
           "agentAuthRequired": "{agent} konnte keine Sitzung starten: Es sind keine verwendbaren Anmeldedaten vorhanden. Melde dich unter Einstellungen → Agenten → {agent} erneut an und öffne diese Unterhaltung neu.",
           "agentRuntimeOutdated": "{agent} ist für diese Version von Codeg zu alt. Aktualisiere es und öffne diese Unterhaltung dann erneut.",
           "grokModelSwitchIncompatibleAgent": "{agent} kann in einer bestehenden Unterhaltung nicht zu diesem Modell wechseln. Starte eine neue Sitzung, um es zu verwenden.",

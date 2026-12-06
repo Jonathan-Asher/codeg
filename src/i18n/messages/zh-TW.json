@@ -4380,6 +4380,8 @@
           "turnFailedMaxTurnRequests": "{agent} 已達到此輪回覆允許的最大請求次數。",
           "turnFailedUnknown": "{agent} 以未知的停止原因結束了此輪回覆。",
           "turnFailedAuthRequired": "{agent} 需要你重新登入後才能執行本輪回覆。請在設定中登入，然後重新傳送這則訊息。",
+          "turnFailedSafeguardRefusal": "{agent} 的安全過濾器拒絕了此請求。你的登入狀態正常。請換個說法或拆分請求，或改用其他模型繼續。",
+          "turnFailedSafeguardRefusalCategory": "{agent} 的安全過濾器拒絕了此請求（{category}）。你的登入狀態正常。請換個說法或拆分請求，或改用其他模型繼續。",
           "agentAuthRequired": "{agent} 無法建立工作階段：沒有可用的登入憑證。請在 設定 → 智能體 → {agent} 中重新登入，然後重新開啟此對話。",
           "agentRuntimeOutdated": "{agent} 版本過舊，無法搭配目前版本的 Codeg 使用。請更新後重新開啟此對話。",
           "grokModelSwitchIncompatibleAgent": "{agent} 無法在既有對話中切換到該模型，請新建工作階段以使用它。",
