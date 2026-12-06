@@ -167,7 +167,8 @@ expression: detail.turns
       }
     ],
     "timestamp": "[ts]",
-    "completed_at": "[ts]"
+    "completed_at": "[ts]",
+    "agent_message_id": "99c96f43-8338-4fd5-8df3-6a22e7339fb2"
   },
   {
     "id": "turn-8",

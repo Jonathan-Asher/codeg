@@ -20519,15 +20519,20 @@ mod tests {
             assert_eq!(err.code(), Some("fork_point_unresolved"));
             assert!(err.to_string().contains("no message from Codex"), "{err}");
         }
-        // "Fork from here" still forks, at the tail.
-        assert!(settle_fork_point(
+        // "Fork from here" refuses as well: the reply is not the thread's
+        // tail, so a fork at the tail would keep every turn after it.
+        let err = settle_fork_point(
             Ok(detail.turns.as_slice()),
             &reply.id,
             crate::models::AgentType::Codex,
-            ForkMode::Branch
+            ForkMode::Branch,
         )
-        .unwrap()
-        .is_none());
+        .expect_err("not the tail");
+        assert!(
+            err.to_string()
+                .contains("Cannot locate the selected Codex fork point"),
+            "{err}"
+        );
     }
 
     /// A note steered into a running turn cannot be edited on its own: codex
