@@ -924,4 +924,71 @@ describe("useSessionFeedback steered-note strips", () => {
     rerender({ ...baseProps, steeredMessageIds: ["n1"] })
     expect(result.current.notes.map((n) => n.id)).toEqual(["n2"])
   })
+
+  it("lists none of the messages a held turn's reply shows to a client that opens it", async () => {
+    // Opened mid-turn (a reload, another window): the notes come from the
+    // snapshot, delivered, and the turn can stay open for its background work
+    // for hours. The snapshot put every one of them back into the reply, so
+    // the reducer reports them all adopted and nothing piles up above the
+    // composer.
+    mockSnapshot.mockResolvedValue(
+      snapshot({
+        feedback: [
+          note("n1", "M4 max plugged in now", "delivered"),
+          note("n2", "continue", "delivered"),
+        ],
+        native_steering_available: true,
+      })
+    )
+    const { result, rerender } = renderHook(
+      (props: Parameters<typeof useSessionFeedback>[0]) =>
+        useSessionFeedback(props),
+      { initialProps: { ...baseProps, steeredMessageIds: ["n1", "n2"] } }
+    )
+    await waitFor(() => expect(mockSnapshot).toHaveBeenCalled())
+    await act(async () => {})
+    expect(result.current.notes).toHaveLength(0)
+    expect(result.current.showList).toBe(false)
+
+    // A message sent from here afterwards goes into the reply too.
+    act(() => {
+      capturedHandler?.({
+        type: "feedback_submitted",
+        connection_id: "c1",
+        item: note("n3", "and now?", "delivered"),
+      } as unknown as EventEnvelope)
+    })
+    rerender({ ...baseProps, steeredMessageIds: ["n1", "n2", "n3"] })
+    expect(result.current.notes).toHaveLength(0)
+    expect(result.current.showList).toBe(false)
+  })
+
+  it("still offers an unread note back once the turn ends", async () => {
+    const { result, rerender } = renderHook(
+      (props: Parameters<typeof useSessionFeedback>[0]) =>
+        useSessionFeedback(props),
+      { initialProps: { ...baseProps, steeredMessageIds: ["n1", "n2"] } }
+    )
+    act(() => {
+      capturedHandler?.({
+        type: "feedback_submitted",
+        connection_id: "c1",
+        item: note("n1", "read one", "delivered"),
+      } as unknown as EventEnvelope)
+      capturedHandler?.({
+        type: "feedback_submitted",
+        connection_id: "c1",
+        item: note("n2", "never read"),
+      } as unknown as EventEnvelope)
+    })
+    await waitFor(() => expect(result.current.notes).toHaveLength(0))
+
+    rerender({
+      ...baseProps,
+      connStatus: "connected",
+      steeredMessageIds: ["n1", "n2"],
+    })
+    expect(result.current.notes.map((n) => n.id)).toEqual(["n2"])
+    expect(result.current.notesExpired).toBe(true)
+  })
 })

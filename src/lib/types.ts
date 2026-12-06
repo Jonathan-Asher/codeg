@@ -4719,6 +4719,20 @@ export interface LiveMessage {
   role: MessageRole
   content: LiveContentBlock[]
   started_at: string
+  /** Where the messages the user sent into this turn sit in `content`, in
+   *  order (Rust `LiveMessage::steers`); the text of each is the snapshot's
+   *  `feedback` note with the same id. Absent when there are none, and from a
+   *  server that predates it. */
+  steers?: LiveSteer[]
+}
+
+/** One message the user sent into a running turn: it follows the first
+ *  `after` blocks of `content` (Rust `LiveSteer`). */
+export interface LiveSteer {
+  id: string
+  after: number
+  /** Read with the agent's feedback tool rather than pushed into the turn. */
+  pull?: boolean
 }
 
 export interface PendingPermissionState {

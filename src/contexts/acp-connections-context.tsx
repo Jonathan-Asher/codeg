@@ -1933,9 +1933,15 @@ function ensureLiveMessage(prev: LiveMessage | null): LiveMessage {
 }
 
 /**
- * `next` (a snapshot's live message, which never carries `steering` blocks)
- * with the steering blocks of `prev` put back, each after as many non-steering
- * blocks as preceded it in `prev`. Null `next` stays null.
+ * `next` (a snapshot's live message) with the steering blocks of `prev` that
+ * it does not hold put back, each after as many non-steering blocks as
+ * preceded it in `prev`. Null `next` stays null.
+ *
+ * The snapshot places every message the server took into the turn itself
+ * (`steers`, rebuilt by `snapshot-denormalize`); what only this client has is
+ * a message it is still sending, and everything from a server that predates
+ * `steers`. A message both hold keeps the snapshot's place, which is the
+ * server's word on where the turn took it.
  */
 export function carrySteeringBlocks(
   prev: LiveMessage | null,
@@ -1943,21 +1949,29 @@ export function carrySteeringBlocks(
 ): LiveMessage | null {
   if (!next || !prev) return next
   if (!prev.content.some((b) => b.type === "steering")) return next
-  if (next.content.some((b) => b.type === "steering")) return next
+  const held = new Set<string>()
+  for (const block of next.content) {
+    if (block.type === "steering") held.add(block.id)
+  }
   const carried: { after: number; block: LiveContentBlock }[] = []
   let seen = 0
   for (const block of prev.content) {
-    if (block.type === "steering") carried.push({ after: seen, block })
-    else seen++
+    if (block.type !== "steering") seen++
+    else if (!held.has(block.id)) carried.push({ after: seen, block })
   }
+  if (carried.length === 0) return next
   const content: LiveContentBlock[] = []
   let k = 0
-  next.content.forEach((block, i) => {
-    while (k < carried.length && carried[k].after <= i) {
-      content.push(carried[k++].block)
+  seen = 0
+  for (const block of next.content) {
+    if (block.type !== "steering") {
+      while (k < carried.length && carried[k].after <= seen) {
+        content.push(carried[k++].block)
+      }
+      seen++
     }
     content.push(block)
-  })
+  }
   while (k < carried.length) content.push(carried[k++].block)
   return { ...next, content }
 }
@@ -2598,10 +2612,11 @@ function connectionsReducer(
         return next
       }
 
-      // The wire has no `steering` block (see below): the messages this
-      // client already showed in the running reply are carried over, each
-      // after as many of the reply's blocks as it followed before. On the
-      // same session the Kimi OAuth bindings this client made are kept too.
+      // The snapshot puts back every message the server took into the turn
+      // (`steers`, see `snapshot-denormalize`); one this client showed that
+      // the snapshot does not hold yet (still sending) is carried over, after
+      // as many of the reply's blocks as it followed before. On the same
+      // session the Kimi OAuth bindings this client made are kept too.
       const hydratedLiveMessage = carrySteeringBlocks(
         current.liveMessage,
         sameSession
@@ -2646,15 +2661,18 @@ function connectionsReducer(
         // that prompt would have.
         cancelledTurn:
           action.patch.status === "prompting" ? null : current.cancelledTurn,
-        // The snapshot's live message REPLACES the local one, and the wire has
-        // no `steering` block (the backend never records one — see
-        // `snapshot-denormalize`): the ones this client showed are carried
-        // over (`carrySteeringBlocks`), and the adoption ids follow exactly
-        // what is on screen. Keeping ids for messages rendered nowhere would
-        // hide their strips too, the one failure worse than showing them
-        // twice; so with no live message in the snapshot the ids go, and the
-        // notes list (hydrated from the same snapshot's `feedback`) shows those
-        // messages as strips again.
+        // The snapshot's live message REPLACES the local one. It places the
+        // messages the server took into the turn itself (rebuilt from its
+        // `steers` and `feedback` by `snapshot-denormalize`) — which is what
+        // keeps a client that reloads or re-attaches mid-turn, in a turn held
+        // open for background work above all, from losing them from the
+        // reply — and the ones only this client showed are carried over
+        // (`carrySteeringBlocks`). The adoption ids follow exactly what is on
+        // screen. Keeping ids for messages rendered nowhere would hide their
+        // strips too, the one failure worse than showing them twice; so with
+        // no live message in the snapshot the ids go, and the notes list
+        // (hydrated from the same snapshot's `feedback`) shows those messages
+        // as strips again.
         steeredMessageIds: steeringIdsOf(hydratedLiveMessage),
         pendingPermission: hydratedPendingPermission,
         pendingAskQuestion: action.patch.pendingAskQuestion,

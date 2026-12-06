@@ -4254,9 +4254,9 @@ function isInFlightAnchor(turn: MessageTurn): boolean {
  * and can stand in for every persisted turn of it. Both anchor adjustments are
  * gated on it: they hide persisted assistant turns, so they may only run where
  * the live stream is provably re-showing them. False for a session that first
- * saw this turn from a snapshot (which carries no steering block at all, so no
- * copies are identified either) and for one whose live message opens on the
- * interruption itself.
+ * saw this turn from a snapshot that places no mid-turn message (one from a
+ * server that predates `steers`: no copies are identified either) and for one
+ * whose live message opens on the interruption itself.
  */
 function computeTimelinePrefix(
   session: ConversationRuntimeSession,
@@ -4629,9 +4629,10 @@ function collectSteeredPersistedCopyIds(
  * hides the persisted turns between the copy and the real prompt. A live
  * message that begins at the interruption is not evidence for them: a session
  * that adopts a snapshot mid-turn starts from the backend's live message, which
- * carries no `steering` block at all (see `snapshot-denormalize`), so a steer
- * arriving afterwards can be the first thing this client ever saw of the turn.
- * Hiding the reply's persisted first half there would put it nowhere.
+ * can be empty, or (from a server that predates `steers`) hold no `steering`
+ * block at all (see `snapshot-denormalize`), so a steer arriving afterwards can
+ * be the first thing this client ever saw of the turn. Hiding the reply's
+ * persisted first half there would put it nowhere.
  */
 function liveMessageOpensBeforeFirstSteer(
   liveMessage: LiveMessage | null

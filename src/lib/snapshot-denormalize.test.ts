@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest"
 
 import { parseStatusReports } from "@/lib/delegation-status"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
-import type { LiveSessionSnapshot, ToolCallState } from "@/lib/types"
+import type {
+  FeedbackItem,
+  LiveSessionSnapshot,
+  ToolCallState,
+} from "@/lib/types"
 
 function baseSnapshot(
   overrides: Partial<LiveSessionSnapshot> = {}
@@ -144,6 +148,201 @@ describe("denormalizeSnapshot — turn held open for background work", () => {
     const patch = denormalizeSnapshot(baseSnapshot({ status: "prompting" }))
     expect(patch.awaitingBackground).toBe(false)
     expect(patch.nativeSteering).toBe(false)
+  })
+})
+
+describe("denormalizeSnapshot — messages sent into the running turn", () => {
+  const note = (
+    id: string,
+    text: string,
+    status: FeedbackItem["status"] = "delivered",
+    extra: Partial<FeedbackItem> = {}
+  ): FeedbackItem => ({
+    id,
+    text,
+    created_at: "2026-12-06T13:56:55.000Z",
+    status,
+    ...extra,
+  })
+
+  // The reported session: the agent answered, the turn stayed open for its
+  // background tasks, and every message sent meanwhile woke it. A client that
+  // opens the session now must see each message where it was sent, with the
+  // answer to it after it, not the answers alone.
+  it("puts each message back after the reply it followed", () => {
+    const patch = denormalizeSnapshot(
+      baseSnapshot({
+        status: "prompting",
+        awaiting_background: true,
+        live_message: {
+          id: "live-1",
+          role: "assistant",
+          started_at: "2026-12-06T12:54:06.000Z",
+          content: [
+            { kind: "text", text: "Building now." },
+            { kind: "text", text: "The checks started." },
+            { kind: "text", text: "Still running." },
+          ],
+          steers: [
+            { id: "n1", after: 1 },
+            { id: "n2", after: 2 },
+          ],
+        },
+        feedback: [
+          note("n1", "M4 max plugged in now", "delivered", { spoken: true }),
+          note("n2", "continue"),
+        ],
+      })
+    )
+    const content = patch.liveMessage!.content
+    expect(
+      content.map((b) =>
+        b.type === "steering"
+          ? `user:${b.text}`
+          : b.type === "text"
+            ? b.text
+            : b.type
+      )
+    ).toEqual([
+      "Building now.",
+      "user:M4 max plugged in now",
+      "The checks started.",
+      "user:continue",
+      "Still running.",
+    ])
+    expect(content[1]).toEqual({
+      type: "steering",
+      id: "n1",
+      text: "M4 max plugged in now",
+      createdAt: "2026-12-06T13:56:55.000Z",
+      blocks: null,
+      state: "waiting",
+      channel: "native",
+      spoken: true,
+    })
+  })
+
+  it("places them by the server's indices, before a dropped block can shift them", () => {
+    // The tool call is missing from the table, so its block is dropped; the
+    // message still follows the text it was sent after.
+    const patch = denormalizeSnapshot(
+      baseSnapshot({
+        status: "prompting",
+        live_message: {
+          id: "live-1",
+          role: "assistant",
+          started_at: "2026-12-06T12:54:06.000Z",
+          content: [
+            { kind: "tool_call_ref", tool_call_id: "gone" },
+            { kind: "text", text: "A" },
+            { kind: "text", text: "B" },
+          ],
+          steers: [{ id: "n1", after: 2 }],
+        },
+        feedback: [note("n1", "between")],
+      })
+    )
+    expect(
+      patch.liveMessage!.content.map((b) =>
+        b.type === "steering"
+          ? `user:${b.text}`
+          : b.type === "text"
+            ? b.text
+            : b.type
+      )
+    ).toEqual(["A", "user:between", "B"])
+  })
+
+  it("keeps an attachment and a message sent before any reply", () => {
+    const patch = denormalizeSnapshot(
+      baseSnapshot({
+        status: "prompting",
+        live_message: {
+          id: "live-1",
+          role: "assistant",
+          started_at: "2026-12-06T12:54:06.000Z",
+          content: [],
+          steers: [{ id: "n1", after: 0 }],
+        },
+        feedback: [
+          note("n1", "look at this [image]", "delivered", {
+            blocks: [
+              { type: "text", text: "look at this" },
+              { type: "image", data: "AAAA", mime_type: "image/png" },
+            ],
+          }),
+        ],
+      })
+    )
+    const [block] = patch.liveMessage!.content
+    expect(block?.type === "steering" && block.blocks).toEqual([
+      { type: "text", text: "look at this" },
+      { type: "image", data: "AAAA", mime_type: "image/png", uri: null },
+    ])
+  })
+
+  it("shows a feedback-tool note as waiting until read, then as read", () => {
+    const patch = denormalizeSnapshot(
+      baseSnapshot({
+        status: "prompting",
+        live_message: {
+          id: "live-1",
+          role: "assistant",
+          started_at: "2026-12-06T12:54:06.000Z",
+          content: [{ kind: "text", text: "A" }],
+          steers: [
+            { id: "p1", after: 1, pull: true },
+            { id: "p2", after: 1, pull: true },
+          ],
+        },
+        feedback: [note("p1", "read one"), note("p2", "unread one", "pending")],
+      })
+    )
+    const steering = patch.liveMessage!.content.filter(
+      (b) => b.type === "steering"
+    )
+    expect(
+      steering.map((b) => b.type === "steering" && [b.id, b.channel, b.state])
+    ).toEqual([
+      ["p1", "pull", null],
+      ["p2", "pull", "waiting"],
+    ])
+  })
+
+  it("skips a place whose note is gone, and changes nothing without places", () => {
+    const content = [{ kind: "text" as const, text: "A" }]
+    const withOrphan = denormalizeSnapshot(
+      baseSnapshot({
+        status: "prompting",
+        live_message: {
+          id: "live-1",
+          role: "assistant",
+          started_at: "2026-12-06T12:54:06.000Z",
+          content,
+          steers: [{ id: "gone", after: 1 }],
+        },
+        feedback: [],
+      })
+    )
+    expect(withOrphan.liveMessage!.content).toEqual([
+      { type: "text", text: "A", parentToolUseId: undefined },
+    ])
+    // An older server sends no places: the reply alone, as before.
+    const older = denormalizeSnapshot(
+      baseSnapshot({
+        status: "prompting",
+        live_message: {
+          id: "live-1",
+          role: "assistant",
+          started_at: "2026-12-06T12:54:06.000Z",
+          content,
+        },
+        feedback: [note("n1", "continue")],
+      })
+    )
+    expect(older.liveMessage!.content).toEqual([
+      { type: "text", text: "A", parentToolUseId: undefined },
+    ])
   })
 })
 
