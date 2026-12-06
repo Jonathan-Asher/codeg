@@ -81,6 +81,11 @@ import { useTabArrangeStore } from "@/stores/tab-arrangement-store"
 import { windowTearOffHandler } from "@/lib/tab-drag-out"
 import { tabTearOffHandler } from "@/lib/tab-tear-off"
 import {
+  __resetWindowRegistryForTests,
+  notePresence,
+} from "@/lib/window-registry"
+import { currentServerKey } from "@/lib/workspace-window"
+import {
   ipcCommandOf,
   logTabDragTraceLine,
   setTabDragTraceSink,
@@ -119,6 +124,7 @@ function seed(tabs = IDS.map(tab)) {
     tabs,
     activeTabId: tabs[0].id,
     manualGroups: { groups: {}, members: {} },
+    selectedTabIds: [],
     tabsHydrated: true,
   })
 }
@@ -231,6 +237,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  __resetWindowRegistryForTests()
   setTabDragTraceSink(null)
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -339,6 +346,24 @@ describe("over another split group", () => {
     other.setAttribute("data-conv-group-strip", "g-2")
     const inside = document.createElement("span")
     other.appendChild(inside)
+    // Its two tabs, 500–600 and 600–700, on a strip at y 300.
+    for (const [id, left] of [
+      ["d1", 500],
+      ["e1", 600],
+    ] as const) {
+      const tabEl = document.createElement("div")
+      tabEl.setAttribute("data-tab-id", id)
+      tabEl.getBoundingClientRect = () =>
+        ({
+          left,
+          right: left + 100,
+          width: 100,
+          top: 300,
+          bottom: 334,
+          height: 34,
+        }) as DOMRect
+      other.appendChild(tabEl)
+    }
     document.body.appendChild(other)
     const elementFromPoint = vi
       .spyOn(document, "elementFromPoint")
@@ -350,6 +375,7 @@ describe("over another split group", () => {
       const storeWrites = vi.fn()
       const unsubscribe = useTabStore.subscribe(storeWrites)
       try {
+        // b1 (100–200) held 50px in, 20px down.
         press(container, "b1", 150)
         moveTo(156)
         moveTo(160, 300)
@@ -358,26 +384,430 @@ describe("over another split group", () => {
           tabId: "b1",
           overGroupId: "g-2",
         })
+        // The tab's card follows the pointer, held where the tab was.
         const ghost = document.querySelector<HTMLElement>(
-          "[data-tab-drag-ghost]"
+          "[data-tab-detach-ghost]"
         )!
-        expect(ghost.style.transform).toBe("translate3d(170px, 312px, 0)")
+        expect(ghost.textContent).toContain("b1")
+        expect(ghost.style.transform).toBe("translate3d(110px, 280px, 0)")
+        // The other strip shows where it would land: before its first tab.
+        const marker = () =>
+          document.querySelector<HTMLElement>("[data-tab-insert-marker]")
+        expect(marker()!.style.transform).toBe("translate3d(499px, 304px, 0)")
         for (const x of [200, 260, 320]) moveTo(x, 300)
-        // Followed by the chip, not the store.
+        // Followed by the card, not the store.
         expect(storeWrites).toHaveBeenCalledTimes(1)
-        expect(ghost.style.transform).toBe("translate3d(330px, 312px, 0)")
+        expect(ghost.style.transform).toBe("translate3d(270px, 280px, 0)")
+        // Between its two tabs, then after them.
+        moveTo(620, 300)
+        expect(marker()!.style.transform).toBe("translate3d(599px, 304px, 0)")
+        moveTo(680, 300)
+        expect(marker()!.style.transform).toBe("translate3d(699px, 304px, 0)")
+        expect(storeWrites).toHaveBeenCalledTimes(1)
         expect(elementFromPoint).toHaveBeenCalled()
         expect(ipc.calls).toEqual([])
 
-        release(320, 300)
+        // c1 closed up behind it…
+        const c1 = slotEl(container, "c1")
+        expect(c1.style.transform).toBe("translate3d(-100px, 0, 0)")
+        release(680, 300)
         expect(useTabStore.getState().groupOf.b1).toBe("g-2")
         expect(useTabStore.getState().tabDrag).toBeNull()
+        expect(marker()).toBeNull()
+        expect(document.querySelector("[data-tab-detach-ghost]")).toBeNull()
+        // …and once b1 has left this strip, c1 sits where the layout puts it,
+        // its offset dropped at once (nothing moves on screen).
+        await act(async () => {
+          await Promise.resolve()
+        })
+        expect(container.querySelector('[data-strip-slot="tab:b1"]')).toBeNull()
+        expect(c1.style.transform).toBe("")
+        expect(c1.style.transition).toBe("none")
       } finally {
         unsubscribe()
       }
     } finally {
       other.remove()
     }
+  })
+})
+
+describe("a tab pulled off the strip", () => {
+  const ghost = () =>
+    document.querySelector<HTMLElement>("[data-tab-detach-ghost]")
+  const badge = () =>
+    ghost()?.querySelector<HTMLElement>("[data-tab-detach-badge]") ?? null
+
+  it("leaves the strip a tab's height below it, and comes back near it", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    const [a1, b1, c1, d1, e1] = IDS.map((id) => slotEl(container, id))
+    // c1 (200–300) taken along the strip: it moves, d1 makes room.
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(350)
+    expect(c1.style.transform).toBe("translate3d(100px, 0, 0)")
+    expect(d1.style.transform).toBe("translate3d(-100px, 0, 0)")
+    expect(ghost()).toBeNull()
+
+    // Down by up to a tab's height past the strip (40px): still on it.
+    moveTo(350, 80)
+    expect(ghost()).toBeNull()
+    expect(c1.style.opacity).toBe("")
+
+    // Further: off it. The card follows, the tab waits unseen in its own
+    // place, and the strip closes up behind it.
+    moveTo(350, 81)
+    expect(ghost()).not.toBeNull()
+    expect(ghost()!.textContent).toContain("c1")
+    expect(c1.style.opacity).toBe("0")
+    expect(c1.style.transform).toBe("")
+    expect(a1.style.transform).toBe("")
+    expect(b1.style.transform).toBe("")
+    expect(d1.style.transform).toBe("translate3d(-100px, 0, 0)")
+    expect(e1.style.transform).toBe("translate3d(-100px, 0, 0)")
+
+    // Back up to just inside where it left: still off (no flicker)…
+    moveTo(350, 70)
+    expect(ghost()).not.toBeNull()
+    // …within half a tab's height of the strip: back on it, in place,
+    // reordering again.
+    moveTo(110, 60)
+    expect(ghost()).toBeNull()
+    expect(c1.style.opacity).toBe("")
+    expect(c1.style.transform).toBe("translate3d(-140px, 0, 0)")
+    expect(b1.style.transform).toBe("translate3d(100px, 0, 0)")
+    expect(d1.style.transform).toBe("")
+    release(110, 60)
+    expect(order()).toEqual(["a1", "c1", "b1", "d1", "e1"])
+  })
+
+  it("follows the pointer in both directions, held where the tab was", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    // Held 30px into c1, 20px down.
+    press(container, "c1", 230)
+    moveTo(236)
+    moveTo(300, 200)
+    expect(ghost()!.style.transform).toBe("translate3d(270px, 180px, 0)")
+    moveTo(520, 420)
+    expect(ghost()!.style.transform).toBe("translate3d(490px, 400px, 0)")
+    moveTo(80, 600)
+    expect(ghost()!.style.transform).toBe("translate3d(50px, 580px, 0)")
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+    expect(ghost()).toBeNull()
+    expect(order()).toEqual(IDS)
+  })
+
+  it("puts the tab back where it was when released in the window with no target", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    const c1 = slotEl(container, "c1")
+    const d1 = slotEl(container, "d1")
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(300, 300)
+    expect(c1.style.opacity).toBe("0")
+    release(300, 300)
+    expect(ghost()).toBeNull()
+    expect(c1.style.opacity).toBe("")
+    expect(c1.style.transform).toBe("")
+    expect(d1.style.transform).toBe("")
+    expect(order()).toEqual(IDS)
+  })
+
+  it("says a release outside the window opens a new one", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(300, 300)
+    // In the window, over nothing: the card says nothing.
+    expect(badge()).toBeNull()
+    // Out past the right edge: a new window, the card waiting at the edge.
+    moveTo(1100, 300)
+    expect(badge()).toHaveAttribute("data-tab-detach-badge", "new-window")
+    expect(badge()!.textContent).toBe("Open in new window")
+    expect(ghost()!.style.transform).toBe(
+      `translate3d(${1024 - 256 - 4}px, 280px, 0)`
+    )
+    // Back in: nothing to say again.
+    moveTo(600, 300)
+    expect(badge()).toBeNull()
+    expect(ipc.calls).toEqual([])
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+  })
+
+  it("names the window of this server a release would move it to", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    // Pointer screen = client + (300, 200). Another window to the right.
+    notePresence({
+      from: "workspace-w2",
+      serverKey: currentServerKey(),
+      scope: "x",
+      title: "Research — alpha-repo",
+      conversations: [],
+      frame: { x: 1400, y: 100, width: 800, height: 600 },
+      focusedAt: 10,
+    })
+    notePresence({
+      from: "remote-7",
+      serverKey: "remote:7",
+      scope: "y",
+      title: "Box",
+      conversations: [],
+      frame: { x: 1400, y: 800, width: 800, height: 600 },
+      focusedAt: 5,
+    })
+    press(container, "c1", 250)
+    moveTo(256)
+    // Over the other window of this server…
+    moveTo(1200, 300)
+    expect(badge()).toHaveAttribute("data-tab-detach-badge", "window")
+    expect(badge()!.textContent).toBe("Move to Research — alpha-repo")
+    // …over a window of another server: it would stay here…
+    moveTo(1200, 700)
+    expect(badge()).toHaveAttribute("data-tab-detach-badge", "other-server")
+    // …over neither: a new window.
+    moveTo(1050, 300)
+    expect(badge()).toHaveAttribute("data-tab-detach-badge", "new-window")
+    expect(ipc.calls).toEqual([])
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+  })
+
+  it("doesn't promise a new window while a window's place is unknown", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    notePresence({
+      from: "workspace-w3",
+      serverKey: currentServerKey(),
+      scope: "x",
+      title: "Old build",
+      conversations: [],
+    })
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(1100, 300)
+    expect(badge()).toHaveAttribute("data-tab-detach-badge", "out")
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+  })
+
+  it("keeps the strip closed up while another window takes the tab", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    const c1 = slotEl(container, "c1")
+    const d1 = slotEl(container, "d1")
+    ipc.dropTarget = { kind: "outside", screenX: 1400, screenY: 500 }
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(1100, 300)
+    release(1100, 300)
+    expect(ghost()).toBeNull()
+    expect(c1.style.opacity).toBe("0")
+    expect(d1.style.transform).toBe("translate3d(-100px, 0, 0)")
+    await vi.waitFor(() =>
+      expect(ipc.calls.map((c) => c.cmd)).toContain("open_workspace_window")
+    )
+    // Handed over: still gone from the strip until the new window has it.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(c1.style.opacity).toBe("0")
+    expect(d1.style.transform).toBe("translate3d(-100px, 0, 0)")
+  })
+
+  it("brings the tab back when the drop outside leaves it here", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    const c1 = slotEl(container, "c1")
+    ipc.dropTarget = { kind: "self" }
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(1100, 300)
+    release(1100, 300)
+    expect(c1.style.opacity).toBe("0")
+    await vi.waitFor(() => expect(c1.style.opacity).toBe(""))
+    expect(slotEl(container, "d1").style.transform).toBe("")
+    expect(order()).toEqual(IDS)
+  })
+
+  it("stacks the selected tabs on the card, and takes them all off the strip", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    act(() => useTabStore.getState().setTabSelection(["a1", "c1", "e1"]))
+    layoutStrip(container)
+    const [a1, b1, c1, d1, e1] = IDS.map((id) => slotEl(container, id))
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(300, 300)
+    expect(ghost()).toHaveAttribute("data-tab-detach-count", "3")
+    expect(ghost()!.querySelectorAll("[data-tab-detach-stack]")).toHaveLength(2)
+    expect(
+      ghost()!.querySelector("[data-tab-detach-count-pill]")!.textContent
+    ).toBe("3 tabs")
+    // All three leave the strip, which closes up around them.
+    for (const el of [a1, c1, e1]) expect(el.style.opacity).toBe("0")
+    expect(b1.style.transform).toBe("translate3d(-100px, 0, 0)")
+    expect(d1.style.transform).toBe("translate3d(-200px, 0, 0)")
+    // Out of the window: one card, still stacked, says where they go.
+    moveTo(1100, 300)
+    expect(badge()).toHaveAttribute("data-tab-detach-badge", "new-window")
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+    for (const el of [a1, b1, c1, d1, e1]) {
+      expect(el.style.opacity).toBe("")
+      expect(el.style.transform).toBe("")
+    }
+    expect(order()).toEqual(IDS)
+  })
+
+  it("shows a tab group's card when its chip is pulled off", async () => {
+    useTabStore.setState({
+      manualGroups: {
+        groups: {
+          work: { id: "work", name: "Work", color: "blue", collapsed: false },
+        },
+        members: { b1: "work", c1: "work" },
+      },
+    })
+    const { container } = renderApp()
+    await settleStartup()
+    const boxes = layoutStrip(container)
+    const chip = boxes.get("run:manual-work")!
+    const chipEl = container.querySelector<HTMLElement>(
+      '[data-strip-slot="run:manual-work"]'
+    )!
+    const x0 = chip.left + chip.width / 2
+    act(() => {
+      fireEvent.pointerDown(chipEl, at(x0, 20))
+    })
+    moveTo(x0 + 6)
+    moveTo(400, 300)
+    expect(ghost()).toHaveAttribute("data-tab-detach-ghost", "group")
+    expect(ghost()!.querySelector("[data-tab-detach-title]")!.textContent).toBe(
+      "Work"
+    )
+    expect(
+      ghost()!.querySelector("[data-tab-detach-count-pill]")!.textContent
+    ).toBe("2 tabs")
+    // The chip and its tabs leave the strip; the tabs after them close up.
+    for (const id of ["b1", "c1"]) {
+      expect(slotEl(container, id).style.opacity).toBe("0")
+    }
+    expect(chipEl.style.opacity).toBe("0")
+    expect(slotEl(container, "d1").style.transform).toBe(
+      `translate3d(-${chip.width + 200}px, 0, 0)`
+    )
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+    expect(ghost()).toBeNull()
+  })
+
+  it("asks for nothing a frame: no calls to the app, no store writes", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    const storeWrites = vi.fn()
+    const unsubscribe = useTabStore.subscribe(storeWrites)
+    try {
+      press(container, "c1", 250)
+      moveTo(256)
+      for (const [x, y] of [
+        [300, 300],
+        [500, 420],
+        [700, 600],
+        [1100, 300],
+        [1200, 500],
+        [700, 600],
+        [300, 30],
+        [300, 300],
+      ]) {
+        moveTo(x, y)
+      }
+      expect(ipc.calls).toEqual([])
+      expect(storeWrites).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+      act(() => {
+        fireEvent.keyDown(window, { key: "Escape" })
+      })
+    }
+  })
+
+  it("counts each time the tab left the strip in the drag's trace line", async () => {
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    setTabDragTraceSink(logTabDragTraceLine)
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(300, 300)
+    moveTo(300, 20)
+    moveTo(300, 300)
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    vi.useRealTimers()
+    await vi.waitFor(() =>
+      expect(ipc.calls.map((c) => c.cmd)).toContain("log_client_error")
+    )
+    const { report } = ipc.calls.find((c) => c.cmd === "log_client_error")!
+      .args as { report: { message: string } }
+    expect(report.message.split(" | ")[0]).toBe(
+      "end=escape result=back slots=5 app detach=2"
+    )
+  })
+
+  it("closes the gap without gliding when the system asks for less motion, keeping the card", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      (query: string) =>
+        ({
+          matches: query.includes("prefers-reduced-motion"),
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+        }) as unknown as MediaQueryList
+    )
+    const { container } = renderApp()
+    await settleStartup()
+    layoutStrip(container)
+    const c1 = slotEl(container, "c1")
+    const d1 = slotEl(container, "d1")
+    press(container, "c1", 250)
+    moveTo(256)
+    moveTo(300, 300)
+    expect(ghost()).not.toBeNull()
+    expect(d1.style.transition).toBe("none")
+    expect(d1.style.transform).toBe("translate3d(-100px, 0, 0)")
+    release(300, 300)
+    expect(c1.style.transition).toBe("none")
+    expect(c1.style.opacity).toBe("")
   })
 })
 
@@ -441,6 +871,39 @@ describe("a drag always ends", () => {
     dragSlotTo(container, "tab:c1", "tab:a1")
     expect(order()).toEqual(["c1", "a1", "b1", "d1", "e1"])
   })
+
+  it.each(triggers)(
+    "when %s while the tab is off the strip",
+    async (_name, trigger) => {
+      const { container } = renderApp()
+      await settleStartup()
+      layoutStrip(container)
+      const strip = stripOf(container)
+      const slots = IDS.map((id) => slotEl(container, id))
+      press(container, "c1", 250)
+      moveTo(256)
+      moveTo(420, 300)
+      expect(document.querySelector("[data-tab-detach-ghost]")).not.toBeNull()
+      expect(slots[2].style.opacity).toBe("0")
+
+      act(() => trigger(container))
+
+      // The card is gone, the tab is back, the strip is whole again…
+      expect(strip).not.toHaveAttribute("data-strip-dragging")
+      expect(document.querySelector("[data-tab-detach-ghost]")).toBeNull()
+      for (const el of slots) {
+        expect(el.style.transform).toBe("")
+        expect(el.style.opacity).toBe("")
+      }
+      // …the pointer no longer carries it…
+      moveTo(480, 300)
+      expect(document.querySelector("[data-tab-detach-ghost]")).toBeNull()
+      expect(order()).toEqual(IDS)
+      // …and the next drag works.
+      dragSlotTo(container, "tab:c1", "tab:a1")
+      expect(order()).toEqual(["c1", "a1", "b1", "d1", "e1"])
+    }
+  )
 
   it("when a new press comes while the last one is still open", async () => {
     const { container } = renderApp()
@@ -523,7 +986,7 @@ describe("the drag trace", () => {
     expect(report.kind).toBe("trace")
     expect(report.scope).toBe("tab-drag")
     const [head, drag, drop, next] = report.message.split(" | ")
-    expect(head).toBe("end=up result=reorder slots=5 app")
+    expect(head).toBe("end=up result=reorder slots=5 app detach=0")
     expect(drag).toMatch(
       /^drag \d+ms frames=\d+ late=\d+ worst=\d+ms moves=2 work=[\d.]+\/[\d.]+ms ipc=1 net=0 storage=1 \(plugin:event\|emit\)$/
     )

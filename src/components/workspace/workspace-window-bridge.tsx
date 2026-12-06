@@ -38,6 +38,12 @@ import {
   setMoveMessages,
 } from "@/lib/window-moves"
 import { setDragOutMessages, windowTearOffHandler } from "@/lib/tab-drag-out"
+import {
+  currentWindowFrame,
+  subscribeWindowFrame,
+  trackWindowFrame,
+  windowFocusedAt,
+} from "@/lib/window-frame"
 import { setTabTearOffHandler } from "@/lib/tab-tear-off"
 import { ackWindowHandoff, isTabTransfer } from "@/lib/window-handoff"
 import {
@@ -75,6 +81,17 @@ interface ListedWindow {
 }
 
 const PRESENCE_DEBOUNCE_MS = 150
+/** A presence due while a tab is being dragged waits this long and asks
+ *  again: a drag calls the app only on its drop. */
+const PRESENCE_DRAG_RETRY_MS = 400
+
+/** A tab is being dragged on a strip of this window. */
+function stripDragging(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    document.querySelector("[data-strip-dragging]") != null
+  )
+}
 
 /** What this window shows, for the other windows' registries. */
 function presenceConversations(): PresenceConversation[] {
@@ -167,7 +184,15 @@ export function WorkspaceWindowBridge() {
       const conversations = presenceConversations()
       const title = document.title
       const spaceId = presenceSpaceId(tabSet)
-      const signature = JSON.stringify([title, conversations, spaceId])
+      const frame = currentWindowFrame()
+      const focusedAt = windowFocusedAt()
+      const signature = JSON.stringify([
+        title,
+        conversations,
+        spaceId,
+        frame,
+        focusedAt,
+      ])
       if (!force && signature === lastPresence.current) return
       lastPresence.current = signature
       void postWindowMessage({
@@ -179,15 +204,26 @@ export function WorkspaceWindowBridge() {
         spaceId,
         title,
         conversations,
+        frame,
+        focusedAt,
       })
     }
-    const schedule = () => {
+    const schedule = (delay = PRESENCE_DEBOUNCE_MS) => {
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {
         timer = null
+        // Not in the middle of a tab drag: it calls the app only on its
+        // drop.
+        if (stripDragging()) {
+          schedule(PRESENCE_DRAG_RETRY_MS)
+          return
+        }
         publish()
-      }, PRESENCE_DEBOUNCE_MS)
+      }, delay)
     }
+    // Where this window is on screen, for a tab dragged out of another one
+    // (desktop: a browser tab cannot take a tab dropped on it).
+    const offFrame = isDesktop() ? subscribeWindowFrame(() => schedule()) : null
     const offTabs = useTabStore.subscribe((state, prev) => {
       if (
         state.rawTabs !== prev.rawTabs ||
@@ -204,7 +240,7 @@ export function WorkspaceWindowBridge() {
     // on the head, which also sees a <title> element being created.
     const titleObserver =
       typeof MutationObserver !== "undefined"
-        ? new MutationObserver(schedule)
+        ? new MutationObserver(() => schedule())
         : null
     if (titleObserver && document.head) {
       titleObserver.observe(document.head, {
@@ -271,6 +307,7 @@ export function WorkspaceWindowBridge() {
     return () => {
       disposed = true
       if (timer) clearTimeout(timer)
+      offFrame?.()
       offTabs()
       offSpaces()
       titleObserver?.disconnect()
@@ -278,6 +315,12 @@ export function WorkspaceWindowBridge() {
       window.removeEventListener("pagehide", onPageHide)
     }
   }, [self, serverKey, scope, tabSet, tabSetName])
+
+  // ── Where this window is on screen (its presence carries it) ────────────
+  useEffect(() => {
+    if (!isDesktop()) return
+    return trackWindowFrame()
+  }, [])
 
   // ── A tab (or a tab group) dragged out of the window moves to another ────
   useEffect(() => {

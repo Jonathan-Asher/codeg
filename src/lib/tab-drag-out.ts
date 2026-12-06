@@ -22,13 +22,20 @@
 
 import { toast } from "sonner"
 import { getShellTransport, isDesktop } from "@/lib/transport"
-import { isOutsideViewport, type TabTearOffHandler } from "@/lib/tab-tear-off"
+import {
+  isOutsideViewport,
+  type TabTearOffHandler,
+  type TabTearOffPreview,
+} from "@/lib/tab-tear-off"
 import {
   canMoveTabsToWindow,
   moveTabsToNewWindow,
   moveTabsToWindow,
   type MoveOptions,
 } from "@/lib/window-moves"
+import { windowAtScreenPoint, type WindowPresence } from "@/lib/window-registry"
+import { currentServerKey } from "@/lib/workspace-window"
+import { useSpacesStore } from "@/stores/spaces-store"
 
 export { isOutsideViewport }
 
@@ -59,24 +66,28 @@ export function canDragTabsOut(tabIds: readonly string[]): boolean {
 
 /**
  * Tabs released outside the window (a strip entry, or a tab group's tabs):
- * the window under the cursor takes them, or a new one opens there.
+ * the window under the cursor takes them, or a new one opens there. Resolves
+ * to whether they were handed to a window (they leave this one once it has
+ * them) or stay here.
  */
 export function dropTabsOutsideWindow(
   tabIds: readonly string[],
   opts?: MoveOptions
-): void {
-  if (!isDesktop() || !canMoveTabsToWindow(tabIds)) return
-  void (async () => {
+): Promise<boolean> {
+  if (!isDesktop() || !canMoveTabsToWindow(tabIds)) {
+    return Promise.resolve(false)
+  }
+  return (async () => {
     let target: TabDropTarget
     try {
       target = await getShellTransport().call<TabDropTarget>("resolve_tab_drop")
     } catch (err) {
       console.warn("[tab-drag-out] resolving the drop failed:", err)
-      return
+      return false
     }
     switch (target.kind) {
       case "window":
-        moveTabsToWindow(
+        return moveTabsToWindow(
           tabIds,
           target.label,
           {
@@ -86,9 +97,8 @@ export function dropTabsOutsideWindow(
           },
           opts
         )
-        return
       case "outside":
-        moveTabsToNewWindow(
+        return moveTabsToNewWindow(
           tabIds,
           {
             x: target.screenX,
@@ -96,14 +106,48 @@ export function dropTabsOutsideWindow(
           },
           opts
         )
-        return
       case "otherServer":
         toast(otherServerMessage)
-        return
+        return false
       case "self":
-        return
+        return false
     }
+    return false
   })()
+}
+
+/** What a window is called on a dragged tab's card: the space it shows when
+ *  the server has more than one, else its title. */
+function windowName(presence: WindowPresence): string {
+  const spaces = useSpacesStore.getState()
+  if (
+    presence.spaceId != null &&
+    spaces.supported === true &&
+    spaces.spaces.length > 1
+  ) {
+    const space = spaces.spaces.find((s) => s.id === presence.spaceId)
+    if (space?.name) return space.name
+  }
+  return presence.title || presence.key
+}
+
+/**
+ * What a release at the screen point `(screenX, screenY)` would do, from what
+ * the other windows' presence says (where they are, which server): read every
+ * frame of a drag outside the window, so it never asks the app. The drop
+ * itself still asks the app (`resolve_tab_drop`), which has the last word.
+ */
+export function previewTabsOutsideWindow(
+  screenX: number,
+  screenY: number
+): TabTearOffPreview {
+  const { window: hit, unknown } = windowAtScreenPoint(screenX, screenY)
+  if (hit) {
+    return hit.serverKey === currentServerKey()
+      ? { kind: "window", name: windowName(hit) }
+      : { kind: "other-server", name: windowName(hit) }
+  }
+  return unknown ? { kind: "out" } : { kind: "new-window" }
 }
 
 /**
@@ -116,6 +160,8 @@ export const windowTearOffHandler: TabTearOffHandler = {
   accepts: (request) =>
     isOutsideViewport(request.clientX, request.clientY) &&
     canDragTabsOut(request.tabIds),
+  preview: (request) =>
+    previewTabsOutsideWindow(request.screenX, request.screenY),
   drop: (request) =>
     dropTabsOutsideWindow(request.tabIds, {
       withGroups: request.kind === "group",

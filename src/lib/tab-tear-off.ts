@@ -13,8 +13,9 @@
  * Nothing here may cost a round trip while the pointer moves: the strip reads
  * "outside" from the pointer against the viewport it measured when the drag
  * started, asks `accepts` once each time the pointer goes past the edge, and
- * calls `move` (when a handler has one) once a frame. Whatever has to ask the
- * app (where the cursor is, which window is under it) belongs in `drop`.
+ * calls `move` and `preview` (when a handler has them) once a frame. Whatever
+ * has to ask the app (where the cursor is, which window is under it) belongs
+ * in `drop`.
  */
 
 export interface TabTearOffRequest {
@@ -34,6 +35,19 @@ export interface TabTearOffRequest {
   screenY: number
 }
 
+/** What a release outside the window would do, as far as the page can tell
+ *  without asking the app: shown on the dragged tab's card. */
+export type TabTearOffPreview =
+  /** Nothing of ours is under the pointer: a new window opens there. */
+  | { kind: "new-window" }
+  /** Another window of this server is: it takes the tabs. */
+  | { kind: "window"; name: string }
+  /** A window of another server is: the tabs stay where they are. */
+  | { kind: "other-server"; name: string }
+  /** The tabs leave this window, but where to cannot be told yet (a window
+   *  whose place on screen is not known). */
+  | { kind: "out" }
+
 export interface TabTearOffHandler {
   /** Whether these tabs may leave the window; asked once each time the
    *  pointer goes past the window's edge (not every frame). Omitted = yes. */
@@ -41,12 +55,18 @@ export interface TabTearOffHandler {
   /** Every frame while the pointer is outside the window. Must not wait on
    *  the app: it runs inside the strip's animation frame. */
   move?: (request: TabTearOffRequest) => void
+  /** What a release here would do, for the dragged tab's card. Every frame
+   *  while the pointer is outside the window (and the tabs may leave), so,
+   *  like `move`, it must not wait on the app. */
+  preview?: (request: TabTearOffRequest) => TabTearOffPreview | null
   /** The pointer came back in, or the drag was cancelled, without a drop
    *  outside. */
   cancel?: () => void
   /** Released outside the window. The strip has already put the tab back in
-   *  place; the handler moves it. */
-  drop: (request: TabTearOffRequest) => void
+   *  place; the handler moves it. It may say, later, whether the tabs were
+   *  handed to a window (true: they leave this one once it has them) or stay
+   *  (false), so the strip keeps their slots empty until then. */
+  drop: (request: TabTearOffRequest) => void | Promise<boolean>
 }
 
 let handler: TabTearOffHandler | null = null
