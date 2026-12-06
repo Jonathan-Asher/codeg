@@ -32,10 +32,15 @@ import {
 } from "@/lib/keyboard-shortcuts"
 import { spaceSwatchHex } from "@/lib/space-colors"
 import type { Space } from "@/lib/spaces-api"
-import { useSpacesStore, spaceOfTabSet } from "@/stores/spaces-store"
+import {
+  useSpacesStore,
+  spaceOfTabSet,
+  tabSetOfSpace,
+} from "@/stores/spaces-store"
 import { useTabStore } from "@/stores/tab-store"
 import {
   looseSetHasTabs,
+  prefetchTabSetSwitch,
   switchWindowToSpace,
   switchWindowToTabSet,
 } from "@/lib/space-switch"
@@ -292,6 +297,9 @@ export function SpaceBar() {
                   aria-label={label}
                   onClick={() =>
                     void switchWindowToSpace(space).then(onElsewhere(space))
+                  }
+                  onPointerEnter={() =>
+                    prefetchTabSetSwitch(tabSetOfSpace(space))
                   }
                   className={cn(
                     DOT,

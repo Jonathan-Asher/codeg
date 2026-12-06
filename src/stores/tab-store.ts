@@ -17,11 +17,20 @@ import {
   isServerSyncedTabSet,
   loadTabSet,
   manualGroupsKey,
+  readLooseTabSet,
   readTabGroupsRecord,
   saveTabSet,
   writeTabGroupsRecord,
   writeWindowTabs,
 } from "@/lib/tab-set-backend"
+import {
+  cachedTabSet,
+  clearTabSetCache,
+  noteServerTabSet,
+  rememberLeftTabSet,
+} from "@/lib/tab-set-cache"
+import { deferHiddenTabViews } from "@/lib/tab-view-mount-gate"
+import { perfMark } from "@/lib/perf-marks"
 import {
   ackWindowHandoff,
   newTransferId,
@@ -37,6 +46,7 @@ import {
   currentTabSet,
   sameTabSet,
   setCurrentTabSet,
+  tabSetKey,
   type TabSetRef,
 } from "@/lib/workspace-window"
 import type { SpaceTabsChanged } from "@/lib/spaces-api"
@@ -816,6 +826,10 @@ let version = 0
 // captures it when it starts and drops its result once it no longer matches,
 // so nothing meant for one space can land in another.
 let tabSetEpoch = 0
+// The generation whose set `reloadTabSet` put on screen from this window's
+// copy (`tab-set-cache.ts`): its `hydrate` has nothing to read, the
+// subscription's refetch reconciles it with the server.
+let seededEpoch: number | null = null
 // The save armed by `runSaveEffect` (waiting out its debounce), and the one
 // on its way to the backend: `flushTabSet` runs the first now and awaits the
 // second.
@@ -2592,6 +2606,163 @@ function pairSplitPanes(tabId: string, secondId: string): boolean {
   recomputeTabs()
   runtime.activateConversationPane()
   return true
+}
+
+/** What a hydration reads from this device before the set itself: the
+ *  stored split tabs and tab groups (parked until the tab set is known), and
+ *  the tab each group showed, read back from the history cache meanwhile. */
+function readStoredRecordsForHydration() {
+  // Read here rather than with the group blob at store creation: the keys
+  // are per window, and only now is the window's server known.
+  pendingStoredSplitTabs = readStoredSplitTabs()
+  pendingStoredManualGroups = readStoredManualGroups()
+  // The tab each group showed when this device last closed: read back from
+  // the history cache while the server lists the tabs (device-local, so
+  // possibly stale; a session read for nothing just sits in memory).
+  prewarmConversationsFromDisk(
+    Object.values(useTabStore.getState().groupSelection).flatMap((tabId) => {
+      const id = /^conv-.+-(\d+)$/.exec(tabId)?.[1]
+      return id ? [Number(id)] : []
+    })
+  )
+}
+
+/**
+ * Put a snapshot of the set on screen as its first state: the conversation
+ * tabs it lists, this device's drafts and pinned sub-agent tabs spliced back
+ * in. `serverKeys` is the server's side of it when `items` hold changes the
+ * server may not have yet (a set left with a save on its way, see
+ * `rememberLeftTabSet`): they are then pushed again rather than taken as
+ * saved, and the three-way merge starts from what the server had.
+ */
+function restoreTabSetSnapshot(snap: {
+  version: number
+  items: OpenedTab[]
+  serverKeys?: readonly string[]
+}) {
+  tabsSnapshotLoaded = true
+  version = snap.version
+  serverKnownTabKeys = snap.serverKeys
+    ? new Set(snap.serverKeys)
+    : snapshotSyncKeys(snap.items)
+  const items = snap.items
+  const restored: TabItemInternal[] = items.map((it) => ({
+    id:
+      it.conversation_id != null
+        ? makeConversationTabId(it.folder_id, it.agent_type, it.conversation_id)
+        : makeNewConversationTabId(),
+    kind: "conversation",
+    folderId: it.folder_id,
+    conversationId: it.conversation_id,
+    agentType: it.agent_type,
+    title:
+      it.conversation_id != null
+        ? runtime.labels.loadingConversation
+        : runtime.labels.newConversation,
+    isPinned: it.is_pinned,
+    ...anchoredFromItem(it),
+  }))
+  const activeItem = items.find(
+    (it) => it.is_active && it.conversation_id != null
+  )
+  // Read the restored tabs' sessions back from the history cache while
+  // their views mount: the active one first, the rest behind it.
+  prewarmConversationsFromDisk([
+    ...(activeItem?.conversation_id != null
+      ? [activeItem.conversation_id]
+      : []),
+    ...items.flatMap((it) =>
+      it.conversation_id != null && it !== activeItem
+        ? [it.conversation_id]
+        : []
+    ),
+  ])
+  let restoredActive: string | null = activeItem
+    ? makeConversationTabId(
+        activeItem.folder_id,
+        activeItem.agent_type,
+        activeItem.conversation_id as number
+      )
+    : null
+  // Splice the device-local drafts back in (same frame as the conversation
+  // tabs, so the first invariant pass sees complete groups and can't
+  // collapse a draft-only one).
+  const { tabs: withDrafts, groupOf: draftGroups } =
+    mergeRestoredDrafts(restored)
+  if (
+    pendingRestoreActiveDraft != null &&
+    withDrafts.some((tab) => tab.id === pendingRestoreActiveDraft)
+  ) {
+    restoredActive = pendingRestoreActiveDraft
+  }
+  if (!restoredActive && withDrafts.length > 0) {
+    restoredActive = withDrafts[0].id
+  }
+  const st = useTabStore.getState()
+  useTabStore.setState({
+    rawTabs: withDrafts,
+    activeTabId: restoredActive,
+    ...(Object.keys(draftGroups).length > 0
+      ? { groupOf: { ...st.groupOf, ...draftGroups } }
+      : {}),
+  })
+  recomputeTabs()
+  // Baseline from the POST-restore state: drafts never enter the payload,
+  // so restoring focus onto a draft simply means no tab carries
+  // `is_active`. Seeding that as the baseline keeps the restore free of a
+  // CAS save (and of the focus broadcast that would follow it). A set left
+  // with changes the server may not have has no baseline: the save effect
+  // pushes them (a refusal merges, as any).
+  lastSavedPayload = snap.serverKeys
+    ? null
+    : JSON.stringify(buildPersistItems(withDrafts, restoredActive))
+}
+
+/** The end of a hydration of generation `epoch`, whether its read worked
+ *  (`snapshotLoaded`) or not. */
+function finishHydration(
+  epoch: number,
+  snapshotLoaded: boolean,
+  handoff: TabTransfer | null
+) {
+  useTabStore.setState({ tabsHydrated: true })
+  // First full invariant pass: with hydration done, blob-seeded group
+  // entries that matched nothing (tabs closed on another client) prune
+  // and ghost empty groups collapse.
+  applyGroupInvariants()
+  // Retire composer drafts left behind by tabs that no longer exist
+  // (crash / pre-per-tab-key builds). The live set is read when the
+  // sweep runs, so a draft opened in the meantime is never swept. Only
+  // safe once the tab set is known — after a failed fetch every key
+  // would look orphaned and the user's unsent text would be deleted.
+  if (snapshotLoaded) {
+    // Other windows' drafts are alive too: their ids are in their
+    // own stored records.
+    sweepOrphanDraftKeys(
+      () =>
+        new Set([
+          ...useTabStore
+            .getState()
+            .rawTabs.filter(isDraftTab)
+            .map((tab) => tab.id),
+          ...draftIdsInStoredRecords(),
+        ])
+    )
+  }
+  if (handoff) {
+    // The moved tabs are here: the window they came from may let go.
+    focusHandoffTab(handoff)
+    ackWindowHandoff(handoff)
+  }
+  // Apply a remote change that raced ahead of hydration. Call
+  // applyRemoteSnapshot directly (not handleTabsChanged): `pending` is
+  // an authoritative server snapshot, and routing it through the live
+  // handler's `version` gate would drop an equal-version reconcile.
+  const pending = pendingRemote
+  if (pending && pending.version > version) {
+    pendingRemote = null
+    applyRemoteSnapshot(pending, epoch)
+  }
 }
 
 function initialTabState() {
@@ -4444,24 +4615,16 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   hydrate: () => {
+    // Put on screen from this window's copy when the window moved here
+    // (`reloadTabSet`): nothing to read, the subscription's refetch
+    // reconciles it with the server.
+    if (seededEpoch === tabSetEpoch) return () => {}
     let cancelled = false
     // The set this hydration is for; a move to another set drops it.
     const epoch = tabSetEpoch
     const ref = currentTabSet()
     const stale = () => cancelled || epoch !== tabSetEpoch
-    // Read here rather than with the group blob at store creation: the keys
-    // are per window, and only now is the window's server known.
-    pendingStoredSplitTabs = readStoredSplitTabs()
-    pendingStoredManualGroups = readStoredManualGroups()
-    // The tab each group showed when this device last closed: read back from
-    // the history cache while the server lists the tabs (device-local, so
-    // possibly stale; a session read for nothing just sits in memory).
-    prewarmConversationsFromDisk(
-      Object.values(get().groupSelection).flatMap((tabId) => {
-        const id = /^conv-.+-(\d+)$/.exec(tabId)?.[1]
-        return id ? [Number(id)] : []
-      })
-    )
+    readStoredRecordsForHydration()
     void (async () => {
       let snapshotLoaded = false
       // A window opened to hold moved tabs ("Move tab to new window", a tab
@@ -4475,82 +4638,11 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       }
       try {
         const snap = await loadTabSet(ref)
+        noteServerTabSet(ref, snap.version, snap.items)
         if (stale()) return
         snapshotLoaded = true
-        tabsSnapshotLoaded = true
-        version = snap.version
-        serverKnownTabKeys = snapshotSyncKeys(snap.items)
-        const restored: TabItemInternal[] = snap.items.map((it) => ({
-          id:
-            it.conversation_id != null
-              ? makeConversationTabId(
-                  it.folder_id,
-                  it.agent_type,
-                  it.conversation_id
-                )
-              : makeNewConversationTabId(),
-          kind: "conversation",
-          folderId: it.folder_id,
-          conversationId: it.conversation_id,
-          agentType: it.agent_type,
-          title:
-            it.conversation_id != null
-              ? runtime.labels.loadingConversation
-              : runtime.labels.newConversation,
-          isPinned: it.is_pinned,
-          ...anchoredFromItem(it),
-        }))
-        const activeItem = snap.items.find(
-          (it) => it.is_active && it.conversation_id != null
-        )
-        // Read the restored tabs' sessions back from the history cache while
-        // their views mount: the active one first, the rest behind it.
-        prewarmConversationsFromDisk([
-          ...(activeItem?.conversation_id != null
-            ? [activeItem.conversation_id]
-            : []),
-          ...snap.items.flatMap((it) =>
-            it.conversation_id != null && it !== activeItem
-              ? [it.conversation_id]
-              : []
-          ),
-        ])
-        let restoredActive: string | null = activeItem
-          ? makeConversationTabId(
-              activeItem.folder_id,
-              activeItem.agent_type,
-              activeItem.conversation_id as number
-            )
-          : null
-        // Splice the device-local drafts back in (same frame as the conversation
-        // tabs, so the first invariant pass sees complete groups and can't
-        // collapse a draft-only one).
-        const { tabs: withDrafts, groupOf: draftGroups } =
-          mergeRestoredDrafts(restored)
-        if (
-          pendingRestoreActiveDraft != null &&
-          withDrafts.some((tab) => tab.id === pendingRestoreActiveDraft)
-        ) {
-          restoredActive = pendingRestoreActiveDraft
-        }
-        if (!restoredActive && withDrafts.length > 0) {
-          restoredActive = withDrafts[0].id
-        }
-        set({
-          rawTabs: withDrafts,
-          activeTabId: restoredActive,
-          ...(Object.keys(draftGroups).length > 0
-            ? { groupOf: { ...get().groupOf, ...draftGroups } }
-            : {}),
-        })
-        recomputeTabs()
-        // Baseline from the POST-restore state: drafts never enter the payload,
-        // so restoring focus onto a draft simply means no tab carries
-        // `is_active`. Seeding that as the baseline keeps the restore free of a
-        // CAS save (and of the focus broadcast that would follow it).
-        lastSavedPayload = JSON.stringify(
-          buildPersistItems(withDrafts, restoredActive)
-        )
+        restoreTabSetSnapshot(snap)
+        perfMark("tabset:hydrated", { set: tabSetKey(ref), from: "server" })
       } catch (err) {
         console.error("[TabStore] loading the tab set failed:", err)
         if (!stale()) {
@@ -4583,45 +4675,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
           )
         }
       } finally {
-        if (!stale()) {
-          set({ tabsHydrated: true })
-          // First full invariant pass: with hydration done, blob-seeded group
-          // entries that matched nothing (tabs closed on another client) prune
-          // and ghost empty groups collapse.
-          applyGroupInvariants()
-          // Retire composer drafts left behind by tabs that no longer exist
-          // (crash / pre-per-tab-key builds). The live set is read when the
-          // sweep runs, so a draft opened in the meantime is never swept. Only
-          // safe once the tab set is known — after a failed fetch every key
-          // would look orphaned and the user's unsent text would be deleted.
-          if (snapshotLoaded) {
-            // Other windows' drafts are alive too: their ids are in their
-            // own stored records.
-            sweepOrphanDraftKeys(
-              () =>
-                new Set([
-                  ...get()
-                    .rawTabs.filter(isDraftTab)
-                    .map((tab) => tab.id),
-                  ...draftIdsInStoredRecords(),
-                ])
-            )
-          }
-          if (handoff) {
-            // The moved tabs are here: the window they came from may let go.
-            focusHandoffTab(handoff)
-            ackWindowHandoff(handoff)
-          }
-          // Apply a remote change that raced ahead of hydration. Call
-          // applyRemoteSnapshot directly (not handleTabsChanged): `pending` is
-          // an authoritative server snapshot, and routing it through the live
-          // handler's `version` gate would drop an equal-version reconcile.
-          const pending = pendingRemote
-          if (pending && pending.version > version) {
-            pendingRemote = null
-            applyRemoteSnapshot(pending, epoch)
-          }
-        }
+        if (!stale()) finishHydration(epoch, snapshotLoaded, handoff)
       }
     })()
     return () => {
@@ -4664,6 +4718,9 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       if (epoch !== tabSetEpoch) return
       const request = saveTabSet(items, expectedVersion, TAB_ORIGIN, ref)
         .then((res) => {
+          // Either way the answer is the server's set as it now stands: the
+          // window's copy of it learns it even when the window has moved on.
+          noteServerTabSet(ref, res.version, res.tabs)
           if (epoch !== tabSetEpoch) return
           version = Math.max(version, res.version)
           if (!res.accepted) {
@@ -4854,6 +4911,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   handleTabsChanged: (change) => {
+    noteServerTabSet({ kind: "default" }, change.version, change.tabs)
     // `tabs://changed` carries the Default space's set only: a loose set is
     // this window's own, and a named space has its own channel.
     if (!isDefaultTabSet()) return
@@ -4861,6 +4919,12 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
   },
 
   handleSpaceTabsChanged: (change) => {
+    // Every space's broadcast reaches the window's copy of that space.
+    noteServerTabSet(
+      { kind: "space", spaceId: change.spaceId },
+      change.version,
+      change.tabs
+    )
     const ref = currentTabSet()
     if (ref.kind !== "space" || ref.spaceId !== change.spaceId) return
     receiveServerTabs({
@@ -4877,6 +4941,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     const epoch = tabSetEpoch
     try {
       const snap = await loadTabSet(ref)
+      noteServerTabSet(ref, snap.version, snap.items)
       if (epoch !== tabSetEpoch) return
       const change: TabsChanged = {
         version: snap.version,
@@ -5540,6 +5605,7 @@ export function splitTabFocusTarget(tabId: string): string {
  */
 export function resetTabStore() {
   resetTabSetState()
+  clearTabSetCache()
   seedEpoch = 0
   previewReplacedCallbacks.clear()
   runtime = defaultRuntime()
@@ -5568,6 +5634,7 @@ function resetTabSetState() {
     groupPersistTimer = null
   }
   version = 0
+  seededEpoch = null
   applyingRemote = false
   remoteActivationPending = false
   applyingRemoteFocus = false
@@ -5607,10 +5674,13 @@ export function currentTabSetEpoch(): number {
 
 /**
  * Write what this window holds of its tab set now: the debounced save runs at
- * once, and a save already on its way is awaited. The group, split-tab and
- * tab-group records are written too. Never throws.
+ * once, and a save already on its way is awaited (unless `wait` is false: a
+ * move to another set does not wait for it, see `reloadTabSet`). The group,
+ * split-tab and tab-group records are written too. Never throws.
  */
-export async function flushTabSet(): Promise<void> {
+export async function flushTabSet({
+  wait = true,
+}: { wait?: boolean } = {}): Promise<void> {
   if (groupPersistTimer) {
     clearTimeout(groupPersistTimer)
     groupPersistTimer = null
@@ -5627,30 +5697,94 @@ export async function flushTabSet(): Promise<void> {
     }
     armed()
   }
+  if (!wait) return
   const inFlight = inFlightSave
   if (inFlight) await inFlight.catch(() => {})
 }
 
 /**
- * Show another tab set in this window, in place: the store starts over on
- * `ref` (its records read again, `hydrate` to follow), and nothing still on
- * its way for the old set can land in it. Flush the old set first
- * (`flushTabSet`). The caller remounts the tab runtime effects
- * (`TabRuntimeEffects`, keyed by the set), whose hydrate and subscriptions
- * belong to one set. Returns false, and changes nothing, when `ref` is the set
- * on screen.
+ * Keep what the window shows of the set it is leaving in its copy
+ * (`tab-set-cache.ts`), so coming back puts it on screen at once: the tabs as
+ * they are, the server version they are based on and — when they hold changes
+ * the server has not confirmed (a save still on its way) — what the server
+ * had, which the next merge starts from.
  */
-export function reloadTabSet(ref: TabSetRef): boolean {
+function rememberSetOnScreen() {
+  const ref = currentTabSet()
+  if (!isServerSyncedTabSet(ref)) return
+  const st = useTabStore.getState()
+  if (!st.tabsHydrated || !tabsSnapshotLoaded) return
+  const items = buildPersistItems(st.rawTabs, st.activeTabId)
+  const unsaved = JSON.stringify(items) !== lastSavedPayload
+  rememberLeftTabSet(ref, {
+    version,
+    items,
+    ...(unsaved ? { serverKeys: [...serverKnownTabKeys] } : {}),
+  })
+}
+
+/**
+ * The set `ref` as this window can put it on screen without asking anyone: a
+ * loose set from this device's record, a server's set from the window's copy
+ * of it (null when it has none).
+ */
+function tabSetAtHand(ref: TabSetRef): {
+  version: number
+  items: OpenedTab[]
+  serverKeys?: readonly string[]
+} | null {
+  if (ref.kind === "loose") return readLooseTabSet(ref)
+  return cachedTabSet(ref)
+}
+
+/**
+ * Show another tab set in this window, in place: the store starts over on
+ * `ref` (its records read again), and nothing still on its way for the old
+ * set can land in it. Flush the old set first (`flushTabSet`). The caller
+ * remounts the tab runtime effects (`TabRuntimeEffects`, keyed by the set),
+ * whose subscriptions belong to one set. Returns false, and changes nothing,
+ * when `ref` is the set on screen.
+ *
+ * When the window has the arriving set at hand (a loose set, or a server set
+ * it has a copy of), it is on screen in the same frame as the switch: no
+ * empty strip, no wait on the server. The subscription's refetch then
+ * reconciles it with the server like any snapshot. Otherwise `hydrate` reads
+ * it. Either way the arriving set's hidden tabs mount their views a little
+ * after the ones on screen (`tab-view-mount-gate.ts`).
+ *
+ * `remember` (default true) keeps the set left in the window's copy; false
+ * for a set that is gone (a deleted space).
+ */
+export function reloadTabSet(
+  ref: TabSetRef,
+  { remember = true }: { remember?: boolean } = {}
+): boolean {
   if (sameTabSet(currentTabSet(), ref)) return false
+  perfMark("tabset:reload", { set: tabSetKey(ref) })
+  if (remember) rememberSetOnScreen()
   tabSetEpoch += 1
   resetTabSetState()
   const leaving = currentScope()
   setCurrentTabSet(ref)
   switchClosedTabStack(leaving, currentScope())
+  deferHiddenTabViews()
   // Reads the new set's group record (`readPersistedGroupState`). Emptying the
   // strip also drops a pending ⌃Tab step (`tab-step-store` cancels one whose
   // tab is gone).
   useTabStore.setState(initialTabState())
+  const atHand = tabSetAtHand(ref)
+  if (atHand) {
+    // A loose set is never the window's first (a handoff only meets a new
+    // window's first hydration), so there is none to take here.
+    readStoredRecordsForHydration()
+    restoreTabSetSnapshot(atHand)
+    seededEpoch = tabSetEpoch
+    finishHydration(tabSetEpoch, true, null)
+    perfMark("tabset:hydrated", {
+      set: tabSetKey(ref),
+      from: ref.kind === "loose" ? "device" : "copy",
+    })
+  }
   return true
 }
 

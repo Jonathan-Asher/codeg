@@ -34,6 +34,7 @@ import {
 } from "@/lib/spaces-api"
 import { tabSetKey } from "@/lib/workspace-window"
 import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
+import { noteServerTabSet } from "@/lib/tab-set-cache"
 
 export type { OpenedDraftTarget, TabItem }
 export { useTabStore, useTabActions } from "@/stores/tab-store"
@@ -53,9 +54,56 @@ export function TabProvider({ children }: TabProviderProps) {
   return (
     <>
       <TabRuntimeEffects key={tabSetKey(tabSet)} />
+      <TabSetCacheEffects />
       {children}
     </>
   )
+}
+
+/**
+ * Keeps this window's copy of every tab set of its server current
+ * (`tab-set-cache.ts`), whichever one it shows. The runtime effects listen to
+ * the set on screen's channel (`tabs://changed` for the Default space,
+ * `space-tabs://changed` for a named one) and pass every broadcast on it to
+ * the copies; this listens to the channel they do not, so each broadcast is
+ * heard once. Broadcasts lost while the link was down are made up for by the
+ * spaces list read again after a reconnect: a copy behind its space's
+ * `tabsVersion` is read again (`fillTabSetCopies`). Mounted once, not per
+ * set.
+ */
+function TabSetCacheEffects() {
+  const kind = useCurrentTabSet().kind
+  useEffect(() => {
+    let disposed = false
+    const unlisten: (() => void)[] = []
+    const keep = (dispose: () => void) => {
+      if (disposed) dispose()
+      else unlisten.push(dispose)
+    }
+    if (kind !== "default") {
+      void subscribe<TabsChanged>(TABS_CHANGED_EVENT, (change) =>
+        noteServerTabSet({ kind: "default" }, change.version, change.tabs)
+      )
+        .then(keep)
+        .catch(() => {})
+    }
+    if (kind !== "space") {
+      void subscribe<SpaceTabsChanged>(SPACE_TABS_CHANGED_EVENT, (change) =>
+        noteServerTabSet(
+          { kind: "space", spaceId: change.spaceId },
+          change.version,
+          change.tabs
+        )
+      )
+        .then(keep)
+        .catch(() => {})
+    }
+    return () => {
+      disposed = true
+      for (const dispose of unlisten) dispose()
+    }
+  }, [kind])
+  return null
 }
 
 /**

@@ -31,6 +31,16 @@ import {
   windowRecordKeys,
   windowTabsKey,
 } from "@/lib/tab-set-backend"
+import {
+  cachedTabSet,
+  fetchTabSet,
+  forgetCachedTabSet,
+} from "@/lib/tab-set-cache"
+import { perfMark, perfMarksEnabled } from "@/lib/perf-marks"
+import {
+  prefetchConversationDetail,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime-store"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import { windowShowingTabSet } from "@/lib/window-registry"
 import { focusWorkspaceWindow, moveTabsToWindow } from "@/lib/window-moves"
@@ -157,14 +167,16 @@ export function switchWindowToTabSet(
   target: TabSetRef,
   options?: SwitchOptions
 ): Promise<SpaceSwitchOutcome> {
-  const run = queue.then(() => doSwitch(target, options ?? {}))
+  const requestedAt = perfMarksEnabled() ? performance.now() : 0
+  const run = queue.then(() => doSwitch(target, options ?? {}, requestedAt))
   queue = run.catch(() => {})
   return run
 }
 
 async function doSwitch(
   target: TabSetRef,
-  { flush = true, focusOwner = true, force = false }: SwitchOptions
+  { flush = true, focusOwner = true, force = false }: SwitchOptions,
+  requestedAt: number
 ): Promise<SpaceSwitchOutcome> {
   if (sameTabSet(currentTabSet(), target)) return { kind: "same" }
   if (target.kind === "loose" && target.windowId !== currentWindowId()) {
@@ -180,11 +192,76 @@ async function doSwitch(
     const owner = windowShowingTabSet(currentServerKey(), tabSetKey(target))
     if (owner) return { kind: "elsewhere", owner: owner.key, focused: false }
   }
-  if (flush) await flushTabSet()
-  if (!reloadTabSet(target)) return { kind: "same" }
+  // The set left is saved, not waited for: its save carries the set it is
+  // for, and its answer reaches the window's copy of that set, never the
+  // one arriving (see `reloadTabSet`).
+  if (flush) await flushTabSet({ wait: false })
+  if (!reloadTabSet(target, { remember: flush })) return { kind: "same" }
   writeSpaceParam(target)
   followArrivingFolder()
+  markSwitchPainted(target, requestedAt)
   return { kind: "switched" }
+}
+
+/** Timing marks of a switch (`localStorage.codeg_perf = "1"`), each with its
+ *  `ms` since the switch was asked for: the set in place (`space:switched`),
+ *  the strip of the arriving set painted (`space:strip`), then the
+ *  transcript of its tab in front (`space:content`). */
+function markSwitchPainted(target: TabSetRef, requestedAt: number) {
+  if (!perfMarksEnabled()) return
+  const set = tabSetKey(target)
+  const epoch = currentTabSetEpoch()
+  const ms = () => Math.round((performance.now() - requestedAt) * 10) / 10
+  perfMark("space:switched", { set, ms: ms() })
+  const afterPaint = (fn: () => void) =>
+    requestAnimationFrame(() => setTimeout(fn, 0))
+  const whenHydrated = (fn: () => void) => {
+    if (useTabStore.getState().tabsHydrated) return fn()
+    const off = useTabStore.subscribe((state) => {
+      if (currentTabSetEpoch() !== epoch) return off()
+      if (!state.tabsHydrated) return
+      off()
+      fn()
+    })
+  }
+  whenHydrated(() => {
+    afterPaint(() => perfMark("space:strip", { set, ms: ms() }))
+    const st = useTabStore.getState()
+    const front = st.rawTabs.find((t) => t.id === st.activeTabId)
+    const id = front?.runtimeConversationId ?? front?.conversationId
+    if (id == null) return
+    const shown = () =>
+      useConversationRuntimeStore.getState().byConversationId.get(id)?.detail !=
+      null
+    const done = () =>
+      afterPaint(() => perfMark("space:content", { set, ms: ms() }))
+    if (shown()) return done()
+    const off = useConversationRuntimeStore.subscribe(() => {
+      if (currentTabSetEpoch() !== epoch) return off()
+      if (!shown()) return
+      off()
+      done()
+    })
+    setTimeout(off, 15_000)
+  })
+}
+
+/**
+ * The user is heading for `target` (a pointer on its dot, a swipe toward it):
+ * have its tabs at hand, and the transcript of its tab in front, so the
+ * switch shows both at once.
+ */
+export function prefetchTabSetSwitch(target: TabSetRef): void {
+  if (sameTabSet(currentTabSet(), target)) return
+  if (target.kind === "loose") return
+  void fetchTabSet(target).then(() => {
+    const front = cachedTabSet(target)?.items.find(
+      (item) => item.is_active && item.conversation_id != null
+    )
+    if (front?.conversation_id != null) {
+      prefetchConversationDetail(front.conversation_id)
+    }
+  })
 }
 
 /** Show `space` in this window. */
@@ -229,6 +306,7 @@ export async function claimTabSetOnStartup(): Promise<void> {
  */
 export async function leaveDeletedSpace(spaceId: number): Promise<void> {
   forgetSpaceRecords(currentServerKey(), spaceId)
+  forgetCachedTabSet({ kind: "space", spaceId })
   const ref = currentTabSet()
   if (ref.kind !== "space" || ref.spaceId !== spaceId) return
   if (!wasSpaceListed(spaceId)) {
@@ -392,6 +470,36 @@ export function spaceBarTabSets(): TabSetRef[] {
   }
   for (const space of spaces) refs.push(tabSetOfSpace(space))
   return refs
+}
+
+/** The server's sets of the space bar (every space, not the window's own
+ *  untitled set): the ones the window keeps copies of (`tab-set-cache.ts`). */
+export function spaceBarServerSets(): TabSetRef[] {
+  return spaceBarTabSets().filter((ref) => ref.kind !== "loose")
+}
+
+/**
+ * Read the server's sets this window has no copy of yet, or whose copy the
+ * spaces list shows to be behind (`tabsVersion`), one after another, so a
+ * switch to any of them shows its tabs at once. The set on screen is left
+ * out: the window holds it.
+ */
+export function fillTabSetCopies(): Promise<void> {
+  const { supported, spaces } = useSpacesStore.getState()
+  if (!supported) return Promise.resolve()
+  const onScreen = currentTabSet()
+  const behind = new Set<string>()
+  for (const space of spaces) {
+    const ref = tabSetOfSpace(space)
+    const copy = cachedTabSet(ref)
+    if (copy && copy.version < space.tabsVersion) behind.add(tabSetKey(ref))
+  }
+  const refs = spaceBarServerSets().filter((ref) => !sameTabSet(ref, onScreen))
+  return (async () => {
+    for (const ref of refs) {
+      await fetchTabSet(ref, { refresh: behind.has(tabSetKey(ref)) })
+    }
+  })()
 }
 
 /** Where the last step is heading while its switch is under way, so steps
