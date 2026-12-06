@@ -63193,6 +63193,8 @@ mod claude_auth_retry_tests {
                         user_message: None,
                         talk: PromptTalk::default(),
                         internal_suffix: Vec::new(),
+                        reply_token: None,
+                        receipt: None,
                     })
                     .await
                     .expect("the loop takes the prompt");
