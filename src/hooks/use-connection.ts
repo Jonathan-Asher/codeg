@@ -269,12 +269,20 @@ export function connRenderEqual(
   return true
 }
 
-export function useConnection(contextKey: string): UseConnectionReturn {
+/**
+ * The connection for `contextKey` as rendered: the store's entry, with the
+ * reference kept STABLE across changes to fields no component renders
+ * (`CONN_NON_RENDER_KEYS` — the live message, the seq cursor, …), so a
+ * consumer re-renders when something it can show changed, not on every
+ * streamed token or accepted envelope. `null` key = no connection.
+ */
+export function useRenderedConnection(
+  contextKey: string | null
+): ConnectionState | null {
   const store = useConnectionStore()
-  const actions = useAcpActions()
-
   const subscribe = useCallback(
-    (cb: () => void) => store.subscribeKey(contextKey, cb),
+    (cb: () => void) =>
+      contextKey == null ? () => {} : store.subscribeKey(contextKey, cb),
     [store, contextKey]
   )
   // Keep the snapshot reference STABLE across streaming-only changes (liveMessage
@@ -286,7 +294,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   // per-instance cache recomputes the stable snapshot only when a render-relevant
   // field changes; a contextKey change resets it.
   const cacheRef = useRef<{
-    key: string
+    key: string | null
     raw: ConnectionState | null
     stable: ConnectionState | null
   }>({ key: contextKey, raw: null, stable: null })
@@ -297,7 +305,8 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       cache.raw = null
       cache.stable = null
     }
-    const raw = derive(store.getConnection(contextKey))
+    const raw =
+      contextKey == null ? null : derive(store.getConnection(contextKey))
     if (raw === cache.raw) return cache.stable
     cache.raw = raw
     if (connRenderEqual(cache.stable, raw)) {
@@ -308,7 +317,18 @@ export function useConnection(contextKey: string): UseConnectionReturn {
     cache.stable = raw
     return raw
   }, [store, contextKey])
-  const connection = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+export function useConnection(contextKey: string): UseConnectionReturn {
+  const store = useConnectionStore()
+  const actions = useAcpActions()
+
+  const subscribe = useCallback(
+    (cb: () => void) => store.subscribeKey(contextKey, cb),
+    [store, contextKey]
+  )
+  const connection = useRenderedConnection(contextKey)
   // A `connect()` that has started but not yet produced an entry. Rides the
   // same per-key listener set, so one subscription covers both.
   const getPendingSnapshot = useCallback(

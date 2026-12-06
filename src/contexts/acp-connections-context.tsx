@@ -5096,6 +5096,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           notifyKeyListeners(key)
           settleCancelledTurnCards(key, action.actions)
         }
+      } else if (action.type === "EVENT_APPLIED") {
+        // Only the seq cursor moved, after EVERY accepted envelope: nothing
+        // renders it, and the event's own actions above already told the
+        // listeners about whatever it changed. Telling them again re-rendered
+        // every raw-snapshot subscriber of the key once per event — a hundred
+        // renders a second for three sessions streaming, shown or not.
       } else if (action.type === "REKEY_CONNECTION") {
         // The connection (with its in-flight liveMessage) moved to toKey; sync
         // it BEFORE notifying so a close+reopen mid-turn doesn't drop the stream.

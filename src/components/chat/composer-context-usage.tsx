@@ -1,9 +1,8 @@
 "use client"
 
-import { useCallback, useSyncExternalStore } from "react"
 import { Coins } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useConnectionStore } from "@/contexts/acp-connections-context"
+import { useRenderedConnection } from "@/hooks/use-connection"
 import { useTabStore } from "@/contexts/tab-context"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { formatTokenCount } from "@/lib/token-format"
@@ -33,7 +32,6 @@ const ICON_CIRCUMFERENCE = 2 * Math.PI * ICON_RADIUS
  */
 export function ComposerContextUsage({ tabId }: { tabId: string | null }) {
   const t = useTranslations("Folder.statusBar.tokens")
-  const store = useConnectionStore()
   // This tab's own conversation → its per-conversation session stats, read
   // straight from the runtime store where every panel already keeps them (keyed
   // by the tab's runtime conversation id — the same resolution the panel uses
@@ -52,22 +50,9 @@ export function ComposerContextUsage({ tabId }: { tabId: string | null }) {
   )
   const usage = sessionStats?.total_usage
 
-  const subscribeConn = useCallback(
-    (cb: () => void) => {
-      if (!tabId) return () => {}
-      return store.subscribeKey(tabId, cb)
-    },
-    [store, tabId]
-  )
-  const getConnSnapshot = useCallback(
-    () => (tabId ? store.getConnection(tabId) : undefined),
-    [store, tabId]
-  )
-  const conn = useSyncExternalStore(
-    subscribeConn,
-    getConnSnapshot,
-    getConnSnapshot
-  )
+  // Render-stable: a streamed token or an accepted envelope changes the
+  // store's entry but nothing shown here.
+  const conn = useRenderedConnection(tabId)
 
   const rawLiveUsed = conn?.usage?.used ?? null
   const rawLiveSize = conn?.usage?.size ?? null

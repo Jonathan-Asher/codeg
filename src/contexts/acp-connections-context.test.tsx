@@ -5549,6 +5549,34 @@ describe("streaming flush window widens with the run it re-renders", () => {
       vi.useRealTimers()
     }
   })
+
+  // The seq cursor moves after every accepted envelope; the event's own
+  // actions already told the key's listeners about what it changed.
+  it("does not wake the key's listeners for the seq cursor alone", async () => {
+    const handlers = await mountStreamingOwner()
+    const heard = vi.fn()
+    const off = h.store!.subscribeKey(TAB, heard)
+    vi.useFakeTimers()
+    try {
+      // A delta only joins the queue: until its window closes, the cursor is
+      // all that moved.
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "queued",
+      })
+      expect(h.store!.getConnection(TAB)?.lastAppliedSeq).toBe(2)
+      expect(heard).not.toHaveBeenCalled()
+      act(() => {
+        vi.advanceTimersByTime(STREAM_FLUSH_FRAME_MS)
+      })
+      expect(heard).toHaveBeenCalledTimes(1)
+    } finally {
+      off()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
