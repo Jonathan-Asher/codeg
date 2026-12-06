@@ -176,9 +176,10 @@ function releaseWheel() {
 // ── Whose gesture it is ────────────────────────────────────────────────────
 
 /**
- * Whether something between `target` and `root` (the tab view) would scroll
- * sideways by `dx` itself (positive: the way the content of a page moves when
- * the fingers go left): a wide code block, a table, a diff. Such an element
+ * Whether something between `target` and `root` (the tab's group box)
+ * would scroll sideways by `dx` itself (positive: the way the content of a
+ * page moves when the fingers go left): a wide code block, a table, a diff, a
+ * tiled group's row. Such an element
  * scrolls first, as in Safari; only one that cannot scroll further that way
  * at the gesture's start lets the tab go back or forward.
  */

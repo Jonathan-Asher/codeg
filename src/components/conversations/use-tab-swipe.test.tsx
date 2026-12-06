@@ -45,11 +45,13 @@ function Panel() {
     <div ref={ref} id="column">
       <div id="strip">tabs</div>
       <div data-conv-group-content="g1" id="host">
-        <div data-tab-view-id="conv-1-claude_code-2" id="view">
-          <p id="text">hello</p>
-          <pre id="wide" style={{ overflowX: "auto" }}>
-            <code id="code">wide code</code>
-          </pre>
+        <div id="row" style={{ overflowX: "auto" }}>
+          <div data-tab-view-id="conv-1-claude_code-2" id="view">
+            <p id="text">hello</p>
+            <pre id="wide" style={{ overflowX: "auto" }}>
+              <code id="code">wide code</code>
+            </pre>
+          </div>
         </div>
       </div>
     </div>
@@ -132,5 +134,17 @@ describe("the swipe over a tab's content", () => {
     wide.scrollLeft = 0
     h.handler?.(began(-12))
     expect(h.begin).toHaveBeenCalled()
+  })
+
+  it("leaves a tiled group's row to scroll while it can", () => {
+    render(<Panel />)
+    const row = document.getElementById("row")!
+    Object.defineProperty(row, "scrollWidth", { value: 2000 })
+    Object.defineProperty(row, "clientWidth", { value: 800 })
+    row.scrollLeft = 0
+    pointAt("text")
+    // Fingers left: the row can still scroll that way.
+    h.handler?.(began(12))
+    expect(h.begin).not.toHaveBeenCalled()
   })
 })

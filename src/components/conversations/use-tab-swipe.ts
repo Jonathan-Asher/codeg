@@ -92,7 +92,9 @@ export function useTabSwipe(
             if (payload.x == null || payload.y == null) return
             const target = tabSwipeTargetAt(payload.x, payload.y, root)
             if (!target) return
-            if (shouldYieldToScroller(target.under, target.view, payload.dx)) {
+            // Up to the group's box: a tiled group's row scrolls sideways
+            // too, and goes first.
+            if (shouldYieldToScroller(target.under, target.host, payload.dx)) {
               return
             }
             if (
