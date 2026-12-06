@@ -4,7 +4,15 @@ import {
   shouldSeedConversation,
   useFolderTabsStore,
 } from "@/stores/folder-tabs-store"
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react"
 import {
   AlertCircle,
   Check,
@@ -227,6 +235,7 @@ import {
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import { useTabViewMountFilter } from "@/lib/tab-view-mount-gate"
+import { useHiddenTintPins } from "@/hooks/use-hidden-tint-pins"
 import {
   parkedTabRow,
   parkedViewsBeside,
@@ -5092,13 +5101,18 @@ export function ConversationDetailPanel() {
   }
   const openTabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
   const onScreenTabIds = new Set<string>()
+  const hiddenTabIds: string[] = []
   for (const [groupId, groupTabs] of tabsByGroup) {
     const canTileG = groupTiles(groupId)
     for (const tab of groupTabs) {
       const { visible, active } = placeTab(tab.id, groupId, canTileG)
       if (visible || active) onScreenTabIds.add(tab.id)
+      if (!visible) hiddenTabIds.push(tab.id)
     }
   }
+  // Each hidden view keeps the window's tint it has (`tintPinStyle`), so a
+  // change of the window's color restyles only what is shown.
+  const tintPins = useHiddenTintPins(hiddenTabIds)
   // After a move to another space, the hidden tabs' views mount a moment
   // after the ones on screen (`tab-view-mount-gate.ts`).
   const parkedTabIds = useMemo(() => [...parkedById.keys()], [parkedById])
@@ -5194,6 +5208,18 @@ export function ConversationDetailPanel() {
     const paneRect: SplitPaneRect | null =
       split && paneSlot ? splitTabPaneRects(split)[paneSlot] : null
     const severalShown = isSplit || canTileG || paneSlot != null
+    // Hidden (the `conversation-tab-hidden` wrapper below): the tint it keeps.
+    const tintPin = visible ? undefined : tintPins.get(tab.id)
+    const placeStyle: CSSProperties | undefined = canTileG
+      ? { order: indexInGroup }
+      : paneRect
+        ? {
+            left: `${paneRect.x}%`,
+            top: `${paneRect.y}%`,
+            width: `${paneRect.w}%`,
+            height: `${paneRect.h}%`,
+          }
+        : undefined
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
     const view = isSubagentTab(tab) ? (
       <SubagentTabView
@@ -5233,18 +5259,7 @@ export function ConversationDetailPanel() {
         data-tile-scroll-item=""
         data-split-pane={paneSlot ?? undefined}
         {...{ [TAB_VIEW_ATTRIBUTE]: tab.id }}
-        style={
-          canTileG
-            ? { order: indexInGroup }
-            : paneRect
-              ? {
-                  left: `${paneRect.x}%`,
-                  top: `${paneRect.y}%`,
-                  width: `${paneRect.w}%`,
-                  height: `${paneRect.h}%`,
-                }
-              : undefined
-        }
+        style={tintPin ? { ...placeStyle, ...tintPin } : placeStyle}
         className={cn(
           !inScope
             ? "conversation-tab-hidden absolute inset-0 invisible pointer-events-none"

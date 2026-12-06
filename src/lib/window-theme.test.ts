@@ -3,16 +3,20 @@ import {
   APPEARANCE_INIT_SCRIPT,
   STORAGE_KEY_THEME_COLOR,
 } from "./appearance-script"
+import fs from "node:fs"
+import path from "node:path"
 import {
   GLOBAL_THEME_ATTRIBUTE,
   SPACE_THEME_CACHE_KEY,
   SPACE_TINT_ATTRIBUTE,
+  TINT_SENSITIVE_PROPERTIES,
   __resetWindowThemeForTests,
   applyThemeColor,
   cacheSpaceThemes,
   previewWindowSpaceColor,
   readGlobalThemeColor,
   setWindowSpaceColor,
+  tintPinStyle,
   windowHasSpaceTint,
 } from "./window-theme"
 import { parseSpaceColor, spaceTint, spaceTintVariables } from "./space-colors"
@@ -188,3 +192,137 @@ describe("the boot script", () => {
     expect(root().getAttribute("style") ?? "").not.toContain("--space-")
   })
 })
+
+describe("a hidden view keeps the tint it had", () => {
+  // The theme's own tokens as globals.css would put them on <html>
+  // (jsdom does not compute the stylesheet's).
+  const theme = () =>
+    root().style.setProperty("--primary", "oklch(0.5 0.1 100)")
+
+  function captureFrames() {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      frames.push(cb)
+      return frames.length
+    })
+    vi.stubGlobal("cancelAnimationFrame", () => {})
+    return () => {
+      for (const cb of frames.splice(0)) cb(0)
+    }
+  }
+
+  it("has nothing to keep where the page has no theme stylesheet", () => {
+    expect(tintPinStyle()).toBeNull()
+  })
+
+  it("keeps the values from before a tint written in the same step", () => {
+    const nextFrame = captureFrames()
+    theme()
+    setWindowSpaceColor("#3b82f6;vivid")
+    const pin = tintPinStyle()
+    // What every view had until now: the theme's, and no tint at all.
+    expect(pin?.["--primary"]).toBe("oklch(0.5 0.1 100)")
+    expect(pin?.["--space-l-frame"]).toBe("initial")
+    // The same object for the whole step (every view hidden in it).
+    expect(tintPinStyle()).toBe(pin)
+    // Once that step is on screen, a view hidden from then on keeps the
+    // tint as it is.
+    nextFrame()
+    expect(tintPinStyle()?.["--space-l-frame"]).toBe(
+      tintOf("#3b82f6;vivid")["--space-l-frame"]
+    )
+  })
+
+  it("leaves <html> alone when nothing changes", () => {
+    captureFrames()
+    theme()
+    applyThemeColor("neutral")
+    setWindowSpaceColor("#3b82f6;vivid")
+    const setAttribute = vi.spyOn(root(), "setAttribute")
+    const setProperty = vi.spyOn(root().style, "setProperty")
+    setWindowSpaceColor("#3b82f6;vivid")
+    applyThemeColor("neutral")
+    expect(setAttribute).not.toHaveBeenCalled()
+    expect(setProperty).not.toHaveBeenCalled()
+    setAttribute.mockRestore()
+    setProperty.mockRestore()
+  })
+
+  it("lists every property globals.css computes from the tint on the root", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/app/globals.css"),
+      "utf8"
+    )
+    const rootVars = rootCustomProperties(css)
+    // Everything the tint's own variables reach on the root, transitively.
+    const reached = new Set(
+      TINT_SENSITIVE_PROPERTIES.filter((name) => /^--space-[ld]-/.test(name))
+    )
+    for (let grew = true; grew; ) {
+      grew = false
+      for (const [name, value] of rootVars) {
+        if (reached.has(name)) continue
+        const refs = [...value.matchAll(/var\(\s*(--[\w-]+)/g)].map((m) => m[1])
+        if (refs.some((ref) => reached.has(ref))) {
+          reached.add(name)
+          grew = true
+        }
+      }
+    }
+    expect(reached.size).toBeGreaterThan(30)
+    expect(
+      [...reached].filter((name) => !TINT_SENSITIVE_PROPERTIES.includes(name))
+    ).toEqual([])
+  })
+})
+
+/**
+ * The custom properties globals.css declares on the root element: in rules
+ * whose every selector is one compound selector naming the root (`:root…`,
+ * `html…`) or what is set on it (`[data-theme…]`, `.dark…`), at any depth of
+ * `@media` / `@supports` / `@layer`; `@theme` and the like are not rules on
+ * the page.
+ */
+function rootCustomProperties(css: string): [string, string][] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, "")
+  const out: [string, string][] = []
+  const rootLike = (selector: string) =>
+    selector
+      .split(",")
+      .map((part) => part.trim())
+      .every(
+        (part) =>
+          /^(:root|html|\[data-theme|\.dark)/.test(part) &&
+          !/[\s>+~]/.test(part.replace(/\[[^\]]*\]/g, ""))
+      )
+  const walk = (from: number, to: number) => {
+    let i = from
+    while (i < to) {
+      const open = text.indexOf("{", i)
+      if (open < 0 || open >= to) return
+      const prelude = text.slice(i, open).trim()
+      // The matching close.
+      let depth = 1
+      let j = open + 1
+      for (; j < to && depth > 0; j++) {
+        if (text[j] === "{") depth++
+        else if (text[j] === "}") depth--
+      }
+      const body = text.slice(open + 1, j - 1)
+      const lastSemicolon = prelude.lastIndexOf(";")
+      const head =
+        lastSemicolon >= 0 ? prelude.slice(lastSemicolon + 1).trim() : prelude
+      if (head.startsWith("@")) {
+        if (/^@(media|supports|layer)\b/.test(head)) walk(open + 1, j - 1)
+      } else if (rootLike(head)) {
+        for (const decl of body.split(";")) {
+          const m = /^\s*(--[\w-]+)\s*:([\s\S]*)$/.exec(decl)
+          if (m) out.push([m[1], m[2].trim()])
+        }
+      }
+      i = j
+    }
+  }
+  walk(0, text.length)
+  return out
+}
