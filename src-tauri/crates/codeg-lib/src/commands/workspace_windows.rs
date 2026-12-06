@@ -916,6 +916,7 @@ pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                 take_handoff(&workspace.label());
             }
             release_space_claims_of(&workspace.label());
+            crate::space_gestures::forget_window(&workspace.label());
             forget_window_dot(&workspace.label());
             let payload = WindowClosed {
                 label: workspace.label(),
