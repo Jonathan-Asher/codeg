@@ -20,6 +20,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useTokenOutputSpeed } from "@/hooks/use-token-output-speed"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 
 interface LiveTurnStatsProps {
   /** The running turn; `null` once it has ended while `trailing` still has
@@ -406,7 +407,11 @@ function LiveTurnFigures({
   const held = heldBackgroundTasks != null
   const [elapsed, setElapsed] = useState(() => Date.now() - message.startedAt)
   const editStats = useMemo(() => extractLiveEditStats(message), [message])
-  const tps = useTokenOutputSpeed(message)
+  // A background tab's figures stop re-rendering — each tick of the clock
+  // and the rate was a render of a row nobody reads — and catch up the
+  // moment the tab shows.
+  const offscreen = useOverlayHostHidden()
+  const tps = useTokenOutputSpeed(message, offscreen)
   const compactNumberFormatter = useMemo(
     () =>
       new Intl.NumberFormat(locale, {
@@ -417,11 +422,16 @@ function LiveTurnFigures({
   )
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      setElapsed(Date.now() - message.startedAt)
-    }, 1_000)
-    return () => clearInterval(timer)
-  }, [message.startedAt])
+    if (offscreen) return
+    const tick = () => setElapsed(Date.now() - message.startedAt)
+    // Shown again: the clock is right on the next task, not a second later.
+    const now = setTimeout(tick, 0)
+    const timer = setInterval(tick, 1_000)
+    return () => {
+      clearTimeout(now)
+      clearInterval(timer)
+    }
+  }, [message.startedAt, offscreen])
 
   const elapsedLabel = formatElapsedLabel(elapsed, t)
 
