@@ -1,0 +1,129 @@
+/**
+ * Which connections' transcripts are on screen right now, so streaming into
+ * one that is not can wait (see `streamFlushDelayMs` and its caller in
+ * `acp-connections-context.tsx`).
+ *
+ * Every open tab keeps its whole view mounted, hidden tabs included, so a
+ * delta for a background session is rendered exactly like one in front of
+ * the user: the reply re-parsed, laid out, scrolled to its end. Three
+ * sessions streaming behind one idle tab kept the web view busy most of a
+ * core with nothing visible changing. Nobody reads a hidden tab, so its
+ * deltas coalesce for `HIDDEN_STREAM_FLUSH_MS` instead of a frame; the
+ * moment it shows (its tab comes forward, the window comes back) whatever
+ * is queued lands at once, before the view's first frame.
+ *
+ * Only the coalescing window changes. Every event that mutates the live
+ * message — a tool card, a permission prompt, the end of the turn — still
+ * flushes the queue first, so nothing lands late or out of order.
+ *
+ * A key with no view reporting here (no panel mounted for it) keeps the
+ * normal window: nothing renders it either way.
+ */
+
+/** How long a hidden transcript's deltas coalesce: one batch a second. */
+export const HIDDEN_STREAM_FLUSH_MS = 1000
+
+type ShownListener = (contextKey: string) => void
+
+interface ViewEntry {
+  token: symbol
+  shown: boolean
+}
+
+const views = new Map<string, ViewEntry>()
+const listeners = new Set<ShownListener>()
+let listening = false
+
+function pageVisible(): boolean {
+  return typeof document === "undefined"
+    ? true
+    : document.visibilityState !== "hidden"
+}
+
+function notify(contextKey: string): void {
+  for (const listener of listeners) {
+    try {
+      listener(contextKey)
+    } catch (err) {
+      console.debug("[stream-visibility] listener failed:", err)
+    }
+  }
+}
+
+function onVisibilityChange(): void {
+  if (!pageVisible()) return
+  for (const [key, entry] of views) {
+    if (entry.shown) notify(key)
+  }
+}
+
+function listen(): void {
+  if (listening || typeof document === "undefined") return
+  listening = true
+  document.addEventListener("visibilitychange", onVisibilityChange)
+}
+
+export interface StreamView {
+  /** Whether the view is on screen now (its tab visible). */
+  update(shown: boolean): void
+  /** The view is gone (unmounted). */
+  dispose(): void
+}
+
+/**
+ * A view of `contextKey`'s transcript, reporting whether it is on screen.
+ * A later view of the same key replaces an earlier one, and disposing a
+ * replaced view does nothing.
+ */
+export function registerStreamView(
+  contextKey: string,
+  shown: boolean
+): StreamView {
+  listen()
+  const token = Symbol(contextKey)
+  views.set(contextKey, { token, shown })
+  const current = () => {
+    const entry = views.get(contextKey)
+    return entry?.token === token ? entry : null
+  }
+  return {
+    update(next) {
+      const entry = current()
+      if (!entry || entry.shown === next) return
+      entry.shown = next
+      if (next && pageVisible()) notify(contextKey)
+    },
+    dispose() {
+      if (current()) views.delete(contextKey)
+    },
+  }
+}
+
+/**
+ * Whether `contextKey` has a view and nobody can see it: its tab is in the
+ * background, or the whole page is hidden (window minimized, covered, app
+ * hidden).
+ */
+export function streamViewHidden(contextKey: string): boolean {
+  const entry = views.get(contextKey)
+  if (!entry) return false
+  return !entry.shown || !pageVisible()
+}
+
+/**
+ * Called with a key whose view has just come on screen, so whatever was held
+ * back for it can land now.
+ */
+export function onStreamViewShown(listener: ShownListener): () => void {
+  listen()
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/** Test-only: forget every report and listener. */
+export function resetStreamVisibilityForTests(): void {
+  views.clear()
+  listeners.clear()
+}

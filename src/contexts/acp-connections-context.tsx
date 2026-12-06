@@ -217,6 +217,11 @@ import {
   useOptionalConnectionStore,
 } from "@/contexts/acp-connection-contexts"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import {
+  HIDDEN_STREAM_FLUSH_MS,
+  onStreamViewShown,
+  streamViewHidden,
+} from "@/lib/stream-visibility"
 
 /**
  * A session id we are willing to interpolate into a shell command we hand the
@@ -5291,6 +5296,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [dispatch]
   )
 
+  // A held-back transcript coming on screen gets what it was waiting for
+  // before its first frame.
+  useEffect(
+    () =>
+      onStreamViewShown((contextKey) => {
+        if (flushTimersRef.current.has(contextKey)) {
+          flushStreamingQueue(contextKey)
+        }
+      }),
+    [flushStreamingQueue]
+  )
+
   const enqueueStreamingAction = useCallback(
     (action: StreamingAction) => {
       const { contextKey } = action
@@ -5310,11 +5327,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // last batch — so it costs one map lookup plus a walk over the live
         // turn's blocks, and a fresh turn (empty live message) is back to a
         // single frame. See `liveRerenderChars` and `streamFlushDelayMs`.
-        const delay = streamFlushDelayMs(
-          liveRerenderChars(
-            storeRef.current.connections.get(contextKey)?.liveMessage?.content
-          )
-        )
+        // A transcript nobody can see (a background tab, a hidden window)
+        // waits longer; it lands at once when it shows (the
+        // `onStreamViewShown` subscription above). See `stream-visibility.ts`.
+        const delay = streamViewHidden(contextKey)
+          ? HIDDEN_STREAM_FLUSH_MS
+          : streamFlushDelayMs(
+              liveRerenderChars(
+                storeRef.current.connections.get(contextKey)?.liveMessage
+                  ?.content
+              )
+            )
         flushTimersRef.current.set(
           contextKey,
           setTimeout(() => flushStreamingQueue(contextKey), delay)
