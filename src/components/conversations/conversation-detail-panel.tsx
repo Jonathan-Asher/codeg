@@ -4,15 +4,7 @@ import {
   shouldSeedConversation,
   useFolderTabsStore,
 } from "@/stores/folder-tabs-store"
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
   Check,
@@ -5211,17 +5203,9 @@ export function ConversationDetailPanel() {
       split && paneSlot ? splitTabPaneRects(split)[paneSlot] : null
     const severalShown = isSplit || canTileG || paneSlot != null
     // Hidden (the `conversation-tab-hidden` wrapper below): the tint it keeps.
+    // A split tab's pane is always shown; a tiled group's tab is hidden only
+    // in a folder view not on screen, and goes without.
     const tintPin = visible ? undefined : tintPins.get(tab.id)
-    const placeStyle: CSSProperties | undefined = canTileG
-      ? { order: indexInGroup }
-      : paneRect
-        ? {
-            left: `${paneRect.x}%`,
-            top: `${paneRect.y}%`,
-            width: `${paneRect.w}%`,
-            height: `${paneRect.h}%`,
-          }
-        : undefined
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
     const view = isSubagentTab(tab) ? (
       <SubagentTabView
@@ -5261,7 +5245,18 @@ export function ConversationDetailPanel() {
         data-tile-scroll-item=""
         data-split-pane={paneSlot ?? undefined}
         {...{ [TAB_VIEW_ATTRIBUTE]: tab.id }}
-        style={tintPin ? { ...placeStyle, ...tintPin } : placeStyle}
+        style={
+          canTileG
+            ? { order: indexInGroup }
+            : paneRect
+              ? {
+                  left: `${paneRect.x}%`,
+                  top: `${paneRect.y}%`,
+                  width: `${paneRect.w}%`,
+                  height: `${paneRect.h}%`,
+                }
+              : tintPin
+        }
         className={cn(
           !inScope
             ? "conversation-tab-hidden absolute inset-0 invisible pointer-events-none"
