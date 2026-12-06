@@ -135,16 +135,21 @@ function AssistantText({
 }
 
 /**
- * How the prose being written arrives: a character at a time, each fading in
- * (globals.css, `[data-word-fade]`), a chunk's characters one after another so
- * a burst of text flows in rather than landing at once. By character, not by
- * word: a run of Chinese or Japanese has no spaces, and as one growing "word"
- * it would never fade at all. Streamdown wraps each new character in a span
- * and spaces their delays; the fade itself is ours, a transition from
- * `@starting-style`, which a later render cannot cut short the way it re-times
- * Streamdown's own keyframes.
+ * How the prose being written arrives: a word at a time, each fading in
+ * (globals.css, `[data-word-fade]`), a chunk's words one after another so a
+ * burst of text flows in rather than landing at once. Streamdown wraps each
+ * new word in a span and spaces their delays; the fade itself is ours, a
+ * transition from `@starting-style`, which a later render cannot cut short the
+ * way it re-times Streamdown's own keyframes.
+ *
+ * By word, not by character: every wrapped piece is a transition of its own,
+ * and by character a streaming reply kept three hundred of them running at
+ * once — a third of a core in the engine, for a difference nobody reads.
+ * Chinese and Japanese still fade a character at a time: Streamdown's word
+ * splitter cuts a run of Han, Hiragana or Katakana into its characters, so a
+ * reply without spaces fades just as it did.
  */
-const LIVE_TEXT_ANIMATION = { sep: "char", stagger: 8 } as const
+const LIVE_TEXT_ANIMATION = { sep: "word", stagger: 8 } as const
 
 /**
  * Arms the fade a frame after the text mounts, so only characters that arrive
@@ -180,9 +185,9 @@ function MarkdownText({
 }) {
   const motion = useChatMotion()
   // A reply written in a background tab, or in a window the user is not in,
-  // doesn't fade in: each character it wraps is a transition of its own, and
-  // a few hundred of them run at once while a reply streams. It fades again
-  // from the first characters after the tab or the window comes back.
+  // doesn't fade in: each word it wraps is a transition of its own, and
+  // dozens of them run at once while a reply streams. It fades again from
+  // the first words after the tab or the window comes back.
   const offscreen = useOverlayHostHidden()
   const windowIdle = useWindowIdle()
   const fade = live && isStreaming && motion && !offscreen && !windowIdle
