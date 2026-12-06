@@ -222,6 +222,7 @@ import {
 } from "@/stores/conversation-runtime-store"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
+import { useTabViewMountFilter } from "@/lib/tab-view-mount-gate"
 import { useWakeResync } from "@/hooks/use-wake-resync"
 import { setStreamingOnScreen } from "@/lib/transport/streaming-on-screen"
 import { RETRY_NUDGE_TEXT } from "@/lib/retry-nudge"
@@ -4659,6 +4660,7 @@ export function ConversationDetailPanel() {
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
   const tabs = useTabStore((s) => s.tabs)
   const tabsFollowFolder = useFolderTabsStore((s) => s.enabled)
+  const tabsHydrated = useTabStore((s) => s.tabsHydrated)
   const visibleTabs = useVisibleConversationTabs()
   const visibleLayout = useVisibleConversationLayout()
   const visibleTabIds = useMemo(
@@ -5003,6 +5005,49 @@ export function ConversationDetailPanel() {
     return out
   }, [orderedGroupIds, tileByGroup, shownSplit, groupSelection, tabsByGroup])
 
+  // Whether a group shows all its tabs side by side.
+  const groupTiles = (groupId: string) =>
+    !!tileByGroup[groupId] &&
+    (tabsByGroup.get(groupId) ?? []).filter((tab) => visibleTabIds.has(tab.id))
+      .length > 1
+  // Where a tab rendered in group `groupId` shows: in the view (`inScope`),
+  // in front (`active`), as a pane of the split tab its group shows, and
+  // whether it is on screen at all (`visible`: tiled, its group's selected
+  // tab, or a pane). The wrappers and the mount filter read the same.
+  const placeTab = (tabId: string, groupId: string, canTileG: boolean) => {
+    const inScope = visibleTabIds.has(tabId)
+    const active = inScope && tabId === activeTabId
+    const split = splitByGroup.get(groupId)
+    const paneSlot: "first" | "second" | null =
+      !split || !inScope
+        ? null
+        : tabId === split.host
+          ? "first"
+          : tabId === split.partner
+            ? "second"
+            : null
+    const visible =
+      inScope &&
+      (canTileG || tabId === groupSelection[groupId] || paneSlot != null)
+    return { inScope, active, split, paneSlot, visible }
+  }
+  const openTabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
+  const onScreenTabIds = new Set<string>()
+  for (const [groupId, groupTabs] of tabsByGroup) {
+    const canTileG = groupTiles(groupId)
+    for (const tab of groupTabs) {
+      const { visible, active } = placeTab(tab.id, groupId, canTileG)
+      if (visible || active) onScreenTabIds.add(tab.id)
+    }
+  }
+  // After a move to another space, the hidden tabs' views mount a moment
+  // after the ones on screen (`tab-view-mount-gate.ts`).
+  const mountedViews = useTabViewMountFilter(
+    openTabIds,
+    onScreenTabIds,
+    tabsHydrated
+  )
+
   const tileTabRefs = useRef<Map<string, HTMLDivElement | null>>(new Map())
   const groupContainerRef = useRef<HTMLDivElement | null>(null)
   // The panel's context menu wraps the transcript, so a touch long-press that
@@ -5058,26 +5103,17 @@ export function ConversationDetailPanel() {
     groupId: string,
     canTileG: boolean
   ) => {
-    const inScope = visibleTabIds.has(tab.id)
-    const active = inScope && tab.id === activeTabId
     // A pane of the split tab the group shows: on screen with the other one,
-    // in its own box with its own title bar.
-    const split = splitByGroup.get(groupId)
-    const paneSlot: "first" | "second" | null =
-      !split || !inScope
-        ? null
-        : tab.id === split.host
-          ? "first"
-          : tab.id === split.partner
-            ? "second"
-            : null
+    // in its own box with its own title bar. Visible = tiled (all group
+    // members shown), the group's selected tab, or a pane of the split tab it
+    // shows.
+    const { inScope, active, split, paneSlot, visible } = placeTab(
+      tab.id,
+      groupId,
+      canTileG
+    )
     const paneRect: SplitPaneRect | null =
       split && paneSlot ? splitTabPaneRects(split)[paneSlot] : null
-    // Visible = tiled (all group members shown), the group's selected tab, or
-    // a pane of the split tab it shows.
-    const visible =
-      inScope &&
-      (canTileG || tab.id === groupSelection[groupId] || paneSlot != null)
     const severalShown = isSplit || canTileG || paneSlot != null
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
     const view = isSubagentTab(tab) ? (
@@ -5177,7 +5213,7 @@ export function ConversationDetailPanel() {
             user switched to. The flag is additive, so a visible tab inside a
             covered workspace stays hidden. */}
         <OverlayHostHiddenProvider hidden={!visible}>
-          {view}
+          {mountedViews.has(tab.id) ? view : null}
         </OverlayHostHiddenProvider>
       </div>
     )
@@ -5192,7 +5228,7 @@ export function ConversationDetailPanel() {
     const visibleGroupTabs = groupTabs.filter((tab) =>
       visibleTabIds.has(tab.id)
     )
-    const canTileG = !!tileByGroup[groupId] && visibleGroupTabs.length > 1
+    const canTileG = groupTiles(groupId)
     // Only the TOP-edge strips sit under the fixed corner overlays (the split
     // layout has no title-bar row above them) — the leftmost/rightmost of that
     // row carry the corner reserves the unsplit strip row normally provides.

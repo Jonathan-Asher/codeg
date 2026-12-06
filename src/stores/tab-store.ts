@@ -29,6 +29,7 @@ import {
   noteServerTabSet,
   rememberLeftTabSet,
 } from "@/lib/tab-set-cache"
+import { deferHiddenTabViews } from "@/lib/tab-view-mount-gate"
 import { perfMark } from "@/lib/perf-marks"
 import {
   ackWindowHandoff,
@@ -5748,7 +5749,8 @@ function tabSetAtHand(ref: TabSetRef): {
  * it has a copy of), it is on screen in the same frame as the switch: no
  * empty strip, no wait on the server. The subscription's refetch then
  * reconciles it with the server like any snapshot. Otherwise `hydrate` reads
- * it.
+ * it. Either way the arriving set's hidden tabs mount their views a little
+ * after the ones on screen (`tab-view-mount-gate.ts`).
  *
  * `remember` (default true) keeps the set left in the window's copy; false
  * for a set that is gone (a deleted space).
@@ -5765,6 +5767,7 @@ export function reloadTabSet(
   const leaving = currentScope()
   setCurrentTabSet(ref)
   switchClosedTabStack(leaving, currentScope())
+  deferHiddenTabViews()
   // Reads the new set's group record (`readPersistedGroupState`). Emptying the
   // strip also drops a pending ⌃Tab step (`tab-step-store` cancels one whose
   // tab is gone).

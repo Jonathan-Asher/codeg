@@ -14,6 +14,10 @@ import {
   noteServerTabSet,
 } from "@/lib/tab-set-cache"
 import {
+  __resetTabViewMountGateForTests,
+  useTabViewMountGate,
+} from "@/lib/tab-view-mount-gate"
+import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "./app-workspace-store"
@@ -137,6 +141,7 @@ beforeEach(() => {
   saveSpace.mockResolvedValue({ accepted: true, version: 1, tabs: [] })
   __resetWorkspaceWindowForTests(null)
   resetTabStore()
+  __resetTabViewMountGateForTests()
   resetAppWorkspaceStore()
   resetClosedTabStackForTests()
   useFolderTabsStore.setState({ enabled: false, scope: "global" })
@@ -176,6 +181,8 @@ describe("a space the window has a copy of", () => {
     store().hydrate()
     await settle()
     expect(spaceTabs).not.toHaveBeenCalled()
+    // Its hidden tabs' views are held back for a moment.
+    expect(useTabViewMountGate.getState().deferring).toBe(true)
   })
 
   it("saves against the version of the copy, and a refusal merges", async () => {
