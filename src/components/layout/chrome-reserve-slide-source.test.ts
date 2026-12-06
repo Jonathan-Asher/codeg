@@ -100,9 +100,9 @@ describe("corner reserve slide", () => {
       ["fileHoldsRight", "rightCornerWidth"],
     ])
     // The conversation column holds the left corner in both modes: its row
-    // opens with an unconditional left reserve.
+    // opens with an unconditional left reserve (a comment may sit between).
     expect(layout).toMatch(
-      /\{!isConvSplit && \(\s*<div className="flex h-10 [^"]*">\s*<ChromeReserve width=\{leftCornerWidth\} \/>/
+      /\{!isConvSplit && \(\s*<div className="[^"]*\bflex h-10 [^"]*">\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<ChromeReserve width=\{leftCornerWidth\} \/>/
     )
   })
 
