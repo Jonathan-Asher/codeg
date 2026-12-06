@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { ArrowDown, ArrowUp, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import type { ThreadRenderItem } from "@/components/message/message-list-view"
 import { cn } from "@/lib/utils"
 
@@ -133,6 +134,9 @@ export function FindInChatBar({
   )
 }
 
+/** Shortest gap between two re-walks while the transcript keeps changing. */
+export const FIND_REPAINT_MIN_MS = 200
+
 export interface FindHighlightTarget {
   enabled: boolean
   query: string
@@ -160,17 +164,32 @@ export function useFindHighlights(
   target: FindHighlightTarget
 ) {
   const { enabled, query, matchKeys, activeKey, activeOccInRow } = target
+  // A find left open in a background tab paints nothing anyone sees, yet the
+  // engine re-resolves every registered range on each frame it draws, in any
+  // tab. Its ranges go while the tab is hidden and come back when it shows.
+  // (The registry is the page's, shared by every tab: React runs the hidden
+  // tab's cleanup before the shown tab's effect, so the shown tab's ranges
+  // are the ones that stay.)
+  const offscreen = useOverlayHostHidden()
 
   useEffect(() => {
     const root = containerRef.current
     const registry = typeof CSS !== "undefined" ? CSS.highlights : undefined
-    if (!root || !registry || !enabled || query.trim().length === 0) {
+    if (
+      !root ||
+      !registry ||
+      !enabled ||
+      offscreen ||
+      query.trim().length === 0
+    ) {
       registry?.delete("find-match")
       registry?.delete("find-match-active")
       return
     }
     const q = query.toLowerCase()
     let raf = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let lastPaint = 0
 
     // ::highlight() styles injected at runtime — the build-time CSS
     // transformer (Lightning CSS) rejects the pseudo-element on some
@@ -262,24 +281,51 @@ export function useFindHighlights(
       }
     }
 
+    const repaint = () => {
+      raf = 0
+      lastPaint = performance.now()
+      paint()
+    }
+
     // Virtualized rows mount/unmount on scroll; stream tokens mutate text.
-    // Either invalidates the painted ranges, so re-walk on DOM change.
+    // Either invalidates the painted ranges, so re-walk on DOM change — on
+    // the next frame after a quiet spell, and at most every
+    // FIND_REPAINT_MIN_MS while the DOM keeps changing (a streaming reply
+    // changes it on every batch, and each walk rebuilds every range).
     const observer = new MutationObserver(() => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(paint)
+      if (raf || timer !== null) return
+      const wait = FIND_REPAINT_MIN_MS - (performance.now() - lastPaint)
+      if (wait <= 0) {
+        raf = requestAnimationFrame(repaint)
+        return
+      }
+      timer = setTimeout(() => {
+        timer = null
+        raf = requestAnimationFrame(repaint)
+      }, wait)
     })
     observer.observe(root, {
       childList: true,
       subtree: true,
       characterData: true,
     })
+    lastPaint = performance.now()
     paint()
 
     return () => {
       observer.disconnect()
       cancelAnimationFrame(raf)
+      if (timer !== null) clearTimeout(timer)
       registry.delete("find-match")
       registry.delete("find-match-active")
     }
-  }, [containerRef, enabled, query, matchKeys, activeKey, activeOccInRow])
+  }, [
+    containerRef,
+    enabled,
+    offscreen,
+    query,
+    matchKeys,
+    activeKey,
+    activeOccInRow,
+  ])
 }
