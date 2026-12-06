@@ -233,6 +233,13 @@ import {
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import { useTabViewMountFilter } from "@/lib/tab-view-mount-gate"
+import { useHiddenTintPins } from "@/hooks/use-hidden-tint-pins"
+import {
+  parkedFrontTabIds,
+  parkedTabRow,
+  parkedViewsBeside,
+  useParkedTabViews,
+} from "@/stores/parked-tab-views-store"
 import { useWakeResync } from "@/hooks/use-wake-resync"
 import { setStreamingOnScreen } from "@/lib/transport/streaming-on-screen"
 import { RETRY_NUDGE_TEXT } from "@/lib/retry-nudge"
@@ -378,6 +385,9 @@ interface ConversationTabViewProps {
   isVisible: boolean
 }
 
+/** The live-surface source the parked views' connections are held under. */
+const PARKED_VIEWS_SURFACE = "parked-space-views"
+
 /** What a queued action needs to run (see `lib/pending-actions`). */
 type PendingActionPayload =
   | { kind: "fork"; turnId: string }
@@ -497,8 +507,10 @@ const ConversationTabView = memo(function ConversationTabView({
   // `tabs` array — so a sibling tab changing, or a tab-switch (isActive rides in
   // as a prop), never re-renders this keep-alive panel. `find` returns the same
   // object reference across derives until this tab itself changes.
+  // While parked (its space left), the row as the window left it — the very
+  // object, so parking and coming back re-render nothing here.
   const ownTab = useTabStore(
-    (s) => s.tabs.find((tab) => tab.id === tabId) ?? null
+    (s) => s.tabs.find((tab) => tab.id === tabId) ?? parkedTabRow(tabId)
   )
   // Resolve this panel's folder from ITS OWN tab, not the global active folder.
   // A keep-alive panel for a background tab must NOT re-render when the active
@@ -4996,6 +5008,19 @@ export function ConversationDetailPanel() {
   const tabs = useTabStore((s) => s.tabs)
   const tabsFollowFolder = useFolderTabsStore((s) => s.enabled)
   const tabsHydrated = useTabStore((s) => s.tabsHydrated)
+  // The views of the spaces this window left last, kept mounted and hidden
+  // (`parked-tab-views-store.ts`): each in the group shell it had, under its
+  // tab id, so coming back to its space finds it as it was. None for a tab
+  // open here: its live view is the one.
+  const parkedSets = useParkedTabViews((s) => s.sets)
+  const parkedViews = useMemo(
+    () => parkedViewsBeside(parkedSets, new Set(tabs.map((tab) => tab.id))),
+    [parkedSets, tabs]
+  )
+  const parkedById = useMemo(
+    () => new Map(parkedViews.map((view) => [view.tab.id, view.tab])),
+    [parkedViews]
+  )
   const visibleTabs = useVisibleConversationTabs()
   const visibleLayout = useVisibleConversationLayout()
   const visibleTabIds = useMemo(
@@ -5037,7 +5062,7 @@ export function ConversationDetailPanel() {
     if (!workingDir) return null
     return { workingDir, folderId: activeTab.folderId }
   }, [tabs, activeTabId, folder?.path])
-  const { disconnectIfIdle } = useAcpActions()
+  const { disconnectIfIdle, registerLiveSurfaceKeys } = useAcpActions()
   const { addTask, updateTask } = useTaskContext()
   const [reloadByTabId, setReloadByTabId] = useState<Record<string, number>>({})
   const [detailsOpen, setDetailsOpen] = useState(false)
@@ -5096,7 +5121,9 @@ export function ConversationDetailPanel() {
         // `conversations` may lag the tab update on fast turns, so dbId2
         // alone (without the runtime id branch) is not a reliable signal.
         const dbId2 = summary?.id
-        const isOpenInTabs = tabs.some(
+        // A parked view (its space left) is mounted too, and completes its
+        // own turn.
+        const isOpenInTabs = [...tabs, ...parkedById.values()].some(
           (tab) =>
             tab.conversationId === matchedConversationId ||
             tab.runtimeConversationId === matchedConversationId ||
@@ -5114,7 +5141,7 @@ export function ConversationDetailPanel() {
           runtimeRemoveConversation(matchedConversationId)
         }
       },
-      [tabs, runtimeCompleteTurn, runtimeRemoveConversation]
+      [tabs, parkedById, runtimeCompleteTurn, runtimeRemoveConversation]
     )
   )
 
@@ -5312,8 +5339,18 @@ export function ConversationDetailPanel() {
         byGroup.set(groupId, [tab])
       }
     }
+    // Parked views: hidden in the shell they had (a shell no view on screen
+    // uses is hidden whole, like a folder view's not on screen).
+    for (const { tab, shell } of parkedViews) {
+      const bucket = byGroup.get(shell)
+      if (bucket) {
+        bucket.push(tab)
+      } else {
+        byGroup.set(shell, [tab])
+      }
+    }
     return byGroup
-  }, [tabs, groupOf, groupLayout, groupViews, visibleTabIds])
+  }, [tabs, groupOf, groupLayout, groupViews, visibleTabIds, parkedViews])
   const orderedGroupIds = useMemo(
     () => [...tabsByGroup.keys()].sort(),
     [tabsByGroup]
@@ -5368,19 +5405,43 @@ export function ConversationDetailPanel() {
   }
   const openTabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs])
   const onScreenTabIds = new Set<string>()
+  const hiddenTabIds: string[] = []
   for (const [groupId, groupTabs] of tabsByGroup) {
     const canTileG = groupTiles(groupId)
     for (const tab of groupTabs) {
       const { visible, active } = placeTab(tab.id, groupId, canTileG)
       if (visible || active) onScreenTabIds.add(tab.id)
+      if (!visible) hiddenTabIds.push(tab.id)
     }
   }
+  // Each hidden view keeps the window's tint it has (`tintPinStyle`), so a
+  // change of the window's color restyles only what is shown.
+  const tintPins = useHiddenTintPins(hiddenTabIds)
   // After a move to another space, the hidden tabs' views mount a moment
   // after the ones on screen (`tab-view-mount-gate.ts`).
+  const parkedTabIds = useMemo(() => [...parkedById.keys()], [parkedById])
   const mountedViews = useTabViewMountFilter(
     openTabIds,
     onScreenTabIds,
-    tabsHydrated
+    tabsHydrated,
+    parkedTabIds
+  )
+  // The session in front of each parked set stays connected like an open
+  // tab's (the idle sweep leaves it, the keepalive touches it), so coming back
+  // finds it ready; the others are swept when idle, as nothing shows them.
+  const heldParkedKey = parkedFrontTabIds(parkedSets)
+    .filter((id) => parkedById.has(id) && mountedViews.has(id))
+    .sort()
+    .join("\n")
+  useEffect(() => {
+    registerLiveSurfaceKeys(
+      PARKED_VIEWS_SURFACE,
+      new Set(heldParkedKey ? heldParkedKey.split("\n") : [])
+    )
+  }, [heldParkedKey, registerLiveSurfaceKeys])
+  useEffect(
+    () => () => registerLiveSurfaceKeys(PARKED_VIEWS_SURFACE, new Set()),
+    [registerLiveSurfaceKeys]
   )
 
   const tileTabRefs = useRef<Map<string, HTMLDivElement | null>>(new Map())
@@ -5452,6 +5513,10 @@ export function ConversationDetailPanel() {
     const paneRect: SplitPaneRect | null =
       split && paneSlot ? splitTabPaneRects(split)[paneSlot] : null
     const severalShown = isSplit || canTileG || paneSlot != null
+    // Hidden (the `conversation-tab-hidden` wrapper below): the tint it keeps.
+    // A split tab's pane is always shown; a tiled group's tab is hidden only
+    // in a folder view not on screen, and goes without.
+    const tintPin = visible ? undefined : tintPins.get(tab.id)
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
     const view = isSubagentTab(tab) ? (
       <SubagentTabView
@@ -5501,7 +5566,7 @@ export function ConversationDetailPanel() {
                   width: `${paneRect.w}%`,
                   height: `${paneRect.h}%`,
                 }
-              : undefined
+              : tintPin
         }
         className={cn(
           !inScope

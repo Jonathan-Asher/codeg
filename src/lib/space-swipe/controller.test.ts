@@ -50,11 +50,13 @@ vi.mock("@/lib/spaces-api", () => ({
 }))
 
 import {
+  SPACE_WASHING_ATTRIBUTE,
   __resetSpaceSwipeForTests,
   beginSwipe,
   endSwipe,
   isSpaceTransitionBusy,
   moveSwipe,
+  registerSwipeLayer,
   requestSpaceStep,
   useSpaceSwipeView,
 } from "./controller"
@@ -214,6 +216,54 @@ describe("the space transition", () => {
     endSwipe(slowSwipe(WIDTH * 0.6))
     await settled()
     expect(h.setWindowSpaceColor).toHaveBeenCalledWith("#3b82f6")
+  })
+})
+
+describe("the sidebar's rows under the wash", () => {
+  function sidebarWithWash() {
+    const surface = document.createElement("div")
+    const wash = document.createElement("div")
+    surface.appendChild(wash)
+    document.body.appendChild(surface)
+    const off = registerSwipeLayer("wash", wash, "sidebar")
+    return { surface, cleanup: () => (off(), surface.remove()) }
+  }
+
+  it("let it through while a transition shows it, and wear the tint after", async () => {
+    const { surface, cleanup } = sidebarWithWash()
+    let washingAtLanding: boolean | null = null
+    h.setWindowSpaceColor.mockImplementation(() => {
+      washingAtLanding = surface.hasAttribute(SPACE_WASHING_ATTRIBUTE)
+    })
+    beginSwipe(0, WIDTH)
+    // From the start: the rows' own frame color would hide the wash.
+    expect(surface.hasAttribute(SPACE_WASHING_ATTRIBUTE)).toBe(true)
+    endSwipe(slowSwipe(WIDTH * 0.6))
+    await settled()
+    // Until the window's own tint is on: then gone in the same step.
+    expect(washingAtLanding).toBe(true)
+    expect(surface.hasAttribute(SPACE_WASHING_ATTRIBUTE)).toBe(false)
+    h.setWindowSpaceColor.mockReset()
+    cleanup()
+  })
+
+  it("take their color back when the transition springs back", async () => {
+    const { surface, cleanup } = sidebarWithWash()
+    beginSwipe(0, WIDTH)
+    endSwipe(slowSwipe(WIDTH * 0.1))
+    await settled()
+    expect(surface.hasAttribute(SPACE_WASHING_ATTRIBUTE)).toBe(false)
+    cleanup()
+  })
+
+  it("a wash that mounts mid-transition (the sticky folder header's) joins in", async () => {
+    beginSwipe(0, WIDTH)
+    const { surface, cleanup } = sidebarWithWash()
+    expect(surface.hasAttribute(SPACE_WASHING_ATTRIBUTE)).toBe(true)
+    endSwipe(slowSwipe(WIDTH * 0.6))
+    await settled()
+    expect(surface.hasAttribute(SPACE_WASHING_ATTRIBUTE)).toBe(false)
+    cleanup()
   })
 })
 

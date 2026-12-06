@@ -33,6 +33,12 @@ import {
   rememberLeftTabSet,
 } from "@/lib/tab-set-cache"
 import { deferHiddenTabViews } from "@/lib/tab-view-mount-gate"
+import {
+  parkTabSet,
+  resetParkedTabViews,
+  unparkTabSet,
+  type ParkedTabSet,
+} from "@/stores/parked-tab-views-store"
 import { perfMark } from "@/lib/perf-marks"
 import {
   ackWindowHandoff,
@@ -2805,6 +2811,9 @@ function restoreTabSetSnapshot(snap: {
   items: OpenedTab[]
   serverKeys?: readonly string[]
 }) {
+  // The views this window kept of the set since it last showed it are live
+  // again with these rows (`parked-tab-views-store.ts`), in this same step.
+  const parked = unparkTabSet(tabSetKey(currentTabSet()))
   tabsSnapshotLoaded = true
   version = snap.version
   serverKnownTabKeys = snap.serverKeys
@@ -2865,7 +2874,7 @@ function restoreTabSetSnapshot(snap: {
   }
   const st = useTabStore.getState()
   useTabStore.setState({
-    rawTabs: withDrafts,
+    rawTabs: parked ? withParkedRowState(withDrafts, parked) : withDrafts,
     activeTabId: restoredActive,
     ...(Object.keys(draftGroups).length > 0
       ? { groupOf: { ...st.groupOf, ...draftGroups } }
@@ -2881,6 +2890,54 @@ function restoreTabSetSnapshot(snap: {
   lastSavedPayload = snap.serverKeys
     ? null
     : JSON.stringify(buildPersistItems(withDrafts, restoredActive))
+}
+
+/**
+ * Rows coming back with a view that stayed mounted (parked): a row that is
+ * the tab the window left is that very row object again — what the view holds
+ * (`parkedTabRow`), so it sees no change and does not re-render, and with it
+ * what only this window knew of the tab and the server does not keep (the
+ * runtime session key of a session started here as a draft, its title, a
+ * draft's directory). A row that differs takes back the runtime key only.
+ */
+function withParkedRowState(
+  rows: TabItemInternal[],
+  parked: ParkedTabSet
+): TabItemInternal[] {
+  const kept = new Map(parked.views.map((view) => [view.tab.id, view.tab]))
+  let changed = false
+  const next = rows.map((row) => {
+    const was = kept.get(row.id)
+    if (!was || was.kind !== row.kind) return row
+    if (was.conversationId !== row.conversationId) return row
+    if (sameLeftRow(row, was)) {
+      changed = true
+      return was
+    }
+    if (
+      row.runtimeConversationId != null ||
+      was.runtimeConversationId == null
+    ) {
+      return row
+    }
+    changed = true
+    return { ...row, runtimeConversationId: was.runtimeConversationId }
+  })
+  return changed ? next : rows
+}
+
+/** Whether a restored row is the tab `left` was, in everything a restore
+ *  carries (the rest is the window's own: title, status, runtime key). */
+function sameLeftRow(row: TabItemInternal, left: TabItemInternal): boolean {
+  return (
+    row.folderId === left.folderId &&
+    row.agentType === left.agentType &&
+    row.isPinned === left.isPinned &&
+    (row.isAnchored === true) === (left.isAnchored === true) &&
+    (row.workingDir === undefined || row.workingDir === left.workingDir) &&
+    (row.kind !== "subagent" ||
+      JSON.stringify(row.subagent) === JSON.stringify(left.subagent))
+  )
 }
 
 /** The end of a hydration of generation `epoch`, whether its read worked
@@ -5966,6 +6023,7 @@ export function splitTabFocusTarget(tabId: string): string {
 export function resetTabStore() {
   resetTabSetState()
   clearTabSetCache()
+  resetParkedTabViews()
   seedEpoch = 0
   previewReplacedCallbacks.clear()
   runtime = defaultRuntime()
@@ -6084,6 +6142,23 @@ function rememberSetOnScreen() {
 }
 
 /**
+ * Keep the views of the set the window is leaving mounted, hidden, each in
+ * the group shell it renders in now (`parked-tab-views-store.ts`), so coming
+ * back shows them as they are. The set arriving is not what makes room.
+ */
+function parkSetOnScreen(arriving: TabSetRef) {
+  const st = useTabStore.getState()
+  if (!st.tabsHydrated) return
+  parkTabSet(
+    tabSetKey(currentTabSet()),
+    st.tabs,
+    st.activeTabId,
+    (tabId) => shellGroupOfTab(st, tabId),
+    tabSetKey(arriving)
+  )
+}
+
+/**
  * The set `ref` as this window can put it on screen without asking anyone: a
  * loose set from this device's record, a server's set from the window's copy
  * of it (null when it has none).
@@ -6121,7 +6196,10 @@ export function reloadTabSet(
 ): boolean {
   if (sameTabSet(currentTabSet(), ref)) return false
   perfMark("tabset:reload", { set: tabSetKey(ref) })
-  if (remember) rememberSetOnScreen()
+  if (remember) {
+    rememberSetOnScreen()
+    parkSetOnScreen(ref)
+  }
   tabSetEpoch += 1
   resetTabSetState()
   const leaving = currentScope()

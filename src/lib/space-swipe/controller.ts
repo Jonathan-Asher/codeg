@@ -112,12 +112,17 @@ export function registerSwipeLayer(
 ): () => void {
   const layer: Layer = { kind, el, surface }
   layers.add(layer)
-  if (kind === "wash" && current) prepareWash(layer, current)
+  if (kind === "wash" && current) {
+    prepareWash(layer, current)
+    el.parentElement?.setAttribute(SPACE_WASHING_ATTRIBUTE, "")
+  }
   if (kind !== "strip-host" && kind !== "bar" && current) {
     writeStyle(el, frameOf(kind, current))
   }
   return () => {
     layers.delete(layer)
+    if (kind === "wash")
+      el.parentElement?.removeAttribute(SPACE_WASHING_ATTRIBUTE)
   }
 }
 
@@ -327,6 +332,21 @@ function withAlpha(color: string, alpha: number): string {
   return `color-mix(in oklch, ${color} ${Math.round(alpha * 1000) / 10}%, transparent)`
 }
 
+/** Set on a surface a wash covers while a transition shows it: what paints the
+ *  frame's color over the surface — the sidebar's session rows — lets the wash
+ *  through (globals.css), so the whole surface takes the next color, not only
+ *  the gaps between the rows. */
+export const SPACE_WASHING_ATTRIBUTE = "data-space-washing"
+
+function setWashing(on: boolean) {
+  for (const layer of layersOf("wash")) {
+    const surface = layer.el.parentElement
+    if (!surface) continue
+    if (on) surface.setAttribute(SPACE_WASHING_ATTRIBUTE, "")
+    else surface.removeAttribute(SPACE_WASHING_ATTRIBUTE)
+  }
+}
+
 function prepareWash(layer: Layer, t: Transition) {
   const target = t.targets[t.direction]
   const color = target
@@ -464,6 +484,7 @@ function start(
   }
   for (const layer of layersOf("wash")) layer.el.style.willChange = "opacity"
   for (const el of stripElements()) el.style.willChange = "transform, opacity"
+  setWashing(true)
   useSpaceSwipeView.setState({
     active: true,
     reduced,
@@ -524,6 +545,7 @@ async function land(t: Transition, direction: SwipeDirection) {
       layer.el.style.opacity = "0"
       layer.el.style.background = ""
     }
+    setWashing(false)
     await tabsIn(TAB_WAIT_MS)
     await nextFrames(2)
     landingSwitch = false
@@ -554,6 +576,7 @@ async function finish(t: Transition, landed: boolean) {
     layer.el.style.background = ""
     layer.el.style.willChange = ""
   }
+  setWashing(false)
   const fading: Promise<unknown>[] = []
   if (landed) {
     for (const layer of layersOf("preview")) {

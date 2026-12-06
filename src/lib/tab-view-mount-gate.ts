@@ -51,11 +51,17 @@ export const DEFERRED_VIEW_STEP_MS = 32
  * mounted stays mounted for as long as its tab is open, whatever is shown
  * later (unmounting it would drop its session). `ready` is false while the
  * arriving set is still loading: nothing held back mounts before it is in.
+ *
+ * `parked` lists the tabs of sets the window left whose views it keeps
+ * (`parked-tab-views-store.ts`): one stays mounted if it was, and is never
+ * mounted for the first time while parked. Back in `openTabIds`, it is
+ * mounted already, so it is not held back.
  */
 export function useTabViewMountFilter(
   openTabIds: readonly string[],
   onScreen: ReadonlySet<string>,
-  ready: boolean
+  ready: boolean,
+  parked: readonly string[] = NO_TAB_IDS
 ): ReadonlySet<string> {
   const deferring = useTabViewMountGate((s) => s.deferring)
   const generation = useTabViewMountGate((s) => s.generation)
@@ -69,6 +75,9 @@ export function useTabViewMountFilter(
   for (const id of openTabIds) {
     if (!deferring || onScreen.has(id) || mounted.has(id)) allowed.add(id)
     else heldBack.push(id)
+  }
+  for (const id of parked) {
+    if (mounted.has(id)) allowed.add(id)
   }
   if (
     allowed.size !== mounted.size ||
@@ -128,3 +137,4 @@ export function useTabViewMountFilter(
 }
 
 const NO_TABS: ReadonlySet<string> = new Set()
+const NO_TAB_IDS: readonly string[] = []

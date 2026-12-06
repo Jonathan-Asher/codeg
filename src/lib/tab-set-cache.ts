@@ -25,6 +25,11 @@
 
 import { loadTabSet } from "@/lib/tab-set-backend"
 import { perfMark } from "@/lib/perf-marks"
+import {
+  forgetParkedTabSet,
+  keepParkedSessionsOf,
+  pruneParkedTabSets,
+} from "@/stores/parked-tab-views-store"
 import type { OpenedTab } from "@/lib/types"
 import {
   currentServerKey,
@@ -79,6 +84,15 @@ export function noteServerTabSet(
   const known = entries.get(key)
   if (known && version <= known.version) return
   entries.set(key, { version, items: [...items] })
+  // A session tab the server no longer holds was closed meanwhile: a view
+  // this window kept of it since it left the set goes too.
+  keepParkedSessionsOf(tabSetKey(ref), (tab) =>
+    items.some(
+      (item) =>
+        item.conversation_id === tab.conversationId &&
+        item.agent_type === tab.agentType
+    )
+  )
 }
 
 /**
@@ -98,9 +112,10 @@ export function rememberLeftTabSet(ref: TabSetRef, entry: CachedTabSet): void {
   })
 }
 
-/** Drop the copy of `ref` (its space was deleted). */
+/** Drop the copy of `ref` (its space was deleted), and the views kept of it. */
 export function forgetCachedTabSet(ref: TabSetRef): void {
   entries.delete(keyOf(ref))
+  forgetParkedTabSet(tabSetKey(ref))
 }
 
 /** Drop the copies of spaces that are no longer listed (`liveSpaceIds`). */
@@ -111,6 +126,10 @@ export function pruneCachedSpaces(liveSpaceIds: Iterable<number>): void {
   for (const key of [...entries.keys()]) {
     if (key.startsWith(prefix) && !live.has(key)) entries.delete(key)
   }
+  pruneParkedTabSets(
+    (setKey) =>
+      !setKey.startsWith("s") || live.has(`${currentServerKey()}|${setKey}`)
+  )
 }
 
 /**

@@ -38,6 +38,16 @@ import { forgetSpaceRecords } from "@/lib/tab-set-backend"
 import { cacheSpaceThemes, setWindowSpaceColor } from "@/lib/window-theme"
 import { currentServerKey } from "@/lib/workspace-window"
 import { useWindowSpaceReport } from "@/hooks/use-window-space-report"
+import {
+  subscribeWindowRegistry,
+  windowShowingConversation,
+  windowShowingTabSet,
+} from "@/lib/window-registry"
+import {
+  forgetParkedTabSet,
+  releaseParkedSessions,
+  useParkedTabViews,
+} from "@/stores/parked-tab-views-store"
 
 /** How long after the spaces list arrives (or changes) the window reads the
  *  sets it has no copy of: past the burst of reads a window starts with. */
@@ -119,6 +129,34 @@ export function SpacesBridge() {
     // it the way the Default space is shown.
     if (shown.isDefault) void switchWindowToTabSet({ kind: "default" })
   }, [supported, spaces, tabSet])
+
+  // ── Views kept of the spaces left (parked-tab-views-store.ts) go once
+  //    another window shows their space or their session: its view is the
+  //    one, and two would both hold the session ────────────────────────────
+  useEffect(() => {
+    const release = () => {
+      const serverKey = currentServerKey()
+      for (const set of useParkedTabViews.getState().sets) {
+        if (windowShowingTabSet(serverKey, set.key)) forgetParkedTabSet(set.key)
+      }
+      releaseParkedSessions(
+        (tab) =>
+          tab.conversationId != null &&
+          windowShowingConversation(
+            serverKey,
+            tab.conversationId,
+            tab.agentType
+          ) != null
+      )
+    }
+    release()
+    const offRegistry = subscribeWindowRegistry(release)
+    const offParked = useParkedTabViews.subscribe(release)
+    return () => {
+      offRegistry()
+      offParked()
+    }
+  }, [])
 
   // ── The window's color ───────────────────────────────────────────────────
   const shown = supported === true ? spaceOfTabSet(spaces, tabSet) : null

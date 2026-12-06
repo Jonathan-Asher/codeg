@@ -8777,6 +8777,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       const remembered: ConnectRequest = { ...request }
       delete remembered.allowOutsideWriter
       lastConnectParamsRef.current.set(contextKey, remembered)
+      // Connected already, to this agent in this directory (a tab coming back
+      // to the front, a space switched back to): nothing to do — the reuse
+      // check below says the same, but only after the preflight's round trip,
+      // and the surface read as connecting all that time ("Starting …" on its
+      // sidebar row and status bar). `connected` is trusted here as it is
+      // there: the keepalive settles one that went away.
+      const live = storeRef.current.connections.get(contextKey)
+      if (
+        live &&
+        live.status === "connected" &&
+        live.agentType === agentType &&
+        live.workingDir === (workingDir ?? null) &&
+        !connectingKeysRef.current.has(contextKey)
+      ) {
+        return
+      }
       if (connectingKeysRef.current.has(contextKey)) {
         // Parked: the call in flight runs this next, unless a newer request
         // replaces it first. The surface is waiting on THIS request from now
