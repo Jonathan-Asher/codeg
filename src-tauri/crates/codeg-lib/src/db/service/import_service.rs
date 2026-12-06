@@ -769,6 +769,7 @@ async fn import_one(
         auto_resume_count: Set(0),
         assistant_id: Set(None),
         assistant_snapshot: Set(None),
+        bot_uid: Set(None),
         source: Set(None),
         continued_from_id: Set(None),
     };
@@ -1438,6 +1439,7 @@ mod tests {
             auto_resume_count: Set(0),
             assistant_id: Set(None),
             assistant_snapshot: Set(None),
+            bot_uid: Set(None),
             source: Set(None),
             continued_from_id: Set(None),
         }
@@ -1753,6 +1755,7 @@ mod tests {
             auto_resume_count: Set(0),
             assistant_id: Set(None),
             assistant_snapshot: Set(None),
+            bot_uid: Set(None),
             source: Set(None),
             continued_from_id: Set(None),
         }

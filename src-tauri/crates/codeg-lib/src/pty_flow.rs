@@ -261,12 +261,12 @@ impl PtyFlow {
                 signal: "SIGTERM".to_string(),
                 include_target: true,
             };
-            let _ = kill_tree::tokio::kill_tree_with_config(pid, &config).await;
+            let _ = crate::process_tree::tokio::kill_tree_with_config(pid, &config).await;
         }
         let _ = self.killer.kill();
         if self.wait_exit(Duration::from_secs(2)).await.is_none() {
             if let Some(pid) = self.child.process_id() {
-                let _ = kill_tree::tokio::kill_tree(pid).await;
+                let _ = crate::process_tree::tokio::kill_tree(pid).await;
             }
         }
     }

@@ -185,9 +185,8 @@ describe("useTokenOutputSpeed", () => {
     expect(result.current as number).toBeGreaterThan(100)
   })
 
-  // A background tab: the rate is still measured, but no sample re-renders
-  // the row until it shows; then the next one publishes the true rate.
-  it("publishes nothing while paused, and the true rate once resumed", () => {
+  // A background tab: no sample re-renders the row while it is hidden.
+  it("publishes nothing while paused from the start", () => {
     const { result, rerender } = renderHook(
       ({ message, paused }: { message: LiveMessage; paused: boolean }) =>
         useTokenOutputSpeed(message, paused),
@@ -204,9 +203,38 @@ describe("useTokenOutputSpeed", () => {
     })
     tick()
     expect(result.current).toBeNull()
+  })
 
+  it("stops sampling while paused and resumes cleanly from current text", () => {
+    const initial = msg([{ type: "text", text: "a".repeat(80) }])
+    const { result, rerender } = renderHook(
+      ({ message, paused }: { message: LiveMessage; paused: boolean }) =>
+        useTokenOutputSpeed(message, paused),
+      { initialProps: { message: initial, paused: false } }
+    )
     rerender({
-      message: msg([{ type: "text", text: "a".repeat(480) }]),
+      message: msg([{ type: "text", text: "a".repeat(280) }]),
+      paused: false,
+    })
+    tick()
+    expect(result.current).toBeCloseTo(100)
+
+    // Pause: no interval ticks should fire or decay the reading while hidden.
+    rerender({
+      message: msg([{ type: "text", text: "a".repeat(280) }]),
+      paused: true,
+    })
+    for (let i = 0; i < 10; i++) tick()
+    expect(result.current).toBeCloseTo(100)
+
+    // Resume after a hidden burst: re-seeds on resume rather than spiking from
+    // the accumulated hidden text, then measures the new live rate.
+    rerender({
+      message: msg([{ type: "text", text: "a".repeat(4000) }]),
+      paused: false,
+    })
+    rerender({
+      message: msg([{ type: "text", text: "a".repeat(4200) }]),
       paused: false,
     })
     tick()

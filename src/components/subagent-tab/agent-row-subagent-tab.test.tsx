@@ -17,6 +17,7 @@ import { ContentPartsRenderer } from "@/components/message/content-parts-rendere
 import { TranscriptAgentTypeProvider } from "@/components/message/transcript-agent-context"
 import { TranscriptConversationProvider } from "@/components/message/transcript-conversation-context"
 import { resetTabStore, useTabStore } from "@/stores/tab-store"
+import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 
 /**
  * A Claude Code Agent card opens its sub-agent's thread in a tab — only for
@@ -32,6 +33,8 @@ const STORE: ConnectionStoreApi = {
   getActiveKey: () => null,
   subscribeKey: () => () => {},
   subscribeActiveKey: () => () => {},
+  getAttention: () => EMPTY_ATTENTION_INDEX,
+  subscribeAttention: () => () => {},
 }
 const DELEGATION: DelegationContextValue = {
   findByParentToolUseId: () => undefined,

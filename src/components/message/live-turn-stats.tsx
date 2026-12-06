@@ -38,6 +38,9 @@ interface LiveTurnStatsProps {
    *  is the one exception, and it has no footer of its own until it settles,
    *  so this bar carries its fork button — greyed out, saying why. */
   forkInFlight?: boolean
+  /** Suspend the elapsed clock and token-speed sampler while the surface is
+   *  hidden (background tab, covered workspace, or minimized window). */
+  paused?: boolean
 }
 
 interface LineChangeStats {
@@ -343,6 +346,7 @@ export function LiveTurnStats({
   trailing,
   heldBackgroundTasks = null,
   forkInFlight = false,
+  paused = false,
 }: LiveTurnStatsProps) {
   const t = useTranslations("Folder.chat.liveTurnStats")
   const tList = useTranslations("Folder.chat.messageList")
@@ -360,6 +364,7 @@ export function LiveTurnStats({
             key={message.id}
             message={message}
             heldBackgroundTasks={heldBackgroundTasks}
+            paused={paused}
           />
         )}
         {message && trailing ? (
@@ -397,21 +402,27 @@ export function LiveTurnStats({
 function LiveTurnFigures({
   message,
   heldBackgroundTasks,
+  paused: hiddenSurface,
 }: {
   message: LiveMessage
   heldBackgroundTasks: number | null
+  paused: boolean
 }) {
   const locale = useLocale()
   const t = useTranslations("Folder.chat.liveTurnStats")
   const tConn = useTranslations("Folder.statusBar.connection")
   const held = heldBackgroundTasks != null
-  const [elapsed, setElapsed] = useState(() => Date.now() - message.startedAt)
+  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
+    Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+  )
   const editStats = useMemo(() => extractLiveEditStats(message), [message])
-  // A background tab's figures stop re-rendering — each tick of the clock
+  // A hidden surface's figures stop re-rendering — each tick of the clock
   // and the rate was a render of a row nobody reads — and catch up the
-  // moment the tab shows.
+  // moment it shows: a background tab (its overlay host hidden), or what the
+  // host says is hidden (`paused`: a covered workspace, a minimized window).
   const offscreen = useOverlayHostHidden()
-  const tps = useTokenOutputSpeed(message, offscreen)
+  const paused = hiddenSurface || offscreen
+  const tps = useTokenOutputSpeed(message, paused)
   const compactNumberFormatter = useMemo(
     () =>
       new Intl.NumberFormat(locale, {
@@ -422,18 +433,22 @@ function LiveTurnFigures({
   )
 
   useEffect(() => {
-    if (offscreen) return
-    const tick = () => setElapsed(Date.now() - message.startedAt)
+    if (paused) return
+    const tick = () => {
+      setElapsedSeconds(
+        Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+      )
+    }
     // Shown again: the clock is right on the next task, not a second later.
-    const now = setTimeout(tick, 0)
+    const resumeTimer = setTimeout(tick, 0)
     const timer = setInterval(tick, 1_000)
     return () => {
-      clearTimeout(now)
+      clearTimeout(resumeTimer)
       clearInterval(timer)
     }
-  }, [message.startedAt, offscreen])
+  }, [message.startedAt, paused])
 
-  const elapsedLabel = formatElapsedLabel(elapsed, t)
+  const elapsedLabel = formatElapsedLabel(elapsedSeconds * 1_000, t)
 
   return (
     <>

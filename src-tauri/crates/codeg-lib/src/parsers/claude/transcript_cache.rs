@@ -56,8 +56,9 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Utc};
 
 use super::{
-    assemble_detail, feed_transcript_bytes, finish_session_stats, fold_subagent_spend,
-    list_subagent_transcripts, parse_subagent_tool_calls, Assembled, ClaudeRecordAccumulator,
+    assemble_detail, feed_transcript_bytes, feed_whole_transcript, finish_session_stats,
+    fold_subagent_spend, list_subagent_transcripts, parse_subagent_tool_calls, Assembled,
+    ClaudeRecordAccumulator,
 };
 use crate::models::{
     AgentTimelineEntry, AgentToolCall, AgentType, ConversationDetail, MessageTurn, TurnUsage,
@@ -328,6 +329,7 @@ fn accumulator_bytes(acc: &ClaudeRecordAccumulator) -> usize {
         + string_set_bytes(&acc.seen_record_uuids)
         + vec_bytes(&acc.turn_starts)
         + string_set_bytes(&acc.queued_prompt_ids)
+        + string_set_bytes(&acc.child_parents)
         + (acc.background_acks.len() + acc.background_notifications.len()) * 160
         + acc.subagent_reads.len() * 160
         + acc
@@ -676,7 +678,7 @@ fn read_whole(path: &Path, memo: Arc<SubagentMemo>, witnesses: bool) -> Result<W
     let mut acc = ClaudeRecordAccumulator::new(path.to_path_buf());
     acc.subagent_memo = Some(memo.clone());
     let (complete, partial) = split_at_last_newline(&bytes);
-    feed_transcript_bytes(&mut acc, complete);
+    feed_whole_transcript(&mut acc, complete);
     let consumed = complete.len();
     let (head, spots, tail) = if witnesses {
         (
@@ -768,6 +770,10 @@ fn append(
     }
     let new_bytes = &buf[resume.tail.len()..];
     let (complete, partial) = split_at_last_newline(new_bytes);
+    // A rewind can hide lines already fed; only a whole parse leaves them out.
+    if resume.acc.append_may_rewind(complete) {
+        return Ok(None);
+    }
 
     if !complete.is_empty() {
         feed_transcript_bytes(&mut resume.acc, complete);

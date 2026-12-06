@@ -584,6 +584,11 @@ describe("ConversationDetailPanel send-path hardening", () => {
     // The held-turn drain holds it the same way while it delivers the head.
     expect(effectWithDeps).toContain("if (heldDrainInFlight) return")
     expect(effectWithDeps).toMatch(/heldDrainInFlight,\s/)
+    // An edited message between its Save and its send holds it too
+    // (`handleEditUserMessage`): nothing may reach the forked session ahead of
+    // it, so the timer re-checks the ref as well.
+    expect(effectWithDeps).toContain("if (editInFlight) return")
+    expect(effectWithDeps).toContain("if (editInFlightRef.current) return")
 
     const steerStart = source.indexOf("const handleQueueSteer = useCallback")
     expect(steerStart).toBeGreaterThan(-1)

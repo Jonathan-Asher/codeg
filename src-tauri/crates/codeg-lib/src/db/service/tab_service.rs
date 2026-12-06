@@ -15,7 +15,8 @@ use chrono::Utc;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, ConnectionTrait,
-    DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    DatabaseConnection, DbBackend, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    Statement, TransactionTrait,
 };
 use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
@@ -577,6 +578,38 @@ async fn mutate_tabs_and_bump(
         emit,
         spaces,
     })
+}
+
+/// [`delete_conversation_tabs_and_bump`] for several conversations, inside a
+/// transaction the caller holds and commits, with no event to send: for a
+/// caller that runs before anything listens (a migration). Bumps every
+/// version all the same: the Default space's, and the other spaces' once
+/// their table exists (a migration ordered before the one that makes it runs
+/// on a database without it).
+pub async fn delete_conversations_tabs_in<C: ConnectionTrait>(
+    conn: &C,
+    conversation_ids: &[i32],
+) -> Result<(), DbError> {
+    if conversation_ids.is_empty() {
+        return Ok(());
+    }
+    opened_tab::Entity::delete_many()
+        .filter(opened_tab::Column::ConversationId.is_in(conversation_ids.iter().copied()))
+        .exec(conn)
+        .await?;
+    let has_spaces = conn
+        .query_one(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'space'".to_owned(),
+        ))
+        .await?
+        .is_some();
+    if has_spaces {
+        bump_every_space_version(conn).await?;
+    }
+    let next = get_tabs_version(conn).await? + 1;
+    set_default_version(conn, next).await?;
+    Ok(())
 }
 
 /// Point every persisted tab of `conversation_ids`, in every space, at the

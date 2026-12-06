@@ -14,6 +14,7 @@ pub mod assistants;
 pub mod authoring;
 pub mod browser;
 pub mod computer;
+pub mod delegation_target;
 pub mod question;
 pub mod transport;
 
@@ -46,6 +47,9 @@ pub mod features {
     pub const AUTOMATIONS: &str = "automations";
     /// `create_work_task`.
     pub const TASKBOARD: &str = "taskboard";
+    /// The personal agent's tools (`assistant_list`, `project_list`,
+    /// `dispatch`, `item_*`, …), for the personal agent's own sessions.
+    pub const PERSONAL_AGENT: &str = "personal_agent";
     /// The built-in browser's tab, snapshot, console, screenshot and action
     /// tools.
     pub const BROWSER: &str = "browser";

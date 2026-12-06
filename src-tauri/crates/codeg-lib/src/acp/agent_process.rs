@@ -8,12 +8,12 @@
 //! child in its own process group and kills the group on drop — but it has no
 //! room for the rest of what codeg depends on:
 //!
-//! * the whole process TREE is killed on drop (`kill_tree`), on every platform
-//!   and including descendants that left the child's process group, so an
-//!   `npx`/`node` launcher cannot leave the real agent behind — and on Unix the
-//!   child's own process GROUP too, with a `SIGKILL` after a grace period, so a
-//!   descendant that outlived the agent and was reparented out of the tree is
-//!   not left running either;
+//! * the whole process TREE is killed on drop (`crate::process_tree`), on
+//!   every platform and including descendants that left the child's process
+//!   group, so an `npx`/`node` launcher cannot leave the real agent behind —
+//!   and on Unix the child's own process GROUP too, with a `SIGKILL` after a
+//!   grace period, so a descendant that outlived the agent and was reparented
+//!   out of the tree is not left running either;
 //! * [`AcpAgent::with_current_dir`] sets the child's cwd (Hermes derives its
 //!   working directory from the process cwd, not from `session/new`);
 //! * an EMPTY env value means "remove the inherited variable" rather than "set
@@ -546,7 +546,7 @@ impl Drop for ChildGuard {
             return;
         };
 
-        let _ = kill_tree::blocking::kill_tree(pid);
+        let _ = crate::process_tree::blocking::kill_tree(pid);
         // And the agent's process group (it leads one; see `spawn_process`),
         // which reaches descendants the tree walk cannot see. Safe while we
         // still own the unreaped child: a group with this id can only be the
@@ -596,7 +596,7 @@ impl Drop for ChildGuard {
                                 ..Default::default()
                             };
                             let _ = tokio::task::spawn_blocking(move || {
-                                kill_tree::blocking::kill_tree_with_config(pid, &config)
+                                crate::process_tree::blocking::kill_tree_with_config(pid, &config)
                             })
                             .await;
                             child.wait().await

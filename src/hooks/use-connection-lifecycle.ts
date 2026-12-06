@@ -35,9 +35,10 @@ import {
 } from "@/lib/selector-prefs-storage"
 import { TurnBusyError } from "@/lib/turn-busy"
 import { ConversationMovedError } from "@/lib/conversation-moved"
+import { RewindRefusedError } from "@/lib/rewind-refused"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { outsideWriterFromError } from "@/lib/outside-writer"
-import type { PromptAccepted } from "@/lib/api"
+import type { PromptAccepted, PromptRewindTarget } from "@/lib/api"
 import {
   PoolExhaustedError,
   formatPoolResumeTime,
@@ -132,6 +133,13 @@ export interface UseConnectionLifecycleReturn {
       clientMessageId?: string | null
       /** Said in Talk rather than typed (see `acpPrompt`). */
       spoken?: boolean
+      /** An edited message's rewind, done with the send (`acpPrompt`). */
+      rewind?: PromptRewindTarget | null
+      /**
+       * Called instead of the error toast when the agent declined the
+       * `rewind`: nothing changed and nothing was sent.
+       */
+      onRewindRefused?: (reason: string) => void
       /**
        * Called when the backend rejected the send because a turn was already
        * in flight (a second, concurrent prompt). The caller re-queues the
@@ -157,8 +165,14 @@ export interface UseConnectionLifecycleReturn {
        *  again. */
       onAccepted?: (accepted: PromptAccepted) => void
     }
+  ) => Promise<void>
+  /** `saveAsDefault`: the pick also becomes the new-conversation default —
+   *  only for an explicit pick in a draft (codeg#1179). */
+  handleSetConfigOption: (
+    configId: string,
+    valueId: string,
+    opts?: { saveAsDefault?: boolean }
   ) => void
-  handleSetConfigOption: (configId: string, valueId: string) => void
   handleCancel: () => void
   handleRespondPermission: (requestId: string, optionId: string) => void
   /** A new chat's picks made before its session was ready have not reached
@@ -781,6 +795,8 @@ export function useConnectionLifecycle({
         conversationId?: number | null
         clientMessageId?: string | null
         spoken?: boolean
+        rewind?: PromptRewindTarget | null
+        onRewindRefused?: (reason: string) => void
         onTurnInProgress?: () => void
         /** The account pool had no account that could take it: the backend
          *  held it back. The caller keeps it queued and waits for the pool;
@@ -795,7 +811,9 @@ export function useConnectionLifecycle({
       const onPoolExhausted = opts?.onPoolExhausted
       const onSendFailed = opts?.onSendFailed
       const onAccepted = opts?.onAccepted
-      void (async () => {
+      // Returned (handled: it never rejects) so a draft's first send can hold
+      // its selector lock until the prompt was acknowledged or failed.
+      return (async () => {
         const currentModeId = modeIdRef.current
         if (modeId && modeId !== currentModeId) {
           await connSetMode(modeId)
@@ -808,9 +826,14 @@ export function useConnectionLifecycle({
           conversationId: opts?.conversationId,
           clientMessageId: opts?.clientMessageId,
           ...(opts?.spoken ? { spoken: true } : {}),
+          ...(opts?.rewind ? { rewind: opts.rewind } : {}),
         })
         onAccepted?.(accepted)
       })().catch((e: unknown) => {
+        if (e instanceof RewindRefusedError && opts?.onRewindRefused) {
+          opts.onRewindRefused(e.reason)
+          return
+        }
         if (e instanceof PoolExhaustedError) {
           // Not an error either: the message waits in the queue, saying why,
           // and goes out once the pool has room again.
@@ -881,12 +904,13 @@ export function useConnectionLifecycle({
     liveReadyRef.current = liveReady
   }, [liveReady])
   const handleSetConfigOption = useCallback(
-    (configId: string, valueId: string) => {
+    (configId: string, valueId: string, opts?: { saveAsDefault?: boolean }) => {
       if (newSession && !liveReadyRef.current) {
         // A new chat whose session is not ready for it — not started yet,
         // still opening, or still the agent the chat had before a switch.
-        // Never to that connection: kept as this agent's saved pick, which
-        // the connect applies, and owed to a session already on its way.
+        // Never to that connection: kept as this agent's saved pick (a draft's
+        // pick is the new-conversation default), which the connect applies,
+        // and owed to a session already on its way.
         touchActivity(contextKey)
         saveConfigPreference(agentType, configId, valueId)
         setPresetPicks((prev) => ({
@@ -906,7 +930,7 @@ export function useConnectionLifecycle({
       // here at all.
       if (connAgentType != null && connAgentType !== agentType) return
       touchActivity(contextKey)
-      connSetConfigOption(configId, valueId).catch((e: unknown) =>
+      connSetConfigOption(configId, valueId, opts).catch((e: unknown) =>
         console.error("[ConnLifecycle] setConfigOption:", e)
       )
     },

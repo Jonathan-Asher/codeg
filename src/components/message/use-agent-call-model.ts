@@ -31,6 +31,7 @@ import {
   type SubagentRun,
   type SubagentRunChild,
 } from "@/lib/agent-run-meta"
+import { useRunningBackgroundAgents } from "./running-background-agents-context"
 import { useSessionViewerHost } from "./session-viewer-host-context"
 import { useTranscriptAgentType } from "./transcript-agent-context"
 import { useTranscriptConversationId } from "./transcript-conversation-context"
@@ -161,7 +162,7 @@ function parseGrokSubagentProgress(
 
 /**
  * The child's own session, when the sub-agent ran as a standalone session on
- * disk. TWO agents do this, and for the same reason: the child is a full
+ * disk. Three agents do this, and for the same reason: the child is a full
  * session that streams its transcript to disk while none of it is forwarded
  * over ACP, so opening that session is the ONLY way to see the child's work.
  *
@@ -177,14 +178,21 @@ function parseGrokSubagentProgress(
  * `parsers/codex.rs::inject_agent_id_into_input` on reload), alongside the
  * launch marker that identifies the producer.
  *
- * Pi is the third producer of `child_session_id` (`parsers/pi/fold.rs`, for a
+ * Google Antigravity is the third: each `invoke_subagent` child is a
+ * conversation of its own beside the parent's trajectory. It names the child
+ * in `meta.antigravitySubagent.childSessionId` on BOTH paths — the history
+ * parser stamps the launch's `ToolUse` (`parsers/antigravity.rs`), the live
+ * path the launch's completion frame (`connection.rs::antigravity_live_stamps`)
+ * — rather than in `agent_stats.child_session_id`, which is read as grok's.
+ *
+ * Pi is another producer of `child_session_id` (`parsers/pi/fold.rs`, for a
  * run with one child), so the parsed stats name a session of the transcript's
  * own agent: a parent's child is a session of the parent's kind. The
  * transcript says which (`useTranscriptAgentType`). A Pi run's card names its
  * one child's session itself, live as well as in history (`piRunChildSession`):
  * a session of Pi's, whatever is or is not above the card. Without either,
  * grok — the producer this was first written for — is assumed. The live grok
- * meta and the codex branch name their agent themselves.
+ * and Antigravity meta and the codex branch name their agent themselves.
  */
 function parseChildSessionId(
   meta: Record<string, unknown> | null | undefined,
@@ -193,13 +201,16 @@ function parseChildSessionId(
   transcriptAgentType: AgentType | null,
   piRunChildSession: string | null = null
 ): { sessionId: string; agentType: AgentType } | null {
-  const raw = meta?.grokSubagentSession
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const live = (raw as Record<string, unknown>).childSessionId
-    if (typeof live === "string" && live.length > 0) {
-      return { sessionId: live, agentType: "grok" }
-    }
+  const childOf = (key: string): string | null => {
+    const raw = meta?.[key]
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+    const id = (raw as Record<string, unknown>).childSessionId
+    return typeof id === "string" && id.length > 0 ? id : null
   }
+  const antigravity = childOf("antigravitySubagent")
+  if (antigravity) return { sessionId: antigravity, agentType: "antigravity" }
+  const grok = childOf("grokSubagentSession")
+  if (grok) return { sessionId: grok, agentType: "grok" }
   if (piRunChildSession) {
     return {
       sessionId: piRunChildSession,
@@ -283,17 +294,18 @@ export function useAgentCallModel(
     () => parseGrokSubagentProgress(part.meta),
     [part.meta]
   )
+  const runningBackgroundAgents = useRunningBackgroundAgents()
   // Running in the background: the launch ack still stands for the card, or
   // the card holds the cold parse's pending marker but its child has ticked
-  // since — first-hand word that it still runs, which the transcript alone
-  // can't give.
+  // since, or its producer still counts it as outstanding — first-hand word
+  // that it still runs, which the transcript alone can't give.
   const isLiveBackgroundLaunch =
     (backgroundLifecycle === null &&
       part.state === "output-available" &&
       isAsyncLaunchAckText(part.output)) ||
     (backgroundLifecycle !== null &&
       backgroundLifecycle.status == null &&
-      grokProgress !== null)
+      (grokProgress !== null || runningBackgroundAgents.has(part.toolCallId)))
   const backgroundSettled = backgroundLifecycle?.status != null
   const backgroundFailed =
     backgroundSettled && backgroundLifecycle?.status !== "completed"

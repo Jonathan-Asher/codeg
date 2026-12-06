@@ -9,8 +9,8 @@ use regex::Regex;
 use crate::models::*;
 use crate::parsers::detail_cache::FileStamp;
 use crate::parsers::{
-    folder_name_from_path, is_safe_subagent_id, title_from_user_text, truncate_str, AgentEnv,
-    AgentParser, ParseError,
+    folder_name_from_path, is_safe_subagent_id, subagent_transcript_paths, title_from_user_text,
+    truncate_str, AgentEnv, AgentParser, ParseError,
 };
 
 pub(crate) mod subagent_thread;
@@ -1906,6 +1906,12 @@ impl AgentParser for ClaudeParser {
         )
     }
 
+    /// Claude Code's own `<session>.jsonl`, read raw.
+    fn own_record_contains(&self, conversation_id: &str, needle: &str) -> Option<bool> {
+        let path = find_session_file_in(&self.base_dir, conversation_id)?;
+        super::file_lines_contain(&path, needle)
+    }
+
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
         let mut conversations = Vec::new();
 
@@ -2171,6 +2177,13 @@ pub(crate) struct ClaudeRecordAccumulator {
     /// rather than a session's: a fork's inherited prefix is dropped at its
     /// directive (see [`Self::restart_at_fork_directive`]).
     sidechain: bool,
+    /// The `parentUuid` of every record fed: the records that already have a
+    /// child. A typed prompt appended under one of them may be a rewind's
+    /// replacement (see [`Self::append_may_rewind`]).
+    child_parents: std::collections::HashSet<String>,
+    /// The prompt `rewind.json` said was dropped when the transcript was fed
+    /// whole ([`feed_whole_transcript`]); a change means a rewind since.
+    rewind_drop: Option<String>,
 }
 
 impl ClaudeRecordAccumulator {
@@ -2202,6 +2215,8 @@ impl ClaudeRecordAccumulator {
             subagent_memo: None,
             subagent_reads: Vec::new(),
             compaction_summary_slot: None,
+            child_parents: std::collections::HashSet::new(),
+            rewind_drop: None,
         }
     }
 
@@ -2298,6 +2313,41 @@ impl ClaudeRecordAccumulator {
         *self = fresh;
     }
 
+    /// Whether feeding `bytes` — complete lines appended to a transcript this
+    /// accumulator was fed whole ([`feed_whole_transcript`]) — could leave a
+    /// rewound branch in view, which only a whole feed leaves out: either
+    /// `rewind.json` changed since, or a new line is a typed prompt hanging
+    /// off a record that already has a child, the sibling a rewind's
+    /// replacement prompt is (see `claude_rewind`). Errs towards `true`; the
+    /// caller then feeds the transcript whole again.
+    pub(crate) fn append_may_rewind(&self, bytes: &[u8]) -> bool {
+        if super::claude_rewind::pending_rewind_drop(&self.session_path) != self.rewind_drop {
+            return true;
+        }
+        let mut parents: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for chunk in bytes.split(|b| *b == b'\n') {
+            let Ok(line) = std::str::from_utf8(chunk) else {
+                continue;
+            };
+            if !line.contains("\"parentUuid\"") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let Some(parent) = record_parent_uuid(&value) else {
+                continue;
+            };
+            if is_typed_prompt_record(&value)
+                && (self.child_parents.contains(parent) || parents.contains(parent))
+            {
+                return true;
+            }
+            parents.insert(parent.to_string());
+        }
+        false
+    }
+
     /// Feed one raw JSONL line. Blank and non-JSON lines are skipped, mirroring
     /// the historical `BufReader::lines()` loop (whose per-line errors were
     /// skipped via `Err(_) => continue`).
@@ -2344,6 +2394,9 @@ impl ClaudeRecordAccumulator {
     }
 
     pub(crate) fn feed_value(&mut self, mut value: serde_json::Value) {
+        if let Some(parent) = record_parent_uuid(&value) {
+            self.child_parents.insert(parent.to_string());
+        }
         // A fork's own thread starts at its directive: everything before it in
         // the fork's transcript is the history it inherited.
         if self.sidechain
@@ -2385,6 +2438,8 @@ impl ClaudeRecordAccumulator {
             relocated_cwd,
             compaction_summary_slot,
             sidechain: _,
+            child_parents: _,
+            rewind_drop: _,
         } = self;
 
         // A record already taken in is the history written out again by a
@@ -2775,6 +2830,15 @@ impl ClaudeRecordAccumulator {
                     }
                 }
 
+                // A typed prompt's rewind point: claude-agent-acp 0.112.0 names
+                // the spot just before a user message `before:<record uuid>`
+                // (`_session/rewind`, see `crate::acp::rewind`). Tool results
+                // are absorbed into the reply before them and never become a
+                // user turn, so they need no exclusion here.
+                let agent_message_id = (matches!(role, MessageRole::User)
+                    && !uuid.is_empty()
+                    && value.get("isSidechain").and_then(|v| v.as_bool()) != Some(true))
+                .then(|| uuid.clone());
                 messages.push(UnifiedMessage {
                     id: uuid,
                     role,
@@ -2784,7 +2848,7 @@ impl ClaudeRecordAccumulator {
                     duration_ms: None,
                     model: None,
                     completed_at: Some(timestamp),
-                agent_message_id: None,
+                    agent_message_id,
                 });
             }
             "assistant" => {
@@ -3307,7 +3371,7 @@ impl ClaudeParser {
         let transcript_watermark = bytes.len() as u64;
 
         let mut acc = ClaudeRecordAccumulator::new(path.clone());
-        feed_transcript_bytes(&mut acc, &bytes);
+        feed_whole_transcript(&mut acc, &bytes);
         let Assembled {
             mut detail,
             context_window_used_tokens,
@@ -3323,8 +3387,66 @@ impl ClaudeParser {
     }
 }
 
-/// Feed every line of `bytes` (a whole transcript, or a run of complete lines
-/// from one) into `acc`.
+/// Feed a whole transcript (`bytes`, from its first line) into `acc`, leaving
+/// out the branches a rewind abandoned: Claude Code no longer reads them, and
+/// neither does this (see `claude_rewind`). The branch pass needs every line
+/// at once, so a run of lines appended later goes through
+/// [`feed_transcript_bytes`] instead, once
+/// [`ClaudeRecordAccumulator::append_may_rewind`] has ruled a rewind out.
+fn feed_whole_transcript(acc: &mut ClaudeRecordAccumulator, bytes: &[u8]) {
+    // Mirror `BufReader::lines()`: a line that isn't valid UTF-8 is
+    // skipped (the old loop's per-line `Err(_) => continue`).
+    let lines: Vec<&str> = bytes
+        .split(|b| *b == b'\n')
+        .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+        .collect();
+    let pending_drop = super::claude_rewind::pending_rewind_drop(&acc.session_path);
+    let rewound = super::claude_rewind::rewound_lines(&lines, pending_drop.as_deref());
+    for (idx, line) in lines.iter().enumerate() {
+        if rewound.as_ref().is_some_and(|mask| mask[idx]) {
+            continue;
+        }
+        acc.feed_line(line);
+    }
+    acc.rewind_drop = pending_drop;
+}
+
+/// The `parentUuid` of a record that has a uuid of its own: an edge of the
+/// tree Claude Code reads its session as (see `claude_rewind`).
+fn record_parent_uuid(value: &serde_json::Value) -> Option<&str> {
+    value
+        .get("uuid")
+        .and_then(|u| u.as_str())
+        .filter(|u| !u.is_empty())?;
+    value
+        .get("parentUuid")
+        .and_then(|p| p.as_str())
+        .filter(|p| !p.is_empty())
+}
+
+/// A `user` record a person typed, as `claude_rewind` tells a prompt from the
+/// rest: not a sidechain, meta or compaction-summary record, with text or a
+/// block that is not a tool result.
+fn is_typed_prompt_record(value: &serde_json::Value) -> bool {
+    let flag = |key: &str| value.get(key).and_then(|v| v.as_bool()) == Some(true);
+    if value.get("type").and_then(|t| t.as_str()) != Some("user")
+        || flag("isSidechain")
+        || flag("isMeta")
+        || flag("isCompactSummary")
+    {
+        return false;
+    }
+    match value.get("message").and_then(|m| m.get("content")) {
+        Some(serde_json::Value::String(text)) => !text.trim().is_empty(),
+        Some(serde_json::Value::Array(blocks)) => blocks.iter().any(|block| {
+            !block.is_null() && block.get("type").and_then(|t| t.as_str()) != Some("tool_result")
+        }),
+        _ => false,
+    }
+}
+
+/// Feed every line of `bytes` into `acc` as it is: a run of complete lines
+/// appended to a transcript already fed, or the unfinished last line.
 fn feed_transcript_bytes(acc: &mut ClaudeRecordAccumulator, bytes: &[u8]) {
     for chunk in bytes.split(|b| *b == b'\n') {
         // Mirror `BufReader::lines()`: a line that isn't valid UTF-8 is
@@ -4115,10 +4237,13 @@ fn extract_agent_execution_stats(tur: &serde_json::Value) -> AgentExecutionStats
 /// assistant messages with tool_use blocks, followed by user messages
 /// with tool_result blocks. We pair them by tool_use_id and produce
 /// a compact list of `AgentToolCall` records.
-/// Fold what this session's `Task` sub-agents spent into its own messages.
+/// Fold what this session's sub-agents spent into its own messages.
 ///
 /// A sub-agent runs its own conversation with the model and writes it to
-/// `<session>/subagents/agent-<id>.jsonl`. Session discovery only globs the
+/// `<session>/subagents/agent-<id>.jsonl` — or, for a Workflow run's agents,
+/// `<session>/subagents/workflows/<runId>/agent-<id>.jsonl`, which is why the
+/// directory is walked to any depth (see [`subagent_transcript_paths`]).
+/// Session discovery only globs the
 /// session-level transcripts, so those files are never a conversation anyone
 /// can open — and their tokens were counted nowhere at all: 4.9 % of all Claude
 /// spend in a real transcript tree, concentrated in exactly the sessions that
@@ -4153,60 +4278,29 @@ fn attribute_subagent_usage(session_path: &Path, turns: &mut [MessageTurn]) {
     }
 }
 
-/// `<session>/subagents/*.jsonl`, sorted. Directory order is
-/// filesystem-defined; sorting keeps attribution identical on every parse of
-/// the same session. Empty when the directory does not exist.
+/// Every sub-agent transcript under `<session>/subagents/`, a Workflow run's
+/// included (see [`subagent_transcript_paths`]), sorted: directory order is
+/// filesystem-defined, and sorting keeps attribution identical on every parse
+/// of the same session. Empty when the directory does not exist.
 fn list_subagent_transcripts(session_path: &Path) -> Vec<PathBuf> {
-    let subagent_dir = session_path.with_extension("").join("subagents");
-    let Ok(entries) = fs::read_dir(&subagent_dir) else {
-        return Vec::new();
-    };
-    let mut transcripts: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .collect();
-    transcripts.sort();
-    transcripts
+    subagent_transcript_paths(session_path)
 }
 
-/// Add one sub-agent transcript's spend to the assistant turn that launched
-/// it. Returns the index of the turn it changed and that turn's usage before
-/// the change, so the transcript cache can take the fold back out.
+/// Add one sub-agent transcript's spend to the assistant turn that was
+/// speaking when it started (see [`super::turn_current_at`]). Returns the
+/// index of the turn it changed and that turn's usage before the change, so
+/// the transcript cache can take the fold back out.
 fn fold_subagent_spend(
     turns: &mut [MessageTurn],
     usage: Option<TurnUsage>,
     started_at: Option<DateTime<Utc>>,
 ) -> Option<(usize, Option<TurnUsage>)> {
     let extra = usage?;
-
-    // The turn that was speaking when the sub-agent began. Falling back to
-    // the last assistant message keeps the tokens in the session even when
-    // the transcript carries no usable timestamp.
-    let target = started_at
-        .and_then(|start| {
-            turns
-                .iter()
-                .rposition(|t| matches!(t.role, TurnRole::Assistant) && t.timestamp <= start)
-        })
-        .or_else(|| {
-            turns
-                .iter()
-                .rposition(|t| matches!(t.role, TurnRole::Assistant))
-        })?;
+    let target = super::turn_current_at(turns, started_at)?;
     let launcher = turns.get_mut(target)?;
     let previous = launcher.usage.clone();
-    launcher.usage = Some(match launcher.usage {
-        Some(ref own) => TurnUsage {
-            input_tokens: own.input_tokens.saturating_add(extra.input_tokens),
-            output_tokens: own.output_tokens.saturating_add(extra.output_tokens),
-            cache_creation_input_tokens: own
-                .cache_creation_input_tokens
-                .saturating_add(extra.cache_creation_input_tokens),
-            cache_read_input_tokens: own
-                .cache_read_input_tokens
-                .saturating_add(extra.cache_read_input_tokens),
-        },
+    launcher.usage = Some(match launcher.usage.take() {
+        Some(own) => super::sum_usage(&own, &extra),
         None => extra,
     });
     Some((target, previous))
@@ -4811,7 +4905,8 @@ pub(crate) fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn
                 duration_ms: None,
                 model: None,
                 completed_at: msg.completed_at,
-                agent_message_id: None,
+                // The prompt record's uuid: what `_session/rewind` names it by.
+                agent_message_id: msg.agent_message_id.clone(),
                 spoken: false,
             });
         }
@@ -6102,6 +6197,87 @@ mod tests {
         ClaudeParser::with_base_dir(dir.path().to_path_buf())
             .get_conversation(name)
             .unwrap()
+    }
+
+    /// The shape claude-agent-acp 0.112.0 leaves after `_session/rewind` of the
+    /// second of three prompts and an edited prompt sent in its place (t605
+    /// live capture, trimmed): the old branch stays in the file, the new
+    /// prompt hangs off the entry before it.
+    #[test]
+    fn a_rewound_branch_is_not_rendered_and_prompts_carry_their_record_uuid() {
+        let user = |uuid: &str, parent: Option<&str>, text: &str| {
+            json!({"type": "user", "uuid": uuid, "parentUuid": parent,
+                   "timestamp": "2026-11-24T23:37:59.000Z", "sessionId": "s-rw",
+                   "message": {"role": "user", "content": text}})
+            .to_string()
+        };
+        let assistant = |uuid: &str, parent: &str, id: &str, text: &str| {
+            json!({"type": "assistant", "uuid": uuid, "parentUuid": parent,
+                   "timestamp": "2026-11-24T23:38:00.000Z", "sessionId": "s-rw",
+                   "message": {"id": id, "role": "assistant", "model": "claude-sonnet-5-5",
+                               "content": [{"type": "text", "text": text}]}})
+            .to_string()
+        };
+        let lines = vec![
+            user("u1", None, "first question"),
+            assistant("a1", "u1", "msg_1", "answer one"),
+            user("u2", Some("a1"), "second question"),
+            assistant("a2", "u2", "msg_2", "answer two"),
+            user("u3", Some("a2"), "third question"),
+            assistant("a3", "u3", "msg_3", "answer three"),
+            user("u4", Some("a1"), "edited question"),
+            assistant("a4", "u4", "msg_4", "answer four"),
+        ];
+        let detail = parse_lines("s-rw", &lines);
+        assert_eq!(
+            turn_shapes(&detail),
+            vec![
+                "User:first questi",
+                "Assistant:answer one",
+                "User:edited quest",
+                "Assistant:answer four",
+            ]
+        );
+        let user_ids: Vec<Option<&str>> = detail
+            .turns
+            .iter()
+            .filter(|t| matches!(t.role, TurnRole::User))
+            .map(|t| t.agent_message_id.as_deref())
+            .collect();
+        assert_eq!(user_ids, vec![Some("u1"), Some("u4")]);
+    }
+
+    /// Before the edited prompt arrives, only `rewind.json` says the last
+    /// prompt was dropped.
+    #[test]
+    fn a_pending_rewind_point_hides_its_prompt_before_a_new_one_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("-Users-test-proj");
+        std::fs::create_dir_all(proj.join("s-pend")).unwrap();
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "parentUuid": null, "timestamp": "2026-11-24T23:37:59.000Z",
+                   "message": {"role": "user", "content": "first question"}}),
+            json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "timestamp": "2026-11-24T23:38:00.000Z",
+                   "message": {"id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "answer one"}]}}),
+            json!({"type": "user", "uuid": "u2", "parentUuid": "a1", "timestamp": "2026-11-24T23:38:01.000Z",
+                   "message": {"role": "user", "content": "second question"}}),
+            json!({"type": "assistant", "uuid": "a2", "parentUuid": "u2", "timestamp": "2026-11-24T23:38:02.000Z",
+                   "message": {"id": "msg_2", "role": "assistant", "content": [{"type": "text", "text": "answer two"}]}}),
+        ]
+        .map(|v| v.to_string());
+        std::fs::write(proj.join("s-pend.jsonl"), lines.join("\n") + "\n").unwrap();
+        std::fs::write(
+            proj.join("s-pend").join("rewind.json"),
+            r#"{"resumeSessionAt":"a1","droppedPromptUuid":"u2"}"#,
+        )
+        .unwrap();
+        let detail = ClaudeParser::with_base_dir(dir.path().to_path_buf())
+            .get_conversation("s-pend")
+            .unwrap();
+        assert_eq!(
+            turn_shapes(&detail),
+            vec!["User:first questi", "Assistant:answer one"]
+        );
     }
 
     /// One line per turn: role plus either its text or the tool it carries.
@@ -8165,7 +8341,12 @@ mod tests {
         let dir = stem.join("subagents");
         fs::create_dir_all(&dir).expect("create subagents dir");
         for (agent_id, agent_lines) in subagents {
-            let mut f = fs::File::create(dir.join(format!("agent-{agent_id}.jsonl")))
+            // `workflows/<runId>/<id>` files the transcript in a subdirectory,
+            // the way Claude Code lays out a Workflow run's agents.
+            let (subdir, agent_id) = agent_id.rsplit_once('/').unwrap_or(("", agent_id));
+            let agent_dir = dir.join(subdir);
+            fs::create_dir_all(&agent_dir).expect("create subagent subdir");
+            let mut f = fs::File::create(agent_dir.join(format!("agent-{agent_id}.jsonl")))
                 .expect("create subagent jsonl");
             for line in agent_lines {
                 writeln!(f, "{line}").unwrap();
@@ -8250,6 +8431,36 @@ mod tests {
             )],
         );
         assert_eq!(total_usage_tokens(&detail), 8_000);
+    }
+
+    #[test]
+    fn a_workflow_runs_agents_in_nested_subdirectories_are_counted() {
+        // Claude Code files a Workflow run's agents under
+        // `subagents/workflows/<runId>/`, not flat in `subagents/` — reading
+        // only the top level dropped all of their spend.
+        let detail = parse_with_subagents(
+            &session_launching("abc", 1),
+            &[
+                (
+                    "abc",
+                    vec![subagent_line(
+                        "s1",
+                        "msg_sub",
+                        "2026-03-01T10:02:00Z",
+                        7_000,
+                    )],
+                ),
+                (
+                    "workflows/wf_run1/w1",
+                    vec![subagent_line("w1", "msg_w1", "2026-03-01T10:03:00Z", 300)],
+                ),
+                (
+                    "workflows/wf_run1/w2",
+                    vec![subagent_line("w2", "msg_w2", "2026-03-01T10:04:00Z", 20)],
+                ),
+            ],
+        );
+        assert_eq!(total_usage_tokens(&detail), 8_320);
     }
 
     #[test]

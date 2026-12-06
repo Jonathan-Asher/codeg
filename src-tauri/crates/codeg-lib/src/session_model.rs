@@ -7,7 +7,7 @@
 //!
 //! * the session's model selector changes (the user picks one, or the agent
 //!   reports one it switched to itself, as a `/model` does): the selector's
-//!   value, written by `acp::lifecycle::record_selector_state`;
+//!   value, written by `acp::selection::SelectionPersister::persist`;
 //! * a transcript read sees a reply on a model other than the stored one: the
 //!   newest reply's model, written by the conversation detail read.
 //!

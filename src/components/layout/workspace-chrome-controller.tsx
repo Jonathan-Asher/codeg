@@ -30,7 +30,9 @@ import { useArrangedTabs } from "@/hooks/use-arranged-tabs"
 import { shownTabs } from "@/lib/tab-arrangement"
 import { useTabArrangeStore } from "@/stores/tab-arrangement-store"
 import { stepConversationTab, tabStepPreviewId } from "@/stores/tab-step-store"
+import { isAssistantsPageCurrent } from "@/lib/assistants-page"
 import {
+  assistantShortcutFromEvent,
   isTerminalCtrlPress,
   matchShortcutEvent,
   numberedSpaceIndexFromEvent,
@@ -513,6 +515,15 @@ export function WorkspaceChromeController() {
       // mod+shift+tab working at every width — and, crucially, keeps
       // preventDefault firing so mod+w never falls through to closing the OS
       // window. Routing mirrors the old split: conversation pane vs files pane.
+      // On the assistants page its own keys switch assistants on these
+      // chords (`useAssistantShortcuts`); the tabs are under the page there.
+      if (
+        isAssistantsPageCurrent() &&
+        assistantShortcutFromEvent(e, shortcuts) !== null
+      ) {
+        return
+      }
+
       const { conversation: conversationPaneActive, files: filesPaneActive } =
         tabShortcutTarget(
           mode,

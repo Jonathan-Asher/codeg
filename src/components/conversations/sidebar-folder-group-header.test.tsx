@@ -102,3 +102,31 @@ describe("SidebarFolderGroupHeader add-a-folder actions", () => {
     expect(queryByLabelText("More options")).toBeNull()
   })
 })
+
+describe("SidebarFolderGroupHeader live-activity badge", () => {
+  it("counts the running sessions when nothing is waiting on the user", () => {
+    const { container } = renderWithIntl(header({ runningCount: 2 }))
+
+    expect(
+      container.querySelector('[title="2 sessions running"]')
+    ).not.toBeNull()
+    expect(container.textContent).toContain("2")
+  })
+
+  it("shows the waiting count beside the running one", () => {
+    // A collapsed group is the one place that tells something under it waits
+    // on the user; the bell chip says so without hiding that work runs too.
+    const { container } = renderWithIntl(
+      header({ runningCount: 3, attentionCount: 1 })
+    )
+
+    const waiting = container.querySelector(
+      '[title="1 session waiting for you"]'
+    )
+    expect(waiting).not.toBeNull()
+    expect(waiting?.textContent).toContain("1")
+    expect(
+      container.querySelector('[title="3 sessions running"]')
+    ).not.toBeNull()
+  })
+})

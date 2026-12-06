@@ -29,6 +29,12 @@ import {
   useConnectionStore,
 } from "@/contexts/acp-connections-context"
 import { ActivityLiveProvider } from "@/components/message/activity/activity-live-context"
+import {
+  SelectionAskComposer,
+  type SelectionAskLiveSelectors,
+} from "@/components/message/selection-ask-composer"
+import { formatConversationTitle } from "@/lib/conversation-title"
+import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -57,7 +63,7 @@ import {
 } from "@/lib/split-tabs"
 import { useTaskContext } from "@/contexts/task-context"
 import { cn, copyTextToClipboard, randomUUID } from "@/lib/utils"
-import { buildAskPrompt, buildQuotedMarkdown } from "@/lib/message-quote"
+import { buildQuotedMarkdown } from "@/lib/message-quote"
 import {
   ASK_SELECTION_PARKED_EVENT,
   consumeAskSelectionPrompts,
@@ -318,6 +324,7 @@ import {
   resolveActiveSessionDetailsFromSnapshot,
 } from "./active-session-details"
 import { awaitsHistoricalSessionId } from "./historical-session-gate"
+import { AskConversationDrawer } from "./ask-conversation-drawer"
 import { ConversationDetailHeader } from "./conversation-detail-header"
 import { SubagentTabHeader } from "@/components/subagent-tab/subagent-tab-header"
 import { SubagentTabView } from "@/components/subagent-tab/subagent-tab-view"
@@ -472,6 +479,7 @@ const ConversationTabView = memo(function ConversationTabView({
   const tMessageList = useTranslations("Folder.chat.messageList")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
   const tOutsideWriter = useTranslations("Folder.chat.outsideWriter")
+  const tAskConversations = useTranslations("Folder.askConversations")
   const refreshConversations = useAppWorkspaceStore(
     (s) => s.refreshConversations
   )
@@ -559,11 +567,11 @@ const ConversationTabView = memo(function ConversationTabView({
   // resolves the displayed mode through `conn.modes.current_mode_id`
   // and never triggers the catch-up `setMode`.
   //
-  // An existing conversation takes the null seed on purpose: its session
-  // reopens with its OWN selectors (the backend keeps a record per
-  // conversation), and seeding the per-agent saved mode here would show —
-  // and on the next send apply — the last mode picked in some other
-  // conversation of this agent.
+  // Drafts only (codeg#1179): a persisted conversation keeps no local mode
+  // pick — its composer reads the connection's recorded pick
+  // (`conn.composerModeId`), else the mode the backend restored from the
+  // conversation's own stored selection. Seeding it from the per-agent
+  // default would import another conversation's mode at the next send.
   const [modeId, setModeId] = useState<string | null>(() =>
     conversationId != null ? null : getSavedModeId(agentType)
   )
@@ -1485,13 +1493,54 @@ const ConversationTabView = memo(function ConversationTabView({
   // the transcript tells them apart, badging from what this agent last
   // advertised in this folder while the list is unknown.
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
+  // A persisted conversation follows the backend's record of the composer's
+  // pending pick; a draft its local pick (codeg#1179).
+  const isPersistedConversation = dbConversationId != null
+  // `modeId` stays null for a persisted conversation, except as the fallback
+  // when the server predates the composer record (the send applies it then).
+  const composerPick = isPersistedConversation
+    ? connIsForOtherAgent
+      ? null
+      : (conn.composerModeId ?? modeId)
+    : modeId
   const selectedModeId = useMemo(() => {
     if (connectionModes.length === 0) return null
-    if (modeId && connectionModes.some((mode) => mode.id === modeId)) {
-      return modeId
+    if (
+      composerPick &&
+      connectionModes.some((mode) => mode.id === composerPick)
+    ) {
+      return composerPick
     }
     return effectiveModes?.current_mode_id ?? connectionModes[0]?.id ?? null
-  }, [effectiveModes, connectionModes, modeId])
+  }, [effectiveModes, connectionModes, composerPick])
+  // For the first send's draft → persisted hand-over (read inside an async
+  // continuation, after the row exists).
+  const draftModeIdRef = useRef(modeId)
+  const appliedModeIdRef = useRef(effectiveModes?.current_mode_id ?? null)
+  const connRef = useRef(conn)
+  useEffect(() => {
+    draftModeIdRef.current = modeId
+    appliedModeIdRef.current = effectiveModes?.current_mode_id ?? null
+    connRef.current = conn
+  })
+  // Whether a pick here is still a DRAFT's — the only picks that write the
+  // new-conversation default. Decided synchronously at pick time: no row id
+  // yet AND no row creation in flight (a failed create re-opens it).
+  const isDraftForDefaults = useCallback(
+    () => dbConvIdRef.current == null && !createConversationPendingRef.current,
+    []
+  )
+  const handleConfigOptionChange = useCallback(
+    (configId: string, valueId: string) => {
+      // The first send is being admitted: the prompt runs with what was
+      // showing at submit.
+      if (connRef.current.selectorsLocked) return
+      handleSetConfigOption(configId, valueId, {
+        saveAsDefault: isDraftForDefaults(),
+      })
+    },
+    [handleSetConfigOption, isDraftForDefaults]
+  )
   // Read by the queue auto-flush for items that were queued before this tab knew
   // its modes (it runs from a timer, so it must not close over a stale value).
   const selectedModeIdRef = useRef(selectedModeId)
@@ -1873,6 +1922,7 @@ const ConversationTabView = memo(function ConversationTabView({
     )
     const timer = setTimeout(() => {
       if (!connectionReadyRef.current) return
+      if (editInFlightRef.current) return
       const next = autoSendQueueRef.current()
       if (next) {
         // Mark this as the queue auto-flush: it sends the dequeued head now and,
@@ -2267,7 +2317,7 @@ const ConversationTabView = memo(function ConversationTabView({
         // Existing-tab path: row already exists, send immediately with the
         // conversation_id pinned so the backend reuses our row instead of
         // creating a duplicate.
-        lifecycleSend(draft, selectedModeIdArg, {
+        void lifecycleSend(draft, selectedModeIdArg, {
           folderId,
           conversationId: persistedId,
           // The backend echoes this as the broadcast UserMessage's message_id,
@@ -2300,6 +2350,36 @@ const ConversationTabView = memo(function ConversationTabView({
       // "Continue in another agent": this draft continues another session,
       // and its row records which one as it is created.
       const continuedFromId = peekContinuationLink(tabId)
+      // Lock the selectors for the whole first-send attempt (codeg#1179):
+      // the prompt runs with — and the new row records — exactly the
+      // selection showing at submit. One `finally` releases it on every exit.
+      const firstSendLock = connRef.current.beginFirstSend()
+      let handOver: Promise<unknown> | null = null
+      // Draft → persisted: hand the draft's mode pick to the connection's
+      // composer record in the same step that publishes the row id, so the
+      // composer (and a message queued meanwhile) keeps showing it until the
+      // agent's mode reached it.
+      const handOverDraftMode = () => {
+        const pick = draftModeIdRef.current
+        if (!pick || pick === appliedModeIdRef.current) {
+          // Nothing pending: the persisted conversation follows its
+          // connection from here; a leftover local pick would resurface as
+          // a stale fallback once a later pick is cleared.
+          setModeId(null)
+          return
+        }
+        handOver = connRef.current
+          .setComposerMode(pick, { initial: true })
+          // Recorded (or vetoed in favour of another surface's pick): the
+          // connection's record is the source from now on.
+          .then(() => {
+            if (mountedRef.current) setModeId(null)
+          })
+          .catch((e: unknown) =>
+            // An older server: keep the local pick, the send applies it.
+            console.error("[ConversationTabView] composer hand-over:", e)
+          )
+      }
 
       void (async () => {
         try {
@@ -2317,6 +2397,7 @@ const ConversationTabView = memo(function ConversationTabView({
             newConversationId = res.conversationId
             sendFolderId = res.folderId
             dbConvIdRef.current = newConversationId
+            handOverDraftMode()
             setExternalId(effectiveConversationId, sessionIdRef.current ?? null)
             // Bind the DB id BEFORE the prompt goes out. The mirror effect
             // below also binds, but only after a re-render — this closes that
@@ -2350,6 +2431,7 @@ const ConversationTabView = memo(function ConversationTabView({
               continuedFromId
             )
             dbConvIdRef.current = newConversationId
+            handOverDraftMode()
             // Set external ID on the stable virtual session (no migration needed —
             // effectiveConversationId never changes, so the session stays in place).
             // DB persistence of external_id is now backend-driven from
@@ -2380,7 +2462,7 @@ const ConversationTabView = memo(function ConversationTabView({
           // Now that the row exists, kick off the actual prompt with the
           // conversation_id pinned so the backend adopts our row instead of
           // creating a duplicate one.
-          lifecycleSend(draft, selectedModeIdArg, {
+          await lifecycleSend(draft, selectedModeIdArg, {
             folderId: sendFolderId,
             conversationId: newConversationId,
             clientMessageId,
@@ -2414,6 +2496,8 @@ const ConversationTabView = memo(function ConversationTabView({
           }
         } finally {
           createConversationPendingRef.current = false
+          if (handOver) await handOver
+          connRef.current.releaseFirstSend(firstSendLock)
         }
       })()
       return "sent"
@@ -2708,8 +2792,13 @@ const ConversationTabView = memo(function ConversationTabView({
   // backend orphan.
   const handleAgentSelect = useCallback(
     (nextAgentType: AgentType) => {
-      if (nextAgentType === selectedAgentRef.current) return
       if (dbConvIdRef.current) return
+      if (nextAgentType === selectedAgentRef.current) {
+        // Clicking the agent already shown is still a pick: it has to outlast
+        // the draft being reused by "new conversation", like any other.
+        confirmDraftAgent(tabId, nextAgentType)
+        return
+      }
 
       setDraftAgentType(nextAgentType)
       setModeId(getSavedModeId(nextAgentType))
@@ -2742,8 +2831,21 @@ const ConversationTabView = memo(function ConversationTabView({
 
   const handleModeChange = useCallback(
     (newModeId: string) => {
+      if (connRef.current.selectorsLocked) return
+      if (!isDraftForDefaults()) {
+        // An existing conversation: record the pick on its connection (the
+        // backend persists it on the row and every attached client follows);
+        // the send applies it. Never the new-conversation default.
+        connRef.current.setComposerMode(newModeId).catch((e: unknown) => {
+          // An older server without the composer record: keep the pick
+          // locally, as before — the send applies it.
+          console.error("[ConversationTabView] setComposerMode:", e)
+          setModeId(newModeId)
+        })
+        return
+      }
       setModeId(newModeId)
-      // Persist mode selection to localStorage immediately. Use effectiveModes
+      // A draft's pick IS the new-conversation default. Use effectiveModes
       // (reconciled to selectedAgent) rather than the raw connection modes, so a
       // mode change made during a cross-agent switch window can't save the
       // previous agent's mode shape under the selected agent.
@@ -2754,7 +2856,7 @@ const ConversationTabView = memo(function ConversationTabView({
         })
       }
     },
-    [effectiveModes, selectedAgent]
+    [effectiveModes, isDraftForDefaults, selectedAgent]
   )
 
   const handleAnswerQuestion = useCallback(
@@ -2988,47 +3090,78 @@ const ConversationTabView = memo(function ConversationTabView({
   }, [])
 
   /**
-   * "Ask about this selection": start a SEPARATE conversation for the question
-   * rather than appending to this one, so a side question doesn't derail (or
-   * pollute the context of) the thread the user is reading.
+   * "Ask about this selection": the selection bubble opens this conversation's
+   * own composer kind, holding the selection as a quote and a mention of this
+   * conversation, and sending it opens an ASK CONVERSATION in the side drawer —
+   * a separate conversation rather than another turn here, so a side question
+   * neither derails nor pollutes the thread the user is reading. It is linked
+   * to this one, listed under its Session Details rather than in the sidebar.
    *
-   * The new conversation is pinned to THIS conversation's agent — the answer is
-   * a continuation of what that agent just said, so handing it to whichever
-   * agent the folder happens to default to would be wrong. Working dir and
-   * folder are inherited too, so the question lands in the same workspace.
-   *
-   * The composed prompt is parked against the draft tab rather than sent from
-   * here: that tab still has to spawn/connect its agent, and only its own panel
-   * can do the sending. See {@link parkAskSelectionPrompt}.
+   * The ask starts on THIS conversation's agent — the answer is usually a
+   * continuation of what that agent just said — but the composer lets the user
+   * pick another, and that agent's settings, as the new-task dialog does. It
+   * runs in this conversation's folder, and needs a persisted row: that is
+   * what the mention names and what the ask is linked to.
    */
-  // Depends on the folder's ID, not the folder OBJECT: branch polling rewrites
-  // that row regularly, and this handler has to stay referentially stable (it is
+  // Depends on primitives, not the folder OBJECT: branch polling rewrites that
+  // row regularly, and the render prop has to stay referentially stable (it is
   // a MessageListView prop).
   const askFolderId = folder?.id ?? null
-  const canAskSelection = askFolderId != null && workingDirForConnection != null
-  const handleAskSelection = useCallback(
-    (selected: string, question: string) => {
-      if (askFolderId == null || workingDirForConnection == null) return
-      const target = openNewConversationTab(
-        askFolderId,
-        workingDirForConnection,
-        { targetGroup: groupId, forceAgent: selectedAgent }
+  const askMainTitle = ownTab?.title ?? null
+  const askLive = useMemo<SelectionAskLiveSelectors>(
+    () => ({
+      availableCommands: connectionCommands,
+      promptCapabilities: conn.promptCapabilities,
+    }),
+    [conn.promptCapabilities, connectionCommands]
+  )
+  const openAskDrawer = useAskConversationDrawerStore((s) => s.openNew)
+  const canAskSelection =
+    askFolderId != null &&
+    workingDirForConnection != null &&
+    dbConversationId != null
+  const renderAskComposer = useCallback(
+    (selected: string, close: () => void) => {
+      if (askFolderId == null || dbConversationId == null) return null
+      return (
+        <SelectionAskComposer
+          selection={selected}
+          mention={{
+            conversationId: dbConversationId,
+            label:
+              formatConversationTitle(askMainTitle).trim() ||
+              `#${dbConversationId}`,
+          }}
+          defaultAgentType={selectedAgent}
+          live={askLive}
+          defaultPath={workingDirForConnection}
+          onClose={close}
+          onSubmit={(draft, pick) => {
+            const opened = openAskDrawer({
+              parentConversationId: dbConversationId,
+              agentType: pick.agentType,
+              folderId: askFolderId,
+              workingDir: workingDirForConnection ?? null,
+              initialSend: { draft, modeId: pick.modeId },
+              configValues: pick.configValues,
+            })
+            // The drawer still holds another ask's unsent first message:
+            // keep this one in the bubble rather than dropping either.
+            if (opened) close()
+            else toast.warning(tAskConversations("pendingFirstMessage"))
+            return opened
+          }}
+        />
       )
-      // Park against the identity the store PROMISED that tab, not against what
-      // it looks like right now — reusing a draft from another folder/agent
-      // retargets it asynchronously, and the prompt must not be taken until
-      // that has landed.
-      parkAskSelectionPrompt(target.tabId, {
-        prompt: buildAskPrompt(selected, question),
-        agentType: target.agentType,
-        folderId: target.folderId,
-      })
     },
     [
       askFolderId,
-      groupId,
-      openNewConversationTab,
+      askLive,
+      askMainTitle,
+      dbConversationId,
+      openAskDrawer,
       selectedAgent,
+      tAskConversations,
       workingDirForConnection,
     ]
   )
@@ -3325,12 +3458,13 @@ const ConversationTabView = memo(function ConversationTabView({
     [enqueuePendingAction, handleEditUserMessage]
   )
 
-  // Receiving end of the hand-off above, for asks aimed at THIS tab. Draining on
+  // Receiving end of the prompts parked for THIS tab (`parkAskSelectionPrompt`:
+  // an edited first message above, "Continue in another agent"). Draining on
   // mount covers a brand-new draft tab; the event covers the case where the
   // target draft tab was already open (each split group keeps one, and inactive
   // tabs stay mounted). The prompt goes into the message queue rather than
   // straight out: a just-opened draft is still connecting, and the queue is
-  // exactly the "send as soon as the agent is live" path — with the question
+  // exactly the "send as soon as the agent is live" path — with the message
   // visible above the composer, and recoverable by hand, if it never connects.
   //
   // `selectedAgent` and `folderId` are BOTH the match key and the dependencies:
@@ -3961,6 +4095,7 @@ const ConversationTabView = memo(function ConversationTabView({
           toolCards={conn.toolCards}
           onStopAsyncTask={canStopAsyncTask ? handleStopAsyncTask : undefined}
           isActive={isActive}
+          isVisible={isVisible}
           sendSignal={sendSignal}
           detailLoading={detailLoading}
           detailError={detailError}
@@ -3987,7 +4122,10 @@ const ConversationTabView = memo(function ConversationTabView({
           // Asking opens its own conversation, so it needs a folder to open it in
           // rather than a usable composer here — a transcript whose composer is
           // blocked (session/load failure) can still spawn the question elsewhere.
-          onAskSelection={canAskSelection ? handleAskSelection : undefined}
+          renderAskComposer={canAskSelection ? renderAskComposer : undefined}
+          // The ask drawer is mounted beside this transcript (below): a
+          // check's conversation opens in it.
+          checksOpenInDrawer
           // Fork carries no draft, so — unlike a send — a non-empty queue is
           // not at risk of being jumped and needs no guard here.
           //
@@ -4298,7 +4436,7 @@ const ConversationTabView = memo(function ConversationTabView({
       selectorsLoading={selectorsLoading}
       selectedModeId={selectedModeId}
       onModeChange={handleModeChange}
-      onConfigOptionChange={handleSetConfigOption}
+      onConfigOptionChange={handleConfigOptionChange}
       agentType={selectedAgent}
       availableCommands={connectionCommands}
       // The previous agent's prediction is no use to the one just picked.
@@ -4491,7 +4629,7 @@ const ConversationTabView = memo(function ConversationTabView({
                 selectorsAwaitConnection={selectorsAwaitConnection}
                 selectedModeId={selectedModeId}
                 onModeChange={handleModeChange}
-                onConfigOptionChange={handleSetConfigOption}
+                onConfigOptionChange={handleConfigOptionChange}
                 agentType={selectedAgent}
                 availableCommands={connectionCommands}
                 attachmentTabId={tabId}
@@ -5496,6 +5634,7 @@ export function ConversationDetailPanel() {
       </div>
       <TabDragGhost />
       <TabSwipeLayer />
+      <AskConversationDrawer />
       {activeSessionSummary && (
         <SessionDetailsDialog
           open={detailsOpen}

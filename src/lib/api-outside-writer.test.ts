@@ -26,7 +26,9 @@ describe("outside-writer transport", () => {
   })
 
   it("asks to connect anyway only when the user chose it", async () => {
-    await acpConnect("claude_code", "/work", "s1", null, null, false, true)
+    await acpConnect("claude_code", "/work", "s1", null, null, null, {
+      allowOutsideWriter: true,
+    })
     expect(mocks.call).toHaveBeenLastCalledWith(
       "acp_connect",
       {
@@ -35,6 +37,7 @@ describe("outside-writer transport", () => {
         sessionId: "s1",
         preferredModeId: null,
         preferredConfigValues: null,
+        conversationId: null,
         allowOutsideWriter: true,
       },
       expect.anything()

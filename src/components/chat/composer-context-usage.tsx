@@ -1,8 +1,9 @@
 "use client"
 
+import { useCallback, useSyncExternalStore } from "react"
 import { Coins } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useRenderedConnection } from "@/hooks/use-connection"
+import { useConnectionStore } from "@/contexts/acp-connections-context"
 import { useTabStore } from "@/contexts/tab-context"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { formatTokenCount } from "@/lib/token-format"
@@ -32,6 +33,7 @@ const ICON_CIRCUMFERENCE = 2 * Math.PI * ICON_RADIUS
  */
 export function ComposerContextUsage({ tabId }: { tabId: string | null }) {
   const t = useTranslations("Folder.statusBar.tokens")
+  const store = useConnectionStore()
   // This tab's own conversation → its per-conversation session stats, read
   // straight from the runtime store where every panel already keeps them (keyed
   // by the tab's runtime conversation id — the same resolution the panel uses
@@ -50,12 +52,29 @@ export function ComposerContextUsage({ tabId }: { tabId: string | null }) {
   )
   const usage = sessionStats?.total_usage
 
-  // Render-stable: a streamed token or an accepted envelope changes the
-  // store's entry but nothing shown here.
-  const conn = useRenderedConnection(tabId)
+  const subscribeConn = useCallback(
+    (cb: () => void) => {
+      if (!tabId) return () => {}
+      return store.subscribeKey(tabId, cb)
+    },
+    [store, tabId]
+  )
+  // The connection's `usage` alone, not the connection: the connection is a
+  // new object on every event a streaming reply brings, and reading it whole
+  // drew this ring and its popover again some forty times a second for figures
+  // that change once a turn or so.
+  const getUsageSnapshot = useCallback(
+    () => (tabId ? store.getConnection(tabId)?.usage : undefined),
+    [store, tabId]
+  )
+  const liveUsage = useSyncExternalStore(
+    subscribeConn,
+    getUsageSnapshot,
+    getUsageSnapshot
+  )
 
-  const rawLiveUsed = conn?.usage?.used ?? null
-  const rawLiveSize = conn?.usage?.size ?? null
+  const rawLiveUsed = liveUsage?.used ?? null
+  const rawLiveSize = liveUsage?.size ?? null
   // Treat live used=0 as "no data" so we fall back to sessionStats —
   // Claude Code sends used=0 for synthetic local commands (/context etc.)
   const liveContextUsed =

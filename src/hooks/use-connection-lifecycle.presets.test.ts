@@ -437,7 +437,11 @@ describe("an existing conversation", () => {
       model: "opus",
     })
     act(() => result.current.handleSetConfigOption("effort", "max"))
-    expect(conn.setConfigOption).toHaveBeenCalledWith("effort", "max")
+    expect(conn.setConfigOption).toHaveBeenCalledWith(
+      "effort",
+      "max",
+      undefined
+    )
     expect(getSavedPrefsForConnect("claude_code").configValues).toBeNull()
     expect(result.current.presetsPending).toBe(false)
     expect(result.current.selectorsAwaitConnection).toBe(false)

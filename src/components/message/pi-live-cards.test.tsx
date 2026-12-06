@@ -36,6 +36,7 @@ import { SessionViewerHostContext } from "./session-viewer-host-context"
 import enMessages from "@/i18n/messages/en.json"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { parseBackgroundJob, parseSubagentRun } from "@/lib/agent-run-meta"
+import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 
 type ToolCallPart = Extract<AdaptedContentPart, { type: "tool-call" }>
 
@@ -97,6 +98,8 @@ const STORE: ConnectionStoreApi = {
   getActiveKey: () => null,
   subscribeKey: () => () => {},
   subscribeActiveKey: () => () => {},
+  getAttention: () => EMPTY_ATTENTION_INDEX,
+  subscribeAttention: () => () => {},
 }
 const DELEGATION: DelegationContextValue = {
   findByParentToolUseId: () => undefined,

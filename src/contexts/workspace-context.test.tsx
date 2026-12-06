@@ -5221,7 +5221,7 @@ it("retains mobile conversation identity, connection and runtime through A(files
   vi.mocked(api.acpFindConnectionForConversation).mockResolvedValue(null)
   vi.mocked(api.acpConnect).mockResolvedValue("mobile-connection")
   vi.mocked(api.acpGetSessionSnapshot).mockResolvedValue(null)
-  vi.mocked(api.acpDisconnect).mockReset().mockResolvedValue(undefined)
+  vi.mocked(api.acpDisconnect).mockReset().mockResolvedValue(true)
   vi.mocked(api.acpReleaseConnection)
     .mockReset()
     .mockResolvedValue("disconnected")

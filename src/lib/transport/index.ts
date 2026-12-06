@@ -15,10 +15,12 @@ let _remoteConfig: RemoteTransportConfig | null = null
 const _transportChangeListeners = new Set<() => void>()
 
 /**
- * Notified when a window binds to (or drops) a remote codeg server. Anything
- * that subscribed to the transport before the binding — the connection
- * dialog is mounted at the root, before `RemoteConnectionGate` configures
- * the remote transport — re-subscribes to the new one from here.
+ * Notified when a window binds to (or drops) a remote codeg server, i.e. the
+ * transport `getTransport()` returns is swapped. Anything that subscribed to
+ * the transport before the binding — the connection dialog is mounted at the
+ * root, before `RemoteConnectionGate` configures the remote transport — is
+ * bound to the old one and re-subscribes to the new one from here. Returns
+ * the unsubscribe.
  */
 export function onActiveTransportChange(callback: () => void): () => void {
   _transportChangeListeners.add(callback)
@@ -28,7 +30,7 @@ export function onActiveTransportChange(callback: () => void): () => void {
 }
 
 function notifyTransportChange() {
-  for (const callback of _transportChangeListeners) {
+  for (const callback of [..._transportChangeListeners]) {
     try {
       callback()
     } catch (err) {

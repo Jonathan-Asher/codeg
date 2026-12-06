@@ -305,10 +305,15 @@ pub struct MessageTurn {
     /// item ids, so there codex forks by content fingerprint alone) and for
     /// synthesized turns, which name nothing the agent stored.
     ///
-    /// One USER turn carries it too: a Codex message steered into a turn that
-    /// was still running holds the id of that codex turn. codex forks whole
+    /// On a USER turn it names the turn as a rewind point instead
+    /// (`_session/rewind`, claude-agent-acp 0.112.0 / codex-acp 2.12.0, see
+    /// `crate::acp::rewind`): Claude's prompt record uuid, Codex's id of the
+    /// turn the message opens. Both adapters spell the point just before it
+    /// `before:<id>`. Absent on a user message that opens no turn of its own:
+    /// in a Codex rollout whose prompts name their turns, a user turn without
+    /// one was steered into a turn that was still running. codex forks whole
     /// turns, so no fork ends right before such a message, and an edit of it
-    /// is refused (`acp::fork`). `None` on every other user turn.
+    /// is refused (`acp::fork`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_message_id: Option<String>,
     /// A user turn the user SPOKE, through the phone's Talk mode (see

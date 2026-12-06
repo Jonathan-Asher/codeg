@@ -262,6 +262,7 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
 
   useEffect(() => {
     if (!folderId) return
+    let disposed = false
     let unlisten: (() => void) | null = null
     subscribe<GitCommitSucceededEventPayload>(
       "folder://git-commit-succeeded",
@@ -281,18 +282,22 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       }
     )
       .then((fn) => {
-        unlisten = fn
+        // Gone before the listener was in: let go of it now.
+        if (disposed) fn()
+        else unlisten = fn
       })
       .catch((err) => {
         console.error("[BranchDropdown] failed to listen commit event:", err)
       })
     return () => {
+      disposed = true
       unlisten?.()
     }
   }, [folderId, refresh, t])
 
   useEffect(() => {
     if (!folderId) return
+    let disposed = false
     let unlisten: (() => void) | null = null
     subscribe<GitPushSucceededEventPayload>(
       "folder://git-push-succeeded",
@@ -315,12 +320,15 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
       }
     )
       .then((fn) => {
-        unlisten = fn
+        // Gone before the listener was in: let go of it now.
+        if (disposed) fn()
+        else unlisten = fn
       })
       .catch((err) => {
         console.error("[BranchDropdown] failed to listen push event:", err)
       })
     return () => {
+      disposed = true
       unlisten?.()
     }
   }, [folderId, refresh, t])
@@ -694,12 +702,15 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
                 ? t("detachedHead", { sha: head?.short_sha ?? "" })
                 : (branch ?? undefined)
             }
-            className="min-w-0 gap-0.5 px-1.5"
+            // `shrink` overrides the Button's `shrink-0` so a narrow composer
+            // row ellipsizes the branch name instead of pushing the chip into
+            // the trailing status icons.
+            className="min-w-0 shrink gap-0.5 px-1.5"
           >
             {isDetached ? (
-              <GitCommitHorizontal className="size-3 shrink-0 text-muted-foreground" />
+              <GitCommitHorizontal className="me-0.5 size-3 shrink-0 text-muted-foreground" />
             ) : (
-              <GitBranch className="size-3 shrink-0 text-muted-foreground" />
+              <GitBranch className="me-0.5 size-3 shrink-0 text-muted-foreground" />
             )}
             <span className="max-w-[10rem] truncate">
               {branch ?? head?.branch ?? head?.short_sha ?? t("noBranch")}

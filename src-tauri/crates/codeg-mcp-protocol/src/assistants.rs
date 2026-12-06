@@ -11,7 +11,16 @@ use serde::{Deserialize, Serialize};
 /// its options or instructions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantRosterEntry {
+    /// What a companion from before uids names it by — `assistant_id`, which
+    /// resolves through `legacy_assistant_id`: the collaboration settings'
+    /// assistant it was converted from; 0 for one that was none (such a
+    /// companion is not sent it, see [`roster_for_companion`]). Never its
+    /// row: that would name another assistant there.
     pub id: i32,
+    /// What a call names it by (`bot`). Empty from a listener from before
+    /// uids, whose roster names its assistants by `id`.
+    #[serde(default)]
+    pub uid: String,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -33,6 +42,19 @@ impl AssistantRosterEntry {
     }
 }
 
+/// The roster as a companion is sent it: whole to one that names
+/// assistants by uid (`bots`); to one from before uids, only those it can
+/// name — the ones converted from the collaboration settings, by that id.
+pub fn roster_for_companion(
+    roster: Vec<AssistantRosterEntry>,
+    bots: bool,
+) -> Vec<AssistantRosterEntry> {
+    if bots {
+        return roster;
+    }
+    roster.into_iter().filter(|e| e.id > 0).collect()
+}
+
 /// Longest description quoted per roster line in the tool schema, in
 /// characters: the list rides every session's tool description.
 pub const ROSTER_DESCRIPTION_CAP: usize = 160;
@@ -45,10 +67,16 @@ fn capped(text: &str, cap: usize) -> String {
     out
 }
 
-/// `3: Reviewer [Codex CLI] — reviews diffs` — one roster line, as both the
-/// schema roster and the not-found refusal quote it.
+/// `9f2c…: Reviewer [Codex CLI] — reviews diffs` — one roster line (by its
+/// uid, or by its id from a listener from before uids), as both the schema
+/// roster and the not-found refusal quote it.
 fn roster_line(entry: &AssistantRosterEntry, with_description: bool) -> String {
-    let mut line = format!("{}: {} [{}]", entry.id, entry.name, entry.agent_name());
+    let key = if entry.uid.is_empty() {
+        entry.id.to_string()
+    } else {
+        entry.uid.clone()
+    };
+    let mut line = format!("{key}: {} [{}]", entry.name, entry.agent_name());
     let description = entry.description.trim();
     if with_description && !description.is_empty() {
         line.push_str(" — ");
@@ -57,19 +85,20 @@ fn roster_line(entry: &AssistantRosterEntry, with_description: bool) -> String {
     line
 }
 
-/// The sentence appended to `assistant_id`'s schema description: who could be
-/// delegated to when the session started. A hint only: an assistant created
-/// later can still be used by its id.
+/// The sentence appended to `bot`'s schema description (`assistant_id`'s,
+/// for a listener from before uids): who could be delegated to when the
+/// session started. A hint only: an assistant made later can still be used
+/// by its uid.
 pub fn roster_for_schema(roster: &[AssistantRosterEntry]) -> String {
     if roster.is_empty() {
-        return " No assistants were configured when this session started; use this only \
-                with an id taken from a `codeg://assistant/<number>` link in the user's message."
+        return " No assistants could be delegated to when this session started; use this \
+                only with a uid taken from a `codeg://bot/<uid>` link in the user's message."
             .to_string();
     }
     let lines: Vec<String> = roster.iter().map(|e| roster_line(e, true)).collect();
     format!(
-        " Assistants configured when this session started (id: name [agent] — when to use): {}. \
-         An assistant created later can still be used by its id.",
+        " Assistants when this session started (uid: name [agent] — what it is for): {}. \
+         An assistant made later can still be used by its uid.",
         lines.join("; ")
     )
 }
@@ -86,7 +115,8 @@ pub fn assistant_not_found_message(asked: &str, roster: &[AssistantRosterEntry])
         format!("Usable assistants: {}.", lines.join("; "))
     };
     format!(
-        "No usable assistant {asked}: it does not exist, was deleted, or is disabled. \
-         {available} Do not delegate this to another agent instead — tell the user."
+        "No usable assistant {asked}: it does not exist, was deleted or hidden, or the agent \
+         its work runs on is turned off. {available} Do not delegate this to another agent \
+         instead — tell the user."
     )
 }

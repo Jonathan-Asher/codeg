@@ -223,9 +223,37 @@ async fn deliver(
     app: &AppHandle,
     title: String,
     body: String,
+    route: Option<NotificationRoute>,
+    pending: Option<PendingNotification>,
+) -> Result<(), AppCommandError> {
+    post(app, title, body, route, pending, None)
+        .await
+        .map_err(delivery_failed)
+}
+
+/// Post one system notification from the backend — the page's test send,
+/// and what the assistants tell the owner (1.13), which goes out whether a
+/// window is open or not. `image` is a PNG shown with it where the platform
+/// takes one: macOS beside the text, elsewhere as its icon.
+#[cfg(feature = "tauri-runtime")]
+pub async fn post_system_notification(
+    app: &AppHandle,
+    title: String,
+    body: String,
+    image: Option<std::path::PathBuf>,
+) -> Result<(), String> {
+    post(app, title, body, None, None, image).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+async fn post(
+    app: &AppHandle,
+    title: String,
+    body: String,
     #[allow(unused_variables)] route: Option<NotificationRoute>,
     #[allow(unused_variables)] pending: Option<PendingNotification>,
-) -> Result<(), AppCommandError> {
+    image: Option<std::path::PathBuf>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         // Must precede the send: this is what assigns the bundle id the OS
@@ -246,12 +274,12 @@ async fn deliver(
                 &body,
                 route.as_ref(),
                 pending.as_ref(),
+                image.as_deref(),
             ));
         })
-        .map_err(|err| delivery_failed(err.to_string()))?;
+        .map_err(|err| err.to_string())?;
         rx.await
-            .map_err(|_| delivery_failed("the main thread dropped the notification"))?
-            .map_err(delivery_failed)?;
+            .map_err(|_| String::from("the main thread dropped the notification"))??;
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -261,15 +289,26 @@ async fn deliver(
         // and a click only raises the app the way the platform does on its
         // own.
         use tauri_plugin_notification::NotificationExt;
-        app.notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .show()
-            .map_err(|err| delivery_failed(err.to_string()))?;
+        let mut builder = app.notification().builder().title(title).body(body);
+        if let Some(path) = image {
+            builder = builder.icon(path.to_string_lossy().into_owned());
+        }
+        builder.show().map_err(|err| err.to_string())?;
     }
 
     Ok(())
+}
+
+/// Ask the OS to draw the owner back to codeg: the Dock bounces, the
+/// taskbar entry flashes, until they come.
+#[cfg(feature = "tauri-runtime")]
+pub fn request_attention(app: &AppHandle) {
+    use tauri::Manager;
+    let windows = app.webview_windows();
+    let window = windows.get("main").or_else(|| windows.values().next());
+    if let Some(w) = window {
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
+    }
 }
 
 // ─── Click-to-open ──────────────────────────────────────────────────────────
@@ -764,7 +803,8 @@ mod macos {
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-    use objc2::{class, define_class, msg_send, MainThreadMarker, MainThreadOnly};
+    use objc2::{class, define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::NSImage;
     use objc2_foundation::{
         NSArray, NSDictionary, NSString, NSUserNotification, NSUserNotificationAction,
         NSUserNotificationActivationType, NSUserNotificationCenter,
@@ -1017,6 +1057,7 @@ mod macos {
         body: &str,
         route: Option<&NotificationRoute>,
         pending: Option<&PendingNotification>,
+        image: Option<&std::path::Path>,
     ) -> Result<(), String> {
         let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
         let center = default_center().ok_or("this process has no notification center")?;
@@ -1028,6 +1069,15 @@ mod macos {
         notification.setTitle(Some(&*title));
         notification.setInformativeText(Some(&*body));
         notification.setHasActionButton(false);
+        // Shown beside the text. An unreadable file just goes without.
+        if let Some(path) = image {
+            let path = NSString::from_str(&path.to_string_lossy());
+            if let Some(picture) = NSImage::initWithContentsOfFile(NSImage::alloc(), &path) {
+                // SAFETY: `contentImage` is an `NSImage` property, which
+                // objc2-foundation leaves out because the type is AppKit's.
+                let _: () = unsafe { msg_send![&*notification, setContentImage: &*picture] };
+            }
+        }
         if let Some(route) = route {
             if let Some(id) = notification_group_id(route) {
                 let id = NSString::from_str(&id);

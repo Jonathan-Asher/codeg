@@ -1,13 +1,15 @@
 "use client"
 
-import { memo } from "react"
+import { memo, type ReactNode } from "react"
 import {
+  CalendarDays,
   ChevronRight,
   Download,
   Ellipsis,
   FolderGit2,
   FolderOpenDot,
   LayersPlus,
+  List,
   SquarePen,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -22,6 +24,7 @@ import {
 import {
   SIDEBAR_RECENT_FILTERS,
   type SidebarRecentFilter,
+  type SidebarRecentGroupingMode,
   type SidebarRowSection,
 } from "@/lib/sidebar-view-mode-storage"
 import { cn } from "@/lib/utils"
@@ -55,7 +58,11 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
   attentionCount = 0,
   recentFilter,
   onRecentFilterChange,
+  recentGroupingMode,
+  onRecentGroupingModeChange,
   topGap = false,
+  trailing,
+  labelBadge,
 }: {
   section: SidebarRowSection
   expanded: boolean
@@ -112,6 +119,8 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
    */
   recentFilter?: SidebarRecentFilter
   onRecentFilterChange?: (filter: SidebarRecentFilter) => void
+  recentGroupingMode?: SidebarRecentGroupingMode
+  onRecentGroupingModeChange?: (mode: SidebarRecentGroupingMode) => void
   /**
    * Adds breathing room above the header so the "Folders" section reads as
    * visually separated from the "Pinned" section above it. Implemented as
@@ -120,6 +129,12 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
    * accounted for instead of overlapping the previous row.
    */
   topGap?: boolean
+  /** The assistants section's own right-edge actions (its filter, [+]),
+   *  drawn by the assistants' own code in the head's button look. */
+  trailing?: (buttonClassName: string) => ReactNode
+  /** Beside the title: the assistants' "waiting on you" badge while the
+   *  section is folded. */
+  labelBadge?: ReactNode
 }) {
   const t = useTranslations("Folder.sidebar")
   // Tooltips/aria-labels for the folders-section actions reuse the existing
@@ -130,13 +145,15 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
   const label =
     section === "pinned"
       ? t("sectionPinned")
-      : section === "chats"
-        ? t("sectionChats")
-        : section === "recent"
-          ? t("sectionRecent")
-          : section === "archived"
-            ? t("sectionArchived")
-            : t("sectionFolders")
+      : section === "assistants"
+        ? t("sectionAssistants")
+        : section === "chats"
+          ? t("sectionChats")
+          : section === "recent"
+            ? t("sectionRecent")
+            : section === "archived"
+              ? t("sectionArchived")
+              : t("sectionFolders")
   // "Recent" gets the same right-edge affordance as "Chats": it is a section
   // people scan to resume work, so "start a new one" belongs at its head too.
   // The label differs — Chats starts a folderless chat, Recent starts a
@@ -145,6 +162,10 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
     (section === "chats" || section === "recent") && onNewChat != null
   const newChatLabel =
     section === "recent" ? t("newConversation") : t("newChatAction")
+  const showRecentGrouping =
+    section === "recent" &&
+    recentGroupingMode != null &&
+    onRecentGroupingModeChange != null
   const showRecentFilter =
     section === "recent" && recentFilter != null && onRecentFilterChange != null
   const recentFilterOptionLabel = (filter: SidebarRecentFilter) =>
@@ -217,6 +238,7 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
           )}
         >
           <span className="text-[0.875rem] font-normal">{label}</span>
+          {labelBadge}
           <AttentionCountBadge
             count={attentionCount}
             label={t("attentionCountBadge", { count: attentionCount })}
@@ -251,8 +273,36 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
             )}
           />
         </button>
-        {(showNewChat || showRecentFilter) && (
+        {(showNewChat || showRecentFilter || showRecentGrouping) && (
           <div className="absolute top-1/2 right-[0.375rem] flex -translate-y-1/2 items-center gap-px">
+            {showRecentGrouping && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onRecentGroupingModeChange(
+                    recentGroupingMode === "time" ? "flat" : "time"
+                  )
+                }}
+                title={
+                  recentGroupingMode === "time"
+                    ? t("recentGroupingModeFlat")
+                    : t("recentGroupingModeTime")
+                }
+                aria-label={
+                  recentGroupingMode === "time"
+                    ? t("recentGroupingModeFlat")
+                    : t("recentGroupingModeTime")
+                }
+                className={actionButtonClassName}
+              >
+                {recentGroupingMode === "time" ? (
+                  <CalendarDays className="h-[0.875rem] w-[0.875rem]" />
+                ) : (
+                  <List className="h-[0.875rem] w-[0.875rem]" />
+                )}
+              </button>
+            )}
             {showRecentFilter && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -320,6 +370,11 @@ export const SidebarSectionHeader = memo(function SidebarSectionHeader({
                 <SquarePen className="h-[0.875rem] w-[0.875rem]" />
               </button>
             )}
+          </div>
+        )}
+        {trailing != null && (
+          <div className="absolute top-1/2 right-[0.375rem] flex -translate-y-1/2 items-center gap-px">
+            {trailing(actionButtonClassName)}
           </div>
         )}
         {showFolderActions && (

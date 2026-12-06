@@ -434,6 +434,67 @@ describe("SidebarConversationCard running badge", () => {
   })
 })
 
+// The row's waiting mark is the attention badge fed by the attention store
+// (see "waiting-on-you indicator" below), not an `awaiting` prop. Its place
+// among the row's other states:
+describe("SidebarConversationCard waiting mark among the row's states", () => {
+  afterEach(() => {
+    cleanup()
+    __resetConversationAttentionForTests()
+  })
+
+  function renderCard(c: DbConversationSummary) {
+    return renderWithIntl(
+      <SidebarConversationCard
+        conversation={c}
+        isSelected={false}
+        timeLabel="5m"
+        onSelect={onSelect}
+        onDoubleClick={onDoubleClick}
+        onRename={onRename}
+        onDelete={onDelete}
+        onStatusChange={onStatusChange}
+      />
+    )
+  }
+
+  it("outranks a cancelled status, which says nothing useful here", () => {
+    act(() => {
+      useConversationAttentionStore.setState({
+        byConversationId: new Map([[5, "permission"]]),
+      })
+    })
+    const view = renderCard({ ...conv(5), status: "cancelled" })
+    expect(view.getByTestId("conversation-attention-badge")).toHaveAttribute(
+      "data-attention",
+      "permission"
+    )
+    expect(view.queryByTitle("Cancelled")).toBeNull()
+  })
+
+  it("stays put on a sub-session, which has no quick actions to swap in", () => {
+    act(() => {
+      useConversationAttentionStore.setState({
+        byConversationId: new Map([[6, "question"]]),
+      })
+    })
+    const child: DbConversationSummary = {
+      ...conv(6),
+      kind: "delegate",
+      parent_id: 1,
+      status: "in_progress",
+    }
+    const view = renderCard(child)
+    const slot = view.getByTestId("conversation-attention-badge").parentElement!
+    expect(slot.className).not.toContain("group-hover:hidden")
+  })
+
+  it("leaves a session nobody waits on without a mark", () => {
+    const { container } = renderCard({ ...conv(4), status: "in_progress" })
+    expect(container.querySelector("[data-attention]")).toBeNull()
+  })
+})
+
 // The hover-reveal icon buttons live in the row's right slot as siblings of the
 // clickable row button (never nested). They carry only an aria-label (icon, no
 // text), so getByLabelText addresses them unambiguously — distinct from the

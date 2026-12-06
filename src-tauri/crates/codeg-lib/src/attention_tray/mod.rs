@@ -194,7 +194,7 @@ async fn run(
         if !update.is_empty() {
             crate::commands::windows::show_tray_attention(&app, &view, &update);
         }
-        let badge = view.badge();
+        let badge = crate::commands::windows::dock_badge_with_assistants(view.badge());
         if badge_shown != Some(badge) && set_dock_badge(&app, badge) {
             badge_shown = Some(badge);
         }

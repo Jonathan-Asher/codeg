@@ -4,6 +4,7 @@ import {
   modelListGroups,
   type ModelOptionGroup,
 } from "@/lib/model-config-groups"
+import { modelEffortRanges } from "@/lib/model-effort-range"
 import {
   agentShowsModelProvider,
   formatProviderModel,
@@ -76,6 +77,10 @@ export interface SessionChoiceSetting extends SessionSettingBase {
    *  several providers (`providerPanes`): it is then picked provider first.
    *  `null` keeps the one list. */
   providerPanes: ProviderPane[] | null
+  /** The model selector only: each model's reasoning-effort range, by value,
+   *  shown beside its row — `null` when there is nothing to tell the models
+   *  apart by (see {@link modelEffortRanges}). */
+  effortRanges: ReadonlyMap<string, string> | null
 }
 
 /** An on/off setting: a boolean config option, or a two-value on/off select. */
@@ -138,7 +143,8 @@ function rankOf(
 
 function configOptionSetting(
   option: SessionConfigOptionInfo,
-  agentType: AgentType | null
+  agentType: AgentType | null,
+  effortOption: SessionConfigOptionInfo | null
 ): SessionSetting | null {
   const base = {
     key: `config:${option.id}`,
@@ -204,6 +210,9 @@ function configOptionSetting(
     searchable,
     providerPanes:
       searchable && isModelConfigOption(option) ? providerPanes(groups) : null,
+    effortRanges: isModelConfigOption(option)
+      ? modelEffortRanges(option, effortOption)
+      : null,
     summary:
       isModelConfigOption(option) || !isDefaultValue(currentValue)
         ? modelLabel
@@ -238,6 +247,7 @@ function legacyModeSetting(
     recommendedValue: null,
     searchable: isList && options.length > SESSION_SETTING_SEARCH_THRESHOLD,
     providerPanes: null,
+    effortRanges: null,
     summary: isDefaultValue(currentModeId) ? null : currentLabel,
   }
 }
@@ -263,8 +273,11 @@ export function buildSessionSettings({
   agentType = null,
 }: BuildSessionSettingsInput): SessionSetting[] {
   const ranked: { setting: SessionSetting; rank: number; index: number }[] = []
+  // Names the levels in the model list's effort ranges.
+  const effortOption =
+    configOptions.find((option) => option.category === "thought_level") ?? null
   configOptions.forEach((option, index) => {
-    const setting = configOptionSetting(option, agentType)
+    const setting = configOptionSetting(option, agentType, effortOption)
     if (setting) ranked.push({ setting, rank: rankOf(setting, option), index })
   })
   if (modes.length > 0 && currentModeId) {

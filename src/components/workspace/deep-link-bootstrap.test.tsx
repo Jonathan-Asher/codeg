@@ -15,7 +15,10 @@ import {
 
 let tabs: { tabsHydrated: boolean; openTab: Mock }
 
-const h = vi.hoisted(() => ({ toastError: vi.fn() }))
+const h = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  openConversations: vi.fn(),
+}))
 
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/contexts/tab-context", () => ({
@@ -45,6 +48,9 @@ vi.mock("@/lib/open-session-in-space", () => ({
   SPACES_LIST_WAIT_MS: 4000,
   openSessionInItsSpace: inSpace.open,
 }))
+vi.mock("@/contexts/workbench-route-context", () => ({
+  useOptionalWorkbenchRoute: () => ({ openConversations: h.openConversations }),
+}))
 
 import { DeepLinkBootstrap } from "./deep-link-bootstrap"
 
@@ -57,6 +63,7 @@ const CONVERSATION = {
 describe("DeepLinkBootstrap", () => {
   beforeEach(() => {
     h.toastError.mockReset()
+    h.openConversations.mockReset()
     window.history.replaceState(
       {},
       "",
@@ -97,6 +104,12 @@ describe("DeepLinkBootstrap", () => {
     await waitFor(() =>
       expect(tabs.openTab).toHaveBeenCalledWith(7, 42, "grok", true)
     )
+    // The conversations are shown for it, first: the tab it opens may be
+    // the one already active under the assistants page the window opened on.
+    expect(h.openConversations).toHaveBeenCalledTimes(1)
+    expect(h.openConversations.mock.invocationCallOrder[0]).toBeLessThan(
+      tabs.openTab.mock.invocationCallOrder[0]
+    )
     expect(h.toastError).not.toHaveBeenCalled()
     await waitFor(() => expect(window.location.search).toBe(""))
   })
@@ -113,6 +126,7 @@ describe("DeepLinkBootstrap", () => {
 
     await waitFor(() => expect(h.toastError).toHaveBeenCalled())
     expect(tabs.openTab).not.toHaveBeenCalled()
+    expect(h.openConversations).not.toHaveBeenCalled()
   })
 
   // The conversation list is global, but `addFolderToWorkspaceById` awaits a

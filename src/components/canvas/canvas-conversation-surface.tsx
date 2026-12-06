@@ -12,6 +12,7 @@ import { useTranslations } from "next-intl"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
+import type { ComposerInjectContent } from "@/components/chat/message-input"
 import {
   MessageListView,
   type LiveRunsSource,
@@ -148,6 +149,25 @@ interface CanvasConversationSurfaceProps {
    */
   onConversationCreated?: (conversationId: number, folderId: number) => void
   /**
+   * Replaces how a `kind: "folder"` draft creates its row on the first send
+   * (`createConversation` otherwise) — the ask drawer creates an ask
+   * conversation linked to its main one. Resolves to the new row and the folder
+   * it landed in.
+   */
+  createDraftConversation?: (
+    agentType: AgentType,
+    title: string | undefined
+  ) => Promise<{ conversationId: number; folderId: number }>
+  /**
+   * A message to send on its own as soon as the connection is ready — the
+   * first message of an ask written before this surface existed. Sent once;
+   * `onInitialSendConsumed` fires when it has been handed over (sent, or put
+   * back into the composer because the connection failed). MUST stay the same
+   * object until then.
+   */
+  initialSend?: { draft: PromptDraft; modeId: string | null } | null
+  onInitialSendConsumed?: () => void
+  /**
    * True while the first send is minting the conversation row. The draft card
    * hides its discard button for that window — the row and the prompt are
    * already in flight and cannot be recalled.
@@ -163,6 +183,10 @@ interface CanvasConversationSurfaceProps {
    * instead — every card showed that tab's folder and switching moved that tab.
    */
   folderPickerOverride?: ConversationFolderPickerOverride
+  /** The surface is the ask drawer's: a check's "how it was checked" opens
+   *  in that drawer too (`MessageListView.checksOpenInDrawer`). A canvas card
+   *  has no drawer beside it and opens a tab. */
+  checksOpenInDrawer?: boolean
   /** Focus/priority hint for the connection lifecycle and the transcript. */
   isActive?: boolean
   className?: string
@@ -221,9 +245,13 @@ export function CanvasConversationSurface({
   onAgentTypeChange,
   draftTarget,
   onConversationCreated,
+  createDraftConversation,
+  initialSend,
+  onInitialSendConsumed,
   onCreatingChange,
   onSaveSelectionAsNote,
   folderPickerOverride,
+  checksOpenInDrawer = false,
   isActive = true,
   className,
 }: CanvasConversationSurfaceProps) {
@@ -308,11 +336,31 @@ export function CanvasConversationSurface({
     )
   }, [contextKey, conversationId, effectiveConversationId, migrateConversation])
 
-  // A new card starts from the agent's last saved mode; an existing
-  // conversation follows its own session's mode, which the backend restores
-  // per conversation (see conversation-detail-panel's `modeId` seed).
+  // Drafts only (codeg#1179): a persisted conversation keeps no local mode
+  // pick — its composer reads the connection's recorded pick, else the mode
+  // the backend restored from the conversation's own stored selection.
   const [modeId, setModeId] = useState<string | null>(() =>
     conversationId != null ? null : getSavedModeId(agentType)
+  )
+  // A draft card switching agents re-seeds from the new agent's default, as
+  // the tab view does: a mode id both agents share must not carry over.
+  const seededAgentRef = useRef(agentType)
+  useEffect(() => {
+    if (seededAgentRef.current === agentType) return
+    seededAgentRef.current = agentType
+    if (conversationId != null) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- re-seeds the draft's mode when its agent changes
+    setModeId(getSavedModeId(agentType))
+  }, [agentType, conversationId])
+  // Sends handed back to the composer, which cleared itself as each went out
+  // (see the bounce handler in `handleSend`). Oldest first, offered one at a
+  // time: a second can bounce before the composer has taken the first.
+  const [composerHandBacks, setComposerHandBacks] = useState<
+    ComposerInjectContent[]
+  >([])
+  const handleComposerHandBackConsumed = useCallback(
+    () => setComposerHandBacks((pending) => pending.slice(1)),
+    []
   )
   const [sendSignal, setSendSignal] = useState(0)
   const creatingRef = useRef(false)
@@ -369,7 +417,11 @@ export function CanvasConversationSurface({
       ? (s.conversations.find((c) => c.id === dbConversationId) ?? null)
       : null
   )
-  const boundFolderId = summary?.folder_id ?? null
+  // A row the workspace list doesn't carry (an ask conversation) still knows
+  // its folder through `draftTarget`.
+  const boundFolderId =
+    summary?.folder_id ??
+    (draftTarget?.kind === "folder" ? draftTarget.folderId : null)
   const folderPath = useAppWorkspaceStore((s) => {
     const id =
       boundFolderId ??
@@ -648,8 +700,47 @@ export function CanvasConversationSurface({
   }, [completeTurn, connStatus, effectiveConversationId, syncTurnMetadata])
   useEffect(() => () => syncCancelRef.current?.(), [])
 
+  // For the first send's draft → persisted hand-over and the pick handlers
+  // (read inside async continuations).
+  const draftModeIdRef = useRef(modeId)
+  const appliedModeIdRef = useRef(displayModes?.current_mode_id ?? null)
+  const connRef = useRef(conn)
+  useEffect(() => {
+    draftModeIdRef.current = modeId
+    appliedModeIdRef.current = displayModes?.current_mode_id ?? null
+    connRef.current = conn
+  })
+  // Whether a pick here is still a DRAFT's — the only picks that write the
+  // new-conversation default (codeg#1179): no row yet and none being created.
+  const isDraftForDefaults = useCallback(
+    () => dbConversationIdRef.current == null && !creatingRef.current,
+    []
+  )
+  const handleConfigOptionChange = useCallback(
+    (configId: string, valueId: string) => {
+      if (connRef.current.selectorsLocked) return
+      handleSetConfigOption(configId, valueId, {
+        saveAsDefault: isDraftForDefaults(),
+      })
+    },
+    [handleSetConfigOption, isDraftForDefaults]
+  )
+
   const handleModeChange = useCallback(
     (nextModeId: string) => {
+      if (connRef.current.selectorsLocked) return
+      if (!isDraftForDefaults()) {
+        // An existing conversation: record the pick on its connection (the
+        // backend persists it on the row); the send applies it. Never the
+        // new-conversation default.
+        connRef.current.setComposerMode(nextModeId).catch((e: unknown) => {
+          // An older server without the composer record: keep the pick
+          // locally, as before — the send applies it.
+          console.error("[canvas] setComposerMode:", e)
+          setModeId(nextModeId)
+        })
+        return
+      }
       setModeId(nextModeId)
       // The preference stores the whole mode SHAPE, not just the id, so it can
       // be shipped to the backend at connect time. `displayModes` is the
@@ -662,7 +753,7 @@ export function CanvasConversationSurface({
         })
       }
     },
-    [agentType, displayModes]
+    [agentType, displayModes, isDraftForDefaults]
   )
 
   // Messages sent while the agent is busy wait here, above the composer, and
@@ -826,6 +917,11 @@ export function CanvasConversationSurface({
       if (!draftTarget) return
       creatingRef.current = true
       setCreating(true)
+      // Lock the selectors for the whole first-send attempt (codeg#1179); one
+      // `finally` releases it on every exit. Keyed by contextKey, so it
+      // survives the card being replaced once the row exists.
+      const firstSendLock = connRef.current.beginFirstSend()
+      let handOver: Promise<unknown> | null = null
       void (async () => {
         try {
           const title = promptDraftTitleSeed(
@@ -845,6 +941,13 @@ export function CanvasConversationSurface({
             // Seed the hidden chat folder so the card's cwd resolves on the
             // next render without waiting for a workspace refresh.
             upsertFolder(res.folder)
+          } else if (createDraftConversation) {
+            const created = await createDraftConversation(
+              agentType,
+              title || undefined
+            )
+            newId = created.conversationId
+            sendFolderId = created.folderId
           } else {
             newId = await createConversation(
               draftTarget.folderId,
@@ -854,12 +957,30 @@ export function CanvasConversationSurface({
             sendFolderId = draftTarget.folderId
           }
           dbConversationIdRef.current = newId
+          // Draft → persisted: hand the draft's mode pick to the connection's
+          // composer record in the same step that publishes the row id.
+          {
+            const pick = draftModeIdRef.current
+            if (!pick || pick === appliedModeIdRef.current) {
+              // Nothing pending: follow the connection from here.
+              setModeId(null)
+            } else {
+              handOver = connRef.current
+                .setComposerMode(pick, { initial: true })
+                // Recorded or vetoed: the connection's record rules now; an
+                // older server keeps the local pick (the send applies it).
+                .then(() => setModeId(null))
+                .catch((e: unknown) =>
+                  console.error("[canvas] composer hand-over:", e)
+                )
+            }
+          }
           setExternalId(effectiveConversationId, connSessionId ?? null)
           setDbConversationId(effectiveConversationId, newId)
           setCreatedConversationId(newId)
           refreshConversations()
           onConversationCreated?.(newId, sendFolderId)
-          lifecycleSend(draft, selectedModeIdArg, {
+          await lifecycleSend(draft, selectedModeIdArg, {
             folderId: sendFolderId,
             conversationId: newId,
             clientMessageId,
@@ -890,6 +1011,8 @@ export function CanvasConversationSurface({
         } finally {
           creatingRef.current = false
           setCreating(false)
+          if (handOver) await handOver
+          connRef.current.releaseFirstSend(firstSendLock)
         }
       })()
     },
@@ -899,6 +1022,7 @@ export function CanvasConversationSurface({
       boundFolderId,
       connSessionId,
       contextKey,
+      createDraftConversation,
       draftTarget,
       effectiveConversationId,
       lifecycleSend,
@@ -1175,16 +1299,70 @@ export function CanvasConversationSurface({
     () => displayConfigOptions ?? [],
     [displayConfigOptions]
   )
+  // A persisted conversation follows the backend's record of the composer's
+  // pending pick; a draft its local pick (codeg#1179).
+  const composerPick =
+    createdConversationId != null || conversationId != null
+      ? connIsForOtherAgent
+        ? null
+        : (conn.composerModeId ?? modeId)
+      : modeId
   const selectedModeId = useMemo(() => {
     if (connectionModes.length === 0) return null
-    if (modeId && connectionModes.some((mode) => mode.id === modeId)) {
-      return modeId
+    if (
+      composerPick &&
+      connectionModes.some((mode) => mode.id === composerPick)
+    ) {
+      return composerPick
     }
     return displayModes?.current_mode_id ?? connectionModes[0]?.id ?? null
-  }, [displayModes, connectionModes, modeId])
+  }, [displayModes, connectionModes, composerPick])
   useEffect(() => {
     selectedModeIdRef.current = selectedModeId
   }, [selectedModeId])
+
+  // The initial message goes out under the same readiness rule the tab view's
+  // queue flush uses: connected, to THIS agent, at THIS cwd — a connection still
+  // settling onto either would take the message to the wrong place. A
+  // connection that fails instead hands the message back to the composer, so
+  // it is never silently lost. A draft's session also holds the picks made
+  // before it was ready (`presetsPending`) before the message goes.
+  const initialSendRef = useRef(initialSend)
+  const initialSendDoneRef = useRef(false)
+  useEffect(() => {
+    const pending = initialSendRef.current
+    if (!pending || initialSendDoneRef.current) return
+    if (connStatus === "error") {
+      initialSendDoneRef.current = true
+      setComposerHandBacks((queued) => [
+        ...queued,
+        { handBack: pending.draft.blocks },
+      ])
+      onInitialSendConsumed?.()
+      return
+    }
+    if (!cardConnectionReady || selectorsLoading || presetsPending) return
+    initialSendDoneRef.current = true
+    onInitialSendConsumed?.()
+    // Same rule as the composer's own send: a standalone mode applies only
+    // where the agent has no config options — where it does, its mode is one
+    // of them, already set at connect, and a (legacy) saved mode id pushed on
+    // top would override the mode the message was written for.
+    handleSend(
+      pending.draft,
+      pending.modeId ??
+        (connectionConfigOptions.length === 0 ? selectedModeId : null)
+    )
+  }, [
+    connStatus,
+    cardConnectionReady,
+    connectionConfigOptions.length,
+    handleSend,
+    onInitialSendConsumed,
+    presetsPending,
+    selectedModeId,
+    selectorsLoading,
+  ])
 
   // Arrow-key history source, read lazily on the first Up/Down (see
   // `MessageInput.getSentHistory`) so streaming tokens cost nothing here.
@@ -1246,7 +1424,7 @@ export function CanvasConversationSurface({
           selectorsAwaitConnection={selectorsAwaitConnection}
           selectedModeId={selectedModeId}
           onModeChange={handleModeChange}
-          onConfigOptionChange={handleSetConfigOption}
+          onConfigOptionChange={handleConfigOptionChange}
           agentType={agentType}
           availableCommands={connectionCommands ?? []}
           promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
@@ -1284,6 +1462,8 @@ export function CanvasConversationSurface({
           isEditingQueueItem={mqEditingItemId != null}
           onSaveQueueEdit={handleSaveQueueEdit}
           onCancelQueueEdit={mqCancelEditing}
+          injectContent={composerHandBacks[0] ?? null}
+          onInjectConsumed={handleComposerHandBackConsumed}
         >
           {isDraft && onAgentTypeChange && (
             <div className="flex shrink-0 justify-center border-b border-border/60 px-3 py-2">
@@ -1318,6 +1498,7 @@ export function CanvasConversationSurface({
             acpLoadError={acpLoadError}
             hideEmptyState={isDraft}
             onSaveNoteSelection={onSaveSelectionAsNote}
+            checksOpenInDrawer={checksOpenInDrawer}
             liveRuns={liveRuns}
           />
         </ConversationShell>

@@ -13,7 +13,7 @@ impl MigrationTrait for Migration {
         // (and once when a session first attaches), read by `acp_connect` when
         // it resumes the session, so every conversation reopens with its OWN
         // selectors instead of the last pick made in any conversation of the
-        // same agent (see `conversation_service::ConversationSelectorState`).
+        // same agent (see `models::ConversationSelection`).
         //
         // Nullable with no default: NULL is "nothing recorded yet", which is
         // true of every existing row. Such a row keeps the old behaviour on its

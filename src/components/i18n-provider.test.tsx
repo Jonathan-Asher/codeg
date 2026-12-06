@@ -34,7 +34,7 @@ function Probe() {
 
 function renderProvider() {
   return render(
-    <AppI18nProvider initialLocale="en" initialMessages={enMessages}>
+    <AppI18nProvider initialLocale="en">
       <Probe />
     </AppI18nProvider>
   )

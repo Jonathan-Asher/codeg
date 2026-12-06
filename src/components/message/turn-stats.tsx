@@ -9,6 +9,7 @@ import {
   CopyIcon,
   ListTodo,
   Loader2,
+  ShieldCheck,
   Split,
 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
@@ -60,6 +61,9 @@ interface TurnStatsProps {
   /** Names this reply to the read-aloud player. Undefined hides "Read
    * aloud" — the surface has no stable id for the reply. */
   readAloudId?: string
+  /** "Is this right?" (10.3): have the assistant check this reply. Undefined
+   *  hides it — nobody to ask, or nothing stored to check. */
+  onCheck?: () => void
 }
 
 const iconButtonClass =
@@ -79,6 +83,7 @@ export function TurnStats({
   forkDisabledReason = "busy",
   forkTurnId,
   readAloudId,
+  onCheck,
 }: TurnStatsProps) {
   const locale = useLocale()
   const t = useTranslations("Folder.chat.messageList")
@@ -96,6 +101,7 @@ export function TurnStats({
     forkTarget !== null && pendingActions.pendingTargets.has(forkTarget)
   const forkInert = !forkWaiting && (forkDisabled || forkingTurnId !== null)
   const tTasks = useTranslations("Tasks")
+  const tCheck = useTranslations("MessageCheck")
   const scroll = useMessageScroll()
   const chatAnimations = useChatAnimationsEnabled()
   const modelLabel = useModelLabel()
@@ -265,6 +271,22 @@ export function TurnStats({
             <TooltipContent side="top">
               {tTasks("createFromMessage")}
             </TooltipContent>
+          </Tooltip>
+        )}
+        {hasCopy && onCheck && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={onCheck}
+                className={iconButtonClass}
+                aria-label={tCheck("action")}
+                data-check-message
+              >
+                <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">{tCheck("action")}</TooltipContent>
           </Tooltip>
         )}
         {onForkFromHere && (

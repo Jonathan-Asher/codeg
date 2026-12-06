@@ -59,7 +59,7 @@ use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AttachPhase, ConnectionStatus, PromptInputBlock};
 use crate::app_error::AppCommandError;
 use crate::commands::acp::{
-    build_session_runtime_env, resolve_connect_selector_prefs, verify_agent_installed,
+    build_session_runtime_env, resolve_connect_selection, verify_agent_installed,
 };
 use crate::db::entities::conversation::ConversationAutoResumeReason;
 use crate::db::service::conversation_service::AutoResumeCandidate;
@@ -763,9 +763,12 @@ pub(crate) async fn reopen_conversation(
     verify_agent_installed(agent_type)
         .await
         .map_err(|e| e.to_string())?;
-    let (mode_id, config_values) = resolve_connect_selector_prefs(
+    // The conversation's own selection, as a connect resolves it.
+    let selection = resolve_connect_selection(
         &db.conn,
+        manager,
         agent_type,
+        Some(target.conversation_id),
         Some(session_id.as_str()),
         None,
         BTreeMap::new(),
@@ -794,11 +797,21 @@ pub(crate) async fn reopen_conversation(
             runtime_env,
             owner_label.to_string(),
             emitter.clone(),
-            mode_id,
-            config_values,
+            selection.mode_id.clone(),
+            selection.config_values.clone(),
         )
         .await
         .map_err(|e| e.to_string())?;
+    // From now on the connection writes the conversation's selection (see
+    // `acp::selection`); a tab's shared connection already does.
+    if let Some(row_id) = selection.row_id {
+        if let Err(e) = manager
+            .bind_selection_conversation(&conn_id, row_id, selection.composer_mode_id.clone())
+            .await
+        {
+            tracing::debug!("[auto-resume] could not bind connection {conn_id} to {row_id}: {e}");
+        }
+    }
 
     let phase = manager.wait_until_attached(&conn_id, ATTACH_TIMEOUT).await;
     let failure = match phase {

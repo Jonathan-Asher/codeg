@@ -34,9 +34,9 @@ const MAX_TPS = 999.9
  */
 export function useTokenOutputSpeed(
   message: LiveMessage,
-  /** Nobody sees the reading (a background tab): keep measuring, so the
-   *  rate stays true, but publish nothing — each published sample is a
-   *  render. The next sample after it unpauses publishes again. */
+  /** Nobody sees the reading (a background tab, a covered workspace, a
+   *  minimized window): the sampler stops, so nothing renders and no timer
+   *  runs; on resume it re-seeds from the text as it is then. */
   paused = false
 ): number | null {
   const [tps, setTps] = useState<number | null>(null)
@@ -46,13 +46,12 @@ export function useTokenOutputSpeed(
   // during render); being one commit behind costs at most a frame, which the
   // cumulative counts absorb on the next sample anyway.
   const messageRef = useRef(message)
-  const pausedRef = useRef(paused)
   useEffect(() => {
     messageRef.current = message
-    pausedRef.current = paused
   })
 
   useEffect(() => {
+    if (paused) return
     const counts = new TokenCountAccumulator()
     const tracker = new TokenSpeedTracker()
     let messageId: string | null = null
@@ -123,12 +122,12 @@ export function useTokenOutputSpeed(
       // `null` is "still seeding / warming up", not "zero" — hold the last
       // reading rather than blinking out.
       const rate = tracker.observe(total, now)
-      if (rate == null || pausedRef.current) return
+      if (rate == null) return
       setTps(Math.min(Math.max(rate, 0), MAX_TPS))
     }, SAMPLE_MS)
 
     return () => clearInterval(timer)
-  }, [])
+  }, [paused])
 
   return tps
 }

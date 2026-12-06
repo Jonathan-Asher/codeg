@@ -135,28 +135,29 @@ function AssistantText({
 }
 
 /**
- * How the prose being written arrives: a word at a time, each fading in
+ * How the prose being written arrives: a word at a time — and in Chinese or
+ * Japanese, which have no spaces, a character at a time — each fading in
  * (globals.css, `[data-word-fade]`), a chunk's words one after another so a
  * burst of text flows in rather than landing at once. Streamdown wraps each
- * new word in a span and spaces their delays; the fade itself is ours, a
- * transition from `@starting-style`, which a later render cannot cut short the
- * way it re-times Streamdown's own keyframes.
+ * new word in a span and spaces their delays (its word split breaks at every
+ * Han, kana or full-width character, so a run of Chinese still fades
+ * character by character); the fade itself is ours, a transition from
+ * `@starting-style`, which a later render cannot cut short the way it re-times
+ * Streamdown's own keyframes.
  *
- * By word, not by character: every wrapped piece is a transition of its own,
- * and by character a streaming reply kept three hundred of them running at
- * once — a third of a core in the engine, for a difference nobody reads.
- * Chinese and Japanese still fade a character at a time: Streamdown's word
- * splitter cuts a run of Han, Hiragana or Katakana into its characters, so a
- * reply without spaces fades just as it did.
+ * Not a span per character in every language: every span of the block being
+ * written is drawn again on each update, and per character a reply streaming
+ * in English held about three times the elements — on a machine a quarter as
+ * fast, the difference between 49 and 57 frames a second.
  */
-const LIVE_TEXT_ANIMATION = { sep: "word", stagger: 8 } as const
+export const LIVE_TEXT_ANIMATION = { sep: "word", stagger: 8 } as const
 
 /**
- * Arms the fade a frame after the text mounts, so only characters that arrive
+ * Arms the fade a frame after the text mounts, so only words that arrive
  * after that fade in. Text that mounts already written — the prose being
  * written, remounted as it moves onto or off the rail, or brought back by the
  * virtual list — stays as it is instead of fading in all over again. (A
- * starting style applies to an element's first style only: the characters
+ * starting style applies to an element's first style only: the words
  * already there were styled before the fade was armed.)
  */
 function useFadeArmed(fade: boolean): boolean {
@@ -324,6 +325,7 @@ function renderPart(
           revisedPrompt={part.revisedPrompt}
           image={part.image}
           status={part.status}
+          outputText={part.outputText}
         />
       )
     case "turn-error":

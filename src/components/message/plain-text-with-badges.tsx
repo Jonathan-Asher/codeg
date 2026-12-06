@@ -44,7 +44,7 @@ const TextRun = memo(function TextRun({ text }: { text: string }) {
           ) : segment.attrs.refType === "session" ? (
             <SessionReferenceLink key={index} data={segment.attrs} />
           ) : (
-            <ReferenceBadge key={index} data={segment.attrs} />
+            <ReferenceBadge key={index} data={segment.attrs} openable />
           )
         ) : (
           <span key={index}>{segment.text}</span>

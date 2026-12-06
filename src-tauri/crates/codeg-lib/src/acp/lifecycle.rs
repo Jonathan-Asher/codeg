@@ -23,6 +23,7 @@ use crate::acp::delegation::types::{DelegationError, DelegationOutcome, Delegati
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{SessionState, TurnStatusWriter};
+use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
 use crate::db::entities::conversation::ConversationStatus;
 use crate::db::error::DbError;
@@ -39,8 +40,9 @@ use tokio::sync::RwLock;
 /// SQLite stall without forcing the dispatcher to block on `send`.
 /// (SessionStarted, TurnComplete, ConversationLinked, NativeSessionTitle,
 /// TranscriptRolledOver, ToolApproval, Prompting, Disconnected, Error, and the
-/// selector events SelectorsReady / ModeChanged / SessionConfigOptions, which
-/// only fire when a selector actually changes — plus at most one throttled
+/// selector events the conversation's stored selection follows — SessionModes,
+/// ModeChanged, SessionConfigOptions, SelectorsReady, ComposerModeChanged —
+/// which arrive per establishment or per pick — plus at most one throttled
 /// turn-activity heartbeat per [`TURN_ACTIVITY_BUMP_INTERVAL`].) `ToolApproval`
 /// is one per answered permission card, so it is paced by a person.
 const WORKER_QUEUE_CAPACITY: usize = 64;
@@ -137,6 +139,11 @@ fn is_lifecycle_relevant(event: &AcpEvent) -> bool {
         AcpEvent::SessionStarted { .. }
             | AcpEvent::TurnComplete { .. }
             | AcpEvent::ConversationLinked { .. }
+            | AcpEvent::SessionModes { .. }
+            | AcpEvent::ModeChanged { .. }
+            | AcpEvent::SessionConfigOptions { .. }
+            | AcpEvent::SelectorsReady
+            | AcpEvent::ComposerModeChanged { .. }
             | AcpEvent::NativeSessionTitle { .. }
             | AcpEvent::TranscriptRolledOver { .. }
             | AcpEvent::ToolApproval { .. }
@@ -149,13 +156,6 @@ fn is_lifecycle_relevant(event: &AcpEvent) -> bool {
                 status: ConnectionStatus::Prompting
             }
             | AcpEvent::Error { .. }
-            // The conversation's selector record (see `record_selector_state`):
-            // once when establishment settles, then on every confirmed change.
-            // A handful per session — a user picking a selector, or the agent
-            // pushing one — never per token.
-            | AcpEvent::SelectorsReady
-            | AcpEvent::ModeChanged { .. }
-            | AcpEvent::SessionConfigOptions { .. }
             // A turn codeg did not send showed up in the transcript: once per
             // new turn (the watcher reports each one once), never per poll.
             | AcpEvent::BackgroundActivity {
@@ -230,6 +230,22 @@ struct CachedConn {
     emitter: EventEmitter,
 }
 
+/// A connection's `(state, emitter)`, as the manager hands them out.
+type ConnHandle = (Arc<RwLock<SessionState>>, EventEmitter);
+
+/// The connection's handle from the manager while it is still registered
+/// (`true`), else the one its worker kept from an earlier event (`false`).
+async fn live_or_known(
+    manager: &ConnectionManager,
+    connection_id: &str,
+    known: Option<&ConnHandle>,
+) -> Option<(ConnHandle, bool)> {
+    match manager.get_state_and_emitter(connection_id).await {
+        Some(handle) => Some((handle, true)),
+        None => known.cloned().map(|handle| (handle, false)),
+    }
+}
+
 /// Backoff schedule for `handle_event` DB writes. Most transient
 /// SQLite contention clears within the first retry; the third gives a
 /// final chance before we fall back to "log loudly and move on".
@@ -249,8 +265,9 @@ async fn handle_event_with_retry(
     manager: &ConnectionManager,
     envelope: &EventEnvelope,
     broker: Option<&Arc<DelegationBroker>>,
+    known: Option<&ConnHandle>,
 ) {
-    match handle_event(db_conn, manager, envelope, broker).await {
+    match handle_event(db_conn, manager, envelope, broker, known).await {
         Ok(()) => return,
         Err(e) => {
             tracing::warn!(
@@ -261,7 +278,7 @@ async fn handle_event_with_retry(
     }
     for (attempt, backoff) in HANDLE_EVENT_RETRY_BACKOFFS.iter().enumerate() {
         tokio::time::sleep(*backoff).await;
-        match handle_event(db_conn, manager, envelope, broker).await {
+        match handle_event(db_conn, manager, envelope, broker, known).await {
             Ok(()) => return,
             Err(e) => {
                 let attempt_num = attempt + 2;
@@ -283,7 +300,8 @@ async fn handle_event_with_retry(
     // Given up. A turn's status write is released, so a CLI run's fallback —
     // the one other writer — may still make it.
     if matches!(envelope.payload, AcpEvent::TurnComplete { .. }) {
-        if let Some(state) = manager.get_state(&envelope.connection_id).await {
+        if let Some(((state, _), _)) = live_or_known(manager, &envelope.connection_id, known).await
+        {
             state
                 .write()
                 .await
@@ -315,11 +333,66 @@ pub(crate) fn turn_complete_status(stop_reason: &str) -> Option<ConversationStat
     }
 }
 
+/// `known` is the connection's handle kept by its worker. Only a
+/// `TurnComplete` falls back to it, once the manager has already let the
+/// connection go — see that arm.
+/// The conversation-status write a `TurnComplete` makes — the row first, then
+/// `ConversationStatusChanged` — for a turn whose connection was already
+/// dropped when its `TurnComplete` got here: written only over a row still
+/// `InProgress`.
+///
+/// A delegation child is left alone. Its broker call is not completed on this
+/// path, so the trailing `Disconnected` cancels it — and the row has to stay in
+/// step with that (`Cancelled`), or `resume_delegation` would take it for a
+/// finished child and refuse to resume it.
+async fn write_dropped_turn_status(
+    db_conn: &DatabaseConnection,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    conversation_id: i32,
+    stop_reason: &str,
+) -> Result<(), DbError> {
+    use crate::db::entities::conversation;
+    use sea_orm::EntityTrait;
+
+    let Some(status) = turn_complete_status(stop_reason) else {
+        return Ok(());
+    };
+    let row = conversation::Entity::find_by_id(conversation_id)
+        .one(db_conn)
+        .await?;
+    // A delegation child's status is the delegation flow's; an ask
+    // conversation (which also has a parent) is the user's, like a root.
+    if row.is_none_or(|row| row.kind == conversation::ConversationKind::Delegate) {
+        return Ok(());
+    }
+    let changed = conversation_service::update_status_if(
+        db_conn,
+        conversation_id,
+        ConversationStatus::InProgress,
+        status.clone(),
+    )
+    .await?;
+    if changed {
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::ConversationStatusChanged {
+                conversation_id,
+                status,
+            },
+        )
+        .await;
+    }
+    Ok(())
+}
+
 pub(crate) async fn handle_event(
     db_conn: &DatabaseConnection,
     manager: &ConnectionManager,
     envelope: &EventEnvelope,
     broker: Option<&Arc<DelegationBroker>>,
+    known: Option<&ConnHandle>,
 ) -> Result<(), DbError> {
     match &envelope.payload {
         // NOTE: parent-side `delegate_to_agent` tool_call_id capture used to
@@ -377,7 +450,7 @@ pub(crate) async fn handle_event(
             }
             Ok(())
         }
-        AcpEvent::TurnComplete { stop_reason, .. } => {
+        AcpEvent::TurnComplete { origin, stop_reason, .. } => {
             // Centralized status transition: when the agent reports the turn
             // is done, flip the conversation row and re-broadcast the change
             // as `ConversationStatusChanged`. This lives in the lifecycle
@@ -390,8 +463,19 @@ pub(crate) async fn handle_event(
             // The target status depends on the stop reason (see
             // `turn_complete_status`). `completed` transitions remain
             // frontend-driven.
-            let Some((state_arc, emitter)) =
-                manager.get_state_and_emitter(&envelope.connection_id).await
+            //
+            // Whoever ends a turn may drop the connection the moment it sees
+            // this event — the to-do task engine disconnects at once — and get
+            // there before this worker does. The turn still ended: skipping it
+            // would leave the row `InProgress` for the `Disconnected` right
+            // behind to flip to `Cancelled`. So a dropped connection's turn is
+            // settled from the handle the worker kept, but only off a row
+            // nobody has moved since (`InProgress`): whoever dropped it may
+            // have settled the row already (a CLI run's fallback leaving a
+            // user's `Completed` alone, a task cancel), and the broker is not
+            // told — its own disconnect path already answers for the child.
+            let Some(((state_arc, emitter), live)) =
+                live_or_known(manager, &envelope.connection_id, known).await
             else {
                 return Ok(());
             };
@@ -415,6 +499,22 @@ pub(crate) async fn handle_event(
             let Some(cid) = conversation_id else {
                 return Ok(());
             };
+            if !live {
+                // The turn is over, so it is no longer running, whatever
+                // became of the row's status since.
+                let wrote = conversation_service::finish_turn(db_conn, cid, None).await?;
+                if claimed {
+                    write_dropped_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason)
+                        .await?;
+                }
+                if wrote {
+                    crate::commands::conversations::emit_conversation_upsert(
+                        &emitter, db_conn, cid,
+                    )
+                    .await;
+                }
+                return Ok(());
+            }
             // The turn is over whatever the reason, so it is no longer running
             // — `finish_turn` clears that mark in the same write as the status
             // transition. DB write before emit so any downstream subscriber
@@ -472,7 +572,7 @@ pub(crate) async fn handle_event(
             // If this conversation was spawned by a delegation, resolve the
             // pending broker call. The broker maps the outcome onto the
             // parent's `tool_use_id` via the registered `call_id`.
-            if let Some(b) = broker {
+            if let Some(b) = broker.filter(|_| *origin == TurnCompletionOrigin::Prompt) {
                 forward_turn_complete_to_broker(
                     db_conn,
                     b.as_ref(),
@@ -585,38 +685,27 @@ pub(crate) async fn handle_event(
             }
             Ok(())
         }
-        // The conversation's selector record: when establishment settles (a
-        // session's first attach gets a record, so a later pick elsewhere can
-        // no longer move it), on every change the agent confirmed, and when a
-        // brand-new session is first linked to its row (there was no row to
-        // write to at establishment).
-        AcpEvent::SelectorsReady
-        | AcpEvent::ModeChanged { .. }
-        | AcpEvent::SessionConfigOptions { .. }
-        | AcpEvent::ConversationLinked { .. } => {
-            if let AcpEvent::ConversationLinked {
-                conversation_id, ..
-            } = &envelope.payload
-            {
-                // The other moment a connection takes a conversation: any
-                // other live connection still running it is a duplicate.
-                if let Some(state) = manager.get_state(&envelope.connection_id).await {
-                    let (agent_type, session_id) = {
-                        let snap = state.read().await;
-                        (snap.agent_type, snap.external_id.clone())
-                    };
-                    manager
-                        .close_other_holders(
-                            agent_type,
-                            session_id.as_deref(),
-                            Some(*conversation_id),
-                            Some(envelope.connection_id.as_str()),
-                            "found when the conversation was linked",
-                        )
-                        .await;
-                }
+        // The other moment a connection takes a conversation: any other live
+        // connection still running it is a duplicate. (The conversation's
+        // selection is the persister's, see `acp::selection`.)
+        AcpEvent::ConversationLinked {
+            conversation_id, ..
+        } => {
+            if let Some(state) = manager.get_state(&envelope.connection_id).await {
+                let (agent_type, session_id) = {
+                    let snap = state.read().await;
+                    (snap.agent_type, snap.external_id.clone())
+                };
+                manager
+                    .close_other_holders(
+                        agent_type,
+                        session_id.as_deref(),
+                        Some(*conversation_id),
+                        Some(envelope.connection_id.as_str()),
+                        "found when the conversation was linked",
+                    )
+                    .await;
             }
-            record_selector_state(db_conn, manager, &envelope.connection_id).await?;
             Ok(())
         }
         AcpEvent::BackgroundActivity {
@@ -671,185 +760,6 @@ pub(crate) async fn handle_event(
             Ok(())
         }
         _ => Ok(()),
-    }
-}
-
-/// The selectors a connection's session has in effect right now, as a
-/// selector record, or `None` while establishment is still running (the
-/// values then are the agent's opening defaults, not the session's — the
-/// `SelectorsReady` that ends establishment records the settled ones).
-///
-/// Values pinned through the environment are left out: the agent refuses to
-/// change them, so they are not the conversation's choice to remember. So is
-/// Grok's permission mode until the conversation picks one: until then it is
-/// the mode the Grok settings launch every session in, which a later change to
-/// those settings must reach on the next reconnect, not a value to pin
-/// (`SessionState::grok_permission_picked`).
-fn effective_selector_state(
-    state: &SessionState,
-) -> Option<conversation_service::ConversationSelectorState> {
-    if !state.selectors_ready {
-        return None;
-    }
-    let mut config_values = state
-        .config_options
-        .as_deref()
-        .map(crate::acp::connection::current_config_option_values)
-        .unwrap_or_default();
-    config_values.retain(|id, _| !state.env_pinned_config_option_ids.contains(id));
-    if state.agent_type == crate::models::AgentType::Grok && !state.grok_permission_picked {
-        config_values.remove(crate::acp::grok_permission::GROK_PERMISSION_OPTION_ID);
-    }
-    let record = conversation_service::ConversationSelectorState {
-        mode_id: state.current_mode.clone(),
-        config_values,
-    };
-    (!record.is_empty()).then_some(record)
-}
-
-/// Record what the connection's session has in effect onto its conversation
-/// row (see `conversation_service::ConversationSelectorState`).
-///
-/// Reads the LIVE state rather than the event payload, so however the worker
-/// lags behind a burst of changes, the last write carries the final values.
-/// The row is the one the connection is linked to; before the first prompt
-/// links it (a conversation just reopened), the live row bound to the
-/// session's id. A session with no row yet (a new chat before its first
-/// message) records nothing — its `ConversationLinked` will.
-async fn record_selector_state(
-    db_conn: &DatabaseConnection,
-    manager: &ConnectionManager,
-    connection_id: &str,
-) -> Result<(), DbError> {
-    let Some((state_arc, emitter)) = manager.get_state_and_emitter(connection_id).await else {
-        return Ok(());
-    };
-    let (record, conversation_id, external_id, agent_type, model_selector) = {
-        let s = state_arc.read().await;
-        // The model selector's option id and the model it holds (see
-        // `connection::current_model_id_from_opts`), for the row's `model`.
-        let model_selector = s.config_options.as_deref().and_then(|opts| {
-            let id = opts
-                .iter()
-                .find(|o| o.category.as_deref() == Some("model"))?
-                .id
-                .clone();
-            Some((
-                id,
-                crate::acp::connection::current_model_id_from_opts(opts)?,
-            ))
-        });
-        (
-            effective_selector_state(&s),
-            s.conversation_id,
-            s.external_id.clone(),
-            s.agent_type,
-            model_selector,
-        )
-    };
-    let Some(record) = record else {
-        return Ok(());
-    };
-    let conversation_id = match (conversation_id, external_id) {
-        (Some(cid), _) => cid,
-        (None, Some(eid)) => {
-            match conversation_service::find_live_id_for_session(db_conn, &eid, agent_type).await?
-            {
-                Some(cid) => cid,
-                None => return Ok(()),
-            }
-        }
-        (None, None) => return Ok(()),
-    };
-    // What the model selector held as last recorded, to tell a model change
-    // from a change to another selector. Only read when there is a model
-    // selector at all.
-    let recorded_model = match &model_selector {
-        Some((option_id, _)) => conversation_service::load_selector_state(db_conn, conversation_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|stored| stored.config_values.get(option_id).cloned()),
-        None => None,
-    };
-    if conversation_service::save_selector_state(db_conn, conversation_id, record.clone()).await? {
-        record_selector_model(
-            db_conn,
-            conversation_id,
-            &record,
-            model_selector.as_ref(),
-            recorded_model.as_deref(),
-        )
-        .await;
-        tracing::debug!(
-            connection_id,
-            conversation_id,
-            mode = ?record.mode_id,
-            values = ?record.config_values,
-            "[lifecycle] recorded the conversation's selectors"
-        );
-        // Every client keeps the row's summary, and a tab whose session is not
-        // attached shows the record from it — so a change has to reach them
-        // too, or another window would show what this conversation ran before.
-        // Only on an actual write: a handful per session, never per token.
-        crate::commands::conversations::emit_conversation_upsert(
-            &emitter,
-            db_conn,
-            conversation_id,
-        )
-        .await;
-    }
-    Ok(())
-}
-
-/// Move the row's `model` to the model selector's new value, when the record
-/// just written changed the model (the user picked another, or the agent
-/// reported one it switched to itself, as a `/model` does) and the row names
-/// another model (see `crate::session_model`). Best effort: a failed write
-/// costs the sidebar its model chip until the next transcript read, never the
-/// selector record.
-async fn record_selector_model(
-    db_conn: &DatabaseConnection,
-    conversation_id: i32,
-    record: &conversation_service::ConversationSelectorState,
-    model_selector: Option<&(String, String)>,
-    recorded_model: Option<&str>,
-) {
-    let Some((option_id, model)) = model_selector else {
-        return;
-    };
-    // The record leaves out a model pinned through the environment: the
-    // agent refuses to change it, so it never changes here either.
-    let Some(recorded_now) = record.config_values.get(option_id) else {
-        return;
-    };
-    if recorded_model == Some(recorded_now.as_str()) {
-        return;
-    }
-    let stored = match conversation_service::get_by_id(db_conn, conversation_id).await {
-        Ok(row) => row.model,
-        Err(e) => {
-            tracing::warn!(
-                "[lifecycle] could not read conversation {conversation_id}'s model: {e}"
-            );
-            return;
-        }
-    };
-    let Some(next) = crate::session_model::model_from_selector(stored.as_deref(), Some(model))
-    else {
-        return;
-    };
-    match conversation_service::update_model(db_conn, conversation_id, &next).await {
-        Ok(true) => {
-            crate::session_model::note_selector_change(conversation_id, chrono::Utc::now());
-            tracing::debug!(conversation_id, model = %next, "[lifecycle] the conversation's model follows its selector");
-        }
-        Ok(false) => {}
-        Err(e) => {
-            tracing::warn!(
-                "[lifecycle] could not record conversation {conversation_id}'s model: {e}"
-            );
-        }
     }
 }
 
@@ -1167,6 +1077,7 @@ fn find_delegation_args(
     // `assistant_id` counts whether a host sent it as a number or a string.
     if obj.get("task").and_then(|v| v.as_str()).is_some()
         || obj.get("agent_type").and_then(|v| v.as_str()).is_some()
+        || obj.get("bot").and_then(|v| v.as_str()).is_some()
         || obj.get("working_dir").and_then(|v| v.as_str()).is_some()
         || obj
             .get("assistant_id")
@@ -1229,7 +1140,9 @@ pub(crate) fn is_delegation_invocation(title: &str, raw_input: Option<&str>) -> 
                 let has_assistant_id = args
                     .get("assistant_id")
                     .is_some_and(|v| v.is_number() || v.is_string());
-                if has_task && (has_agent_type || has_assistant_id) {
+                // One of the owner's assistants, by uid.
+                let has_bot = args.get("bot").and_then(|b| b.as_str()).is_some();
+                if has_task && (has_agent_type || has_assistant_id || has_bot) {
                     return true;
                 }
             }
@@ -1809,16 +1722,28 @@ fn extract_code_mode_match_key(raw_input: Option<&str>) -> Option<DelegationMatc
     if !code_mode_args_transparent(code, region) {
         return None;
     }
-    // Mixed-shape guard: a present `assistant_id` resolves to Assistant(id)
-    // on the MCP side and wins over `agent_type`; guessing Agent(…) from the
-    // code text would mint a keyed entry no round-trip can ever claim.
-    // Quoted spellings (`"assistant_id": 3`) are keys too — see
+    // `bot` — one of the owner's assistants — wins over `assistant_id` and
+    // `agent_type`, as on the MCP side (`delegation_target_from_args`):
+    // keyed by it when its value can be read, never guessed.
+    let bot = match code_mode_find_key(code, region, b"bot") {
+        Some(at) => Some(object_string_value(code, at)?),
+        None => None,
+    };
+    // Mixed-shape guard: with no `bot`, a present `assistant_id` resolves to
+    // Assistant(id) on the MCP side and wins over `agent_type`; guessing
+    // Agent(…) from the code text would mint a keyed entry no round-trip can
+    // ever claim. Quoted spellings (`"assistant_id": 3`) are keys too — see
     // [`code_mode_find_key`].
-    if code_mode_find_key(code, region, b"assistant_id").is_some() {
+    if bot.is_none() && code_mode_find_key(code, region, b"assistant_id").is_some() {
         return None;
     }
-    let agent_type_at = code_mode_find_key(code, region, b"agent_type")?;
-    let agent_type = object_string_value(code, agent_type_at)?;
+    let agent_type = match bot {
+        Some(_) => None,
+        None => {
+            let at = code_mode_find_key(code, region, b"agent_type")?;
+            Some(object_string_value(code, at)?)
+        }
+    };
     // `working_dir` is OPTIONAL in the key: ABSENT yields `working_dir:
     // None`, but present-and-unreadable (backslash path, template, variable,
     // concatenation) must bail the WHOLE key — the MCP side sees Some(…),
@@ -1829,7 +1754,10 @@ fn extract_code_mode_match_key(raw_input: Option<&str>) -> Option<DelegationMatc
     };
     let task_at = code_mode_find_key(code, region, b"task")?;
     let task = object_task_value(code, task_at)?;
-    let args = serde_json::json!({ "agent_type": agent_type });
+    let args = match bot {
+        Some(bot) => serde_json::json!({ "bot": bot }),
+        None => serde_json::json!({ "agent_type": agent_type }),
+    };
     // The same parser the MCP listener dispatches the call with, so this
     // target equals `DelegationRequest::target()` for the same call.
     let target = crate::acp::delegation::types::delegation_target_from_args(&args).ok()?;
@@ -1868,7 +1796,13 @@ fn code_mode_single_object_argument(code: &str, open: usize, close: usize) -> bo
 /// SHORTHAND property (or a variable in value position): its value is the
 /// variable's runtime value, and a shorthand AFTER an explicit spelling
 /// overrides it.
-const CODE_MODE_ARG_KEYS: [&[u8]; 4] = [b"agent_type", b"task", b"working_dir", b"assistant_id"];
+const CODE_MODE_ARG_KEYS: [&[u8]; 5] = [
+    b"agent_type",
+    b"task",
+    b"working_dir",
+    b"assistant_id",
+    b"bot",
+];
 
 /// Conservative pre-pass over the argument region: `false` when the region
 /// contains syntax whose effect the scanner cannot evaluate. Spread
@@ -2687,6 +2621,28 @@ mod delegation_title_tests {
         let raw = serde_json::json!({ "code": code_ls }).to_string();
         let acp_key = extract_delegation_match_key(Some(&raw)).expect("ls acp key parses");
         assert_eq!(acp_key, request_key);
+    }
+
+    /// A call naming one of the owner's assistants is keyed by it — with an
+    /// `assistant_id` beside it too, as the MCP side runs it on the `bot`.
+    #[test]
+    fn code_mode_key_is_the_bot_with_or_without_an_assistant_id() {
+        use crate::acp::delegation::types::DelegationTarget;
+        let uid = "0123456789abcdef0123456789abcdef";
+        for args in [
+            format!(r#"{{ bot: "{uid}", task: "t" }}"#),
+            format!(r#"{{ assistant_id: 3, bot: "{uid}", agent_type: "codex", task: "t" }}"#),
+        ] {
+            let code = format!(r#"await tools["codeg-mcp"].delegate_to_agent({args})"#);
+            let raw = serde_json::json!({ "code": code }).to_string();
+            let key = extract_delegation_match_key(Some(&raw)).expect("keyed");
+            assert_eq!(key.target, DelegationTarget::Bot(uid.into()), "{args}");
+            assert_eq!(key.task, "t");
+        }
+        // An `assistant_id` alone still bails: never guessed as the agent.
+        let code = r#"await tools["codeg-mcp"].delegate_to_agent({ assistant_id: 3, agent_type: "codex", task: "t" })"#;
+        let raw = serde_json::json!({ "code": code }).to_string();
+        assert!(extract_delegation_match_key(Some(&raw)).is_none());
     }
 
     #[test]
@@ -3657,16 +3613,57 @@ async fn connection_worker_loop(
     // the terminal work; the second one is a no-op so the broker / DB
     // aren't double-touched.
     let mut terminal_dispatched = false;
+    // The connection's state + emitter, kept from the first event handled so a
+    // selection persist never needs a manager lookup: `disconnect` removes the
+    // entry before the connection stops, and a queued event would otherwise
+    // find nothing. The driver's own final flush covers a connection removed
+    // before this worker saw any event.
+    let mut selection_handle: Option<(Arc<RwLock<SessionState>>, EventEmitter)> = None;
     while let Some(envelope_arc) = rx.recv().await {
         let envelope: &EventEnvelope = envelope_arc.as_ref();
+        if selection_handle.is_none() {
+            selection_handle = manager.get_state_and_emitter(&connection_id).await;
+        }
+        let persists_selection = matches!(
+            envelope.payload,
+            AcpEvent::SessionModes { .. }
+                | AcpEvent::ModeChanged { .. }
+                | AcpEvent::SessionConfigOptions { .. }
+                | AcpEvent::SelectorsReady
+                | AcpEvent::ComposerModeChanged { .. }
+                | AcpEvent::ConversationLinked { .. }
+                | AcpEvent::TurnComplete { .. }
+        );
+        if persists_selection {
+            if let Some((state, emitter)) = selection_handle.as_ref() {
+                // (A link's write authority is taken at the link itself, in
+                // `send_prompt_linked_full` / `fork_session` — never here,
+                // where a delayed event could take it back from a newer
+                // binder.)
+                //
+                // Before the broker forward on `TurnComplete`, so a delegation
+                // child is persisted before the broker can disconnect it.
+                manager
+                    .selection
+                    .persist(&connection_id, state, Some(emitter))
+                    .await;
+            }
+        }
         match &envelope.payload {
             AcpEvent::ConversationLinked {
                 conversation_id, ..
             } => {
                 try_cache_link(&mut cache, &manager, &connection_id, *conversation_id).await;
-                // A brand-new session had no row to record its selectors on
-                // until now (see `record_selector_state`).
-                handle_event_with_retry(&db, &manager, envelope, broker.as_ref()).await;
+                // Any other live connection running the conversation is a
+                // duplicate (see `handle_event`).
+                handle_event_with_retry(
+                    &db,
+                    &manager,
+                    envelope,
+                    broker.as_ref(),
+                    selection_handle.as_ref(),
+                )
+                .await;
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Prompting,
@@ -3685,12 +3682,24 @@ async fn connection_worker_loop(
                         try_cache_link(&mut cache, &manager, &connection_id, cid).await;
                     }
                 }
-                handle_event_with_retry(&db, &manager, envelope, broker.as_ref()).await;
+                handle_event_with_retry(
+                    &db,
+                    &manager,
+                    envelope,
+                    broker.as_ref(),
+                    selection_handle.as_ref(),
+                )
+                .await;
             }
             payload if is_turn_activity(payload) => {
                 // Only the dispatcher's throttled heartbeat gets here.
                 bump_turn_activity(&db, &manager, &connection_id).await;
             }
+            AcpEvent::SessionModes { .. }
+            | AcpEvent::ModeChanged { .. }
+            | AcpEvent::SessionConfigOptions { .. }
+            | AcpEvent::SelectorsReady
+            | AcpEvent::ComposerModeChanged { .. } => {}
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             } => {
@@ -3749,7 +3758,14 @@ async fn connection_worker_loop(
                 terminal_dispatched = true;
             }
             _ => {
-                handle_event_with_retry(&db, &manager, envelope, broker.as_ref()).await;
+                handle_event_with_retry(
+                    &db,
+                    &manager,
+                    envelope,
+                    broker.as_ref(),
+                    selection_handle.as_ref(),
+                )
+                .await;
             }
         }
     }
@@ -3782,6 +3798,7 @@ pub fn lifecycle_subscriber_task(
 ) -> impl Future<Output = ()> + Send + 'static {
     let mut rx = bus.subscribe();
     let metrics = Arc::clone(bus.metrics());
+    manager.install_selection_db(db_conn.clone());
     async move {
         // connection_id → worker mailbox. Workers are spawned lazily on the
         // connection's first relevant event and torn down after a terminal
@@ -4005,11 +4022,13 @@ mod tests {
                 text: "run the tests".into(),
             })
         };
-        handle_event(&db.conn, &mgr, &event(prediction()), None)
+        handle_event(&db.conn, &mgr, &event(prediction()), None, None)
             .await
             .unwrap();
-        handle_event(&db.conn, &mgr, &event(None), None).await.unwrap();
-        handle_event(&db.conn, &mgr, &event(prediction()), None)
+        handle_event(&db.conn, &mgr, &event(None), None, None)
+            .await
+            .unwrap();
+        handle_event(&db.conn, &mgr, &event(prediction()), None, None)
             .await
             .unwrap();
         assert_eq!(load_stats(&db.conn).await.received, 2);
@@ -4038,7 +4057,9 @@ mod tests {
                 session_id: "ext-99".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
         let reloaded = conversation_service::get_by_id(&db.conn, conv.id)
             .await
             .unwrap();
@@ -4080,7 +4101,9 @@ mod tests {
                     approval: approval.clone(),
                 },
             };
-            handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+            handle_event(&db.conn, &mgr, &env, None, None)
+                .await
+                .unwrap();
         }
         // The unbound connection's copy had nowhere to go.
         let kept = tool_approval_service::list_by_conversation(&db.conn, conv.id)
@@ -4116,7 +4139,9 @@ mod tests {
                 transcript_id: "new-sess".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
         let reloaded = conversation_service::get_by_id(&db.conn, conv.id)
             .await
             .unwrap();
@@ -4130,7 +4155,9 @@ mod tests {
                 transcript_id: "newer-sess".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env2, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env2, None, None)
+            .await
+            .unwrap();
         let reloaded = conversation_service::get_by_id(&db.conn, conv.id)
             .await
             .unwrap();
@@ -4165,7 +4192,9 @@ mod tests {
                 session_id: "ext-99".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
 
         // external_id persisted on the row...
         let reloaded = conversation_service::get_by_id(&db.conn, conv.id)
@@ -4209,7 +4238,9 @@ mod tests {
                 title: "  Fix login flow  ".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
 
         let reloaded = conversation_service::get_by_id(&db.conn, conv.id)
             .await
@@ -4257,7 +4288,7 @@ mod tests {
                 title: "agent title".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &locked_env, None)
+        handle_event(&db.conn, &mgr, &locked_env, None, None)
             .await
             .unwrap();
         let unbound_env = EventEnvelope {
@@ -4267,7 +4298,7 @@ mod tests {
                 title: "should not land anywhere".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &unbound_env, None)
+        handle_event(&db.conn, &mgr, &unbound_env, None, None)
             .await
             .unwrap();
 
@@ -4328,7 +4359,9 @@ mod tests {
                 session_id: "session-S2".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
 
         // The deleted row is untouched: still deleted, still S1, same updated_at.
         let after = conversation::Entity::find_by_id(conv.id)
@@ -4376,7 +4409,9 @@ mod tests {
                 session_id: "should-not-write".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
 
         // Sentinel row must still have no external_id — dispatcher correctly
         // skipped the write because the connection had no conversation_id.
@@ -4433,12 +4468,15 @@ mod tests {
             seq: 1,
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
         assert_eq!(
             read_row_status(&db, conv.id).await,
             ConversationStatus::PendingReview
@@ -4465,6 +4503,7 @@ mod tests {
             seq,
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4479,7 +4518,9 @@ mod tests {
         conversation_service::update_status(&db.conn, conv.id, ConversationStatus::Completed)
             .await
             .unwrap();
-        handle_event(&db.conn, &mgr, &turn(7), None).await.unwrap();
+        handle_event(&db.conn, &mgr, &turn(7), None, None)
+            .await
+            .unwrap();
         assert_eq!(
             read_row_status(&db, conv.id).await,
             ConversationStatus::Completed,
@@ -4487,7 +4528,9 @@ mod tests {
         );
 
         // The next turn is the worker's again, retries included.
-        handle_event(&db.conn, &mgr, &turn(9), None).await.unwrap();
+        handle_event(&db.conn, &mgr, &turn(9), None, None)
+            .await
+            .unwrap();
         assert_eq!(
             read_row_status(&db, conv.id).await,
             ConversationStatus::PendingReview
@@ -4495,7 +4538,9 @@ mod tests {
         conversation_service::update_status(&db.conn, conv.id, ConversationStatus::InProgress)
             .await
             .unwrap();
-        handle_event(&db.conn, &mgr, &turn(9), None).await.unwrap();
+        handle_event(&db.conn, &mgr, &turn(9), None, None)
+            .await
+            .unwrap();
         assert_eq!(
             read_row_status(&db, conv.id).await,
             ConversationStatus::PendingReview,
@@ -4523,6 +4568,7 @@ mod tests {
             seq: 4,
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -4531,7 +4577,7 @@ mod tests {
         // Every attempt fails.
         db.conn.clone().close().await.unwrap();
 
-        handle_event_with_retry(&db.conn, &mgr, &turn, None).await;
+        handle_event_with_retry(&db.conn, &mgr, &turn, None, None).await;
 
         assert!(
             state
@@ -4595,12 +4641,15 @@ mod tests {
                 seq: 1,
                 connection_id: "c1".to_string(),
                 payload: AcpEvent::TurnComplete {
+                    origin: Default::default(),
                     session_id: "ext-1".into(),
                     stop_reason: stop_reason.into(),
                     agent_type: "open_code".into(),
                 },
             };
-            handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+            handle_event(&db.conn, &mgr, &env, None, None)
+                .await
+                .unwrap();
             assert_eq!(
                 read_row_status(&db, conv.id).await,
                 ConversationStatus::Cancelled,
@@ -4633,12 +4682,15 @@ mod tests {
             seq: 1,
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "ext-1".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "claude_code".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
         assert_eq!(
             read_row_status(&db, conv.id).await,
             ConversationStatus::InProgress,
@@ -4667,12 +4719,15 @@ mod tests {
             seq: 1,
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "ext-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
             },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
         assert_eq!(
             read_row_status(&db, sentinel.id).await,
             ConversationStatus::InProgress,
@@ -4874,7 +4929,7 @@ mod tests {
         );
 
         let mgr = manager_bound_to(cid).await;
-        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None)
+        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -4882,9 +4937,15 @@ mod tests {
             Some(ConversationTurnState::Running)
         );
 
-        handle_event(&db.conn, &mgr, &on_c1(2, turn_complete("end_turn")), None)
-            .await
-            .unwrap();
+        handle_event(
+            &db.conn,
+            &mgr,
+            &on_c1(2, turn_complete("end_turn")),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(read_turn_state(&db, cid).await, None);
         assert_eq!(
             read_row_status(&db, cid).await,
@@ -4901,7 +4962,7 @@ mod tests {
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
         seed_cache(&mut cache, &mgr, "c1", cid).await;
 
-        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None)
+        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None, None)
             .await
             .unwrap();
         // No TurnComplete: the agent process died, then the connection went.
@@ -4932,10 +4993,10 @@ mod tests {
             let mut cache: HashMap<String, CachedConn> = HashMap::new();
             seed_cache(&mut cache, &mgr, "c1", cid).await;
 
-            handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None)
+            handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None, None)
                 .await
                 .unwrap();
-            handle_event(&db.conn, &mgr, &on_c1(2, turn_complete(reason)), None)
+            handle_event(&db.conn, &mgr, &on_c1(2, turn_complete(reason)), None, None)
                 .await
                 .unwrap();
             handle_terminal_event(&db.conn, &mut cache, "c1")
@@ -4957,7 +5018,7 @@ mod tests {
         let mgr = manager_bound_to(cid).await;
         let mut cache: HashMap<String, CachedConn> = HashMap::new();
         seed_cache(&mut cache, &mgr, "c1", cid).await;
-        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None)
+        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None, None)
             .await
             .unwrap();
         handle_terminal_event(&db.conn, &mut cache, "c1")
@@ -4970,7 +5031,7 @@ mod tests {
 
         // Resumed on a fresh connection; the user sends "continue".
         let resumed = manager_bound_to(cid).await;
-        handle_event(&db.conn, &resumed, &on_c1(1, turn_started()), None)
+        handle_event(&db.conn, &resumed, &on_c1(1, turn_started()), None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -4982,6 +5043,7 @@ mod tests {
             &db.conn,
             &resumed,
             &on_c1(2, turn_complete("end_turn")),
+            None,
             None,
         )
         .await
@@ -5021,7 +5083,7 @@ mod tests {
             last
         }
 
-        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None)
+        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None, None)
             .await
             .unwrap();
         assert_eq!(
@@ -5058,7 +5120,7 @@ mod tests {
         bump_turn_activity(&db.conn, &mgr, "c1").await;
         assert_eq!(updated_at(&db).await, before);
 
-        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None)
+        handle_event(&db.conn, &mgr, &on_c1(1, turn_started()), None, None)
             .await
             .unwrap();
         let started = updated_at(&db).await;
@@ -5239,7 +5301,9 @@ mod tests {
             connection_id: "c1".to_string(),
             payload: AcpEvent::ContentDelta { text: "hi".into(), parent_tool_use_id: None },
         };
-        handle_event(&db.conn, &mgr, &env, None).await.unwrap();
+        handle_event(&db.conn, &mgr, &env, None, None)
+            .await
+            .unwrap();
 
         let reloaded = conversation_service::get_by_id(&db.conn, conv.id)
             .await
@@ -5269,6 +5333,7 @@ mod tests {
             session_id: "s".into(),
         }));
         assert!(is_lifecycle_relevant(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -5294,6 +5359,18 @@ mod tests {
             code: None,
             details: None,
             terminal: true,
+        }));
+        // The conversation's stored selection follows these.
+        assert!(is_lifecycle_relevant(&AcpEvent::ModeChanged {
+            mode_id: "plan".into(),
+        }));
+        assert!(is_lifecycle_relevant(&AcpEvent::SessionConfigOptions {
+            config_options: Vec::new(),
+        }));
+        assert!(is_lifecycle_relevant(&AcpEvent::SelectorsReady));
+        assert!(is_lifecycle_relevant(&AcpEvent::ComposerModeChanged {
+            mode_id: None,
+            explicit: false,
         }));
 
         // Rejected (worker no-ops on these — must not enter the queue):
@@ -5411,6 +5488,7 @@ mod tests {
 
         // Other event arms must never trigger teardown.
         assert!(!is_dispatcher_terminal(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "s".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -5563,6 +5641,7 @@ mod tests {
             seq: 2,
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "ext-final".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -5584,6 +5663,207 @@ mod tests {
 
         assert_eq!(observed_external.as_deref(), Some("ext-final"));
         assert_eq!(observed_status, ConversationStatus::PendingReview);
+    }
+
+    /// The to-do task engine drops a connection the moment it sees its
+    /// `TurnComplete`, so the worker can reach that event after the manager
+    /// has let the connection go. The turn still ended: the row must land on
+    /// `PendingReview`, and the trailing `Disconnected` must leave it there
+    /// rather than flip it to `Cancelled`.
+    #[tokio::test]
+    async fn turn_complete_after_the_connection_was_dropped_still_lands() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/disp-dropped").await;
+        let conv =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+
+        let mgr = ConnectionManager::new();
+        {
+            let mut map = mgr.connections.lock().await;
+            map.insert(
+                "c1".to_string(),
+                fake_connection_with_state("c1", Some(conv.id)),
+            );
+        }
+
+        let metrics = Arc::new(EventBusMetrics::default());
+        let bus = Arc::new(InternalEventBus::new(metrics));
+        let dispatcher = tokio::spawn(lifecycle_subscriber_task(
+            db.conn.clone(),
+            mgr.clone_ref(),
+            bus.clone(),
+            None,
+        ));
+
+        bus.send(Arc::new(EventEnvelope {
+            seq: 1,
+            connection_id: "c1".to_string(),
+            payload: AcpEvent::ConversationLinked {
+                conversation_id: conv.id,
+                folder_id,
+                parent_conversation_id: None,
+                parent_tool_use_id: None,
+            },
+        }));
+        bus.send(Arc::new(EventEnvelope {
+            seq: 2,
+            connection_id: "c1".to_string(),
+            payload: AcpEvent::SessionStarted {
+                session_id: "ext-dropped".into(),
+            },
+        }));
+        // The worker has handled both while the connection was registered.
+        assert_eq!(
+            poll_external_id(&db, conv.id, "ext-dropped", Duration::from_millis(500))
+                .await
+                .as_deref(),
+            Some("ext-dropped")
+        );
+
+        // The engine's disconnect wins the race to the turn's end.
+        mgr.connections.lock().await.remove("c1");
+        bus.send(Arc::new(EventEnvelope {
+            seq: 3,
+            connection_id: "c1".to_string(),
+            payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
+                session_id: "ext-dropped".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            },
+        }));
+        bus.send(Arc::new(EventEnvelope {
+            seq: 4,
+            connection_id: "c1".to_string(),
+            payload: AcpEvent::StatusChanged {
+                status: ConnectionStatus::Disconnected,
+            },
+        }));
+
+        // Without the fallback the turn is skipped and `Disconnected` writes
+        // `Cancelled`, which this poll would time out on. Once `PendingReview`
+        // is there, the `Disconnected` CAS (from `InProgress` only) cannot
+        // move it.
+        let observed = poll_status(
+            &db,
+            conv.id,
+            ConversationStatus::PendingReview,
+            Duration::from_secs(2),
+        )
+        .await;
+
+        drop(bus);
+        let _ = dispatcher.await;
+
+        assert_eq!(observed, ConversationStatus::PendingReview);
+    }
+
+    /// A dropped delegation child's turn writes nothing: its broker call is
+    /// cancelled by the trailing `Disconnected`, and a `PendingReview` row
+    /// would read as a finished child that `resume_delegation` refuses.
+    #[tokio::test]
+    async fn dropped_turn_complete_leaves_a_delegation_child_alone() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/dropped-child").await;
+        let parent =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        let child = conversation_service::create_with_delegation(
+            &db.conn,
+            folder_id,
+            AgentType::Codex,
+            None,
+            None,
+            Some(crate::acp::delegation::spawner::DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "toolu_1".into(),
+                delegation_call_id: "call-1".into(),
+                assistant: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let mgr = ConnectionManager::new();
+        let known: ConnHandle = (
+            fake_connection_with_state("gone-child", Some(child.id)).state,
+            EventEmitter::Noop,
+        );
+        let env = EventEnvelope {
+            seq: 1,
+            connection_id: "gone-child".to_string(),
+            payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "codex".into(),
+            },
+        };
+        handle_event(&db.conn, &mgr, &env, None, Some(&known))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_row_status(&db, child.id).await,
+            ConversationStatus::InProgress
+        );
+    }
+
+    /// A dropped connection's turn writes only over a row still `InProgress`:
+    /// whoever dropped it may have settled the row first (a user's
+    /// `Completed` a CLI run's fallback left alone, a task cancel's
+    /// `Cancelled`), and that must stand.
+    #[tokio::test]
+    async fn dropped_turn_complete_writes_only_over_in_progress() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/dropped-cas").await;
+        let mgr = ConnectionManager::new();
+
+        for (before, after) in [
+            (
+                ConversationStatus::InProgress,
+                ConversationStatus::PendingReview,
+            ),
+            (ConversationStatus::Completed, ConversationStatus::Completed),
+            (ConversationStatus::Cancelled, ConversationStatus::Cancelled),
+        ] {
+            let conv = conversation_service::create(
+                &db.conn,
+                folder_id,
+                AgentType::ClaudeCode,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            conversation_service::update_status(&db.conn, conv.id, before.clone())
+                .await
+                .unwrap();
+            // Kept by the worker, never (or no longer) in the manager.
+            let known: ConnHandle = (
+                fake_connection_with_state("gone", Some(conv.id)).state,
+                EventEmitter::Noop,
+            );
+            let env = EventEnvelope {
+                seq: 1,
+                connection_id: "gone".to_string(),
+                payload: AcpEvent::TurnComplete {
+                    origin: Default::default(),
+                    session_id: "s".into(),
+                    stop_reason: "end_turn".into(),
+                    agent_type: "claude_code".into(),
+                },
+            };
+            handle_event(&db.conn, &mgr, &env, None, Some(&known))
+                .await
+                .unwrap();
+            assert_eq!(
+                read_row_status(&db, conv.id).await,
+                after,
+                "{before:?} before the dropped turn's end"
+            );
+        }
     }
 
     /// Burst: emit a long sequence of relevant events followed by a
@@ -5643,6 +5923,7 @@ mod tests {
             seq: 201,
             connection_id: "c1".to_string(),
             payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "ext-200".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -5728,6 +6009,7 @@ mod tests {
             requested_working_dir: None,
             external_handle: None,
             assistant: None,
+            asked: None,
         }
     }
 
@@ -6121,11 +6403,14 @@ mod tests {
         let _ = dispatcher.await;
     }
 
-    // ── Selector record: each conversation keeps its own selectors ─────
+    // ── Selection: each conversation keeps its own selectors ─────────
+    //
+    // The worker hands every selector event to the persister
+    // (`acp::selection`); these drive it the same way, straight off the live
+    // state.
 
     use crate::acp::types::{SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo};
-    use crate::commands::acp::resolve_connect_selector_prefs;
-    use crate::db::service::conversation_service::ConversationSelectorState;
+    use crate::models::ConversationSelection;
     use std::collections::BTreeMap;
 
     fn select_option(id: &str, current: &str) -> SessionConfigOptionInfo {
@@ -6172,6 +6457,8 @@ mod tests {
         });
     }
 
+    /// A live connection `conn_id` on session `external_id`, linked to
+    /// `conversation_id` when given, its selectors settled when `ready`.
     async fn connection_on(
         mgr: &ConnectionManager,
         conn_id: &str,
@@ -6183,7 +6470,9 @@ mod tests {
         {
             let mut s = conn.state.write().await;
             s.external_id = Some(external_id.to_string());
-            s.selectors_ready = ready;
+            if ready {
+                s.apply_event(&AcpEvent::SelectorsReady);
+            }
         }
         mgr.connections
             .lock()
@@ -6191,32 +6480,40 @@ mod tests {
             .insert(conn_id.to_string(), conn);
     }
 
-    fn on(conn_id: &str, seq: u64, payload: AcpEvent) -> EventEnvelope {
-        EventEnvelope {
-            seq,
-            connection_id: conn_id.to_string(),
-            payload,
-        }
-    }
-
-    fn options_changed() -> AcpEvent {
-        AcpEvent::SessionConfigOptions {
-            config_options: Vec::new(),
-        }
-    }
-
-    async fn record_of(
+    /// Give `conn_id` the write authority over the row it is linked to, as
+    /// the link itself does (`send_prompt_linked_full`).
+    async fn owns_its_row(
         db: &crate::db::AppDatabase,
+        mgr: &ConnectionManager,
+        conn_id: &str,
         cid: i32,
-    ) -> Option<ConversationSelectorState> {
-        conversation_service::load_selector_state(&db.conn, cid)
+    ) {
+        mgr.install_selection_db(db.conn.clone());
+        let state = mgr.get_state(conn_id).await.expect("connection");
+        mgr.selection
+            .take_authority_on_link(conn_id, &state, cid)
+            .await;
+    }
+
+    /// What the worker does on a selector event.
+    async fn persist(mgr: &ConnectionManager, conn_id: &str) {
+        let (state, emitter) = mgr
+            .get_state_and_emitter(conn_id)
+            .await
+            .expect("connection");
+        mgr.selection.persist(conn_id, &state, Some(&emitter)).await;
+    }
+
+    async fn record_of(db: &crate::db::AppDatabase, cid: i32) -> Option<ConversationSelection> {
+        conversation_service::get_selector_state(&db.conn, cid)
             .await
             .unwrap()
     }
 
-    fn record(mode: &str, values: &[(&str, &str)]) -> ConversationSelectorState {
-        ConversationSelectorState {
+    fn record(mode: &str, values: &[(&str, &str)]) -> ConversationSelection {
+        ConversationSelection {
             mode_id: Some(mode.to_string()),
+            composer_mode_id: None,
             config_values: prefs(values),
         }
     }
@@ -6227,36 +6524,44 @@ mod tests {
         assert!(is_lifecycle_relevant(&AcpEvent::ModeChanged {
             mode_id: "plan".into(),
         }));
-        assert!(is_lifecycle_relevant(&options_changed()));
+        assert!(is_lifecycle_relevant(&AcpEvent::SessionConfigOptions {
+            config_options: Vec::new(),
+        }));
     }
 
-    /// The settled selectors are recorded when establishment ends, and a
-    /// change the agent confirmed later (a `set_config_option` / `set_mode`
-    /// round-trip) is merged into the same row.
+    /// The settled selectors are recorded, and a change the agent confirmed
+    /// later (a `set_config_option` / `set_mode` round-trip) lands on the
+    /// same row.
     #[tokio::test]
     async fn a_confirmed_selector_change_round_trips_through_the_row() {
         let db = test_helpers::fresh_in_memory_db().await;
         let cid = seeded_conversation(&db, "/tmp/selector-linked").await;
         let mgr = ConnectionManager::new();
         connection_on(&mgr, "c1", Some(cid), "sess-1", true).await;
+        owns_its_row(&db, &mgr, "c1", cid).await;
 
         agent_confirms(&mgr, "c1", "default", &[("model", "opus"), ("effort", "max")]).await;
-        handle_event(&db.conn, &mgr, &on("c1", 1, AcpEvent::SelectorsReady), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
         assert_eq!(
             record_of(&db, cid).await,
             Some(record("default", &[("model", "opus"), ("effort", "max")]))
         );
 
         agent_confirms(&mgr, "c1", "plan", &[("model", "opus"), ("effort", "low")]).await;
-        handle_event(&db.conn, &mgr, &on("c1", 2, options_changed()), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
         assert_eq!(
             record_of(&db, cid).await,
             Some(record("plan", &[("model", "opus"), ("effort", "low")])),
             "the record follows what the agent confirmed"
+        );
+
+        // A model without an effort selector: the effort is kept for when it
+        // comes back.
+        agent_confirms(&mgr, "c1", "plan", &[("model", "haiku")]).await;
+        persist(&mgr, "c1").await;
+        assert_eq!(
+            record_of(&db, cid).await,
+            Some(record("plan", &[("model", "haiku"), ("effort", "low")]))
         );
     }
 
@@ -6274,6 +6579,7 @@ mod tests {
         );
         let mgr = ConnectionManager::new();
         connection_on(&mgr, "c1", Some(cid), "sess-1", true).await;
+        owns_its_row(&db, &mgr, "c1", cid).await;
         async fn model_of(db: &crate::db::AppDatabase, cid: i32) -> Option<String> {
             conversation_service::get_by_id(&db.conn, cid)
                 .await
@@ -6288,9 +6594,7 @@ mod tests {
             &[("model", "claude-fable-5-2[1m]"), ("effort", "max")],
         )
         .await;
-        handle_event(&db.conn, &mgr, &on("c1", 1, AcpEvent::SelectorsReady), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
         assert_eq!(
             model_of(&db, cid).await.as_deref(),
             Some("claude-fable-5-2[1m]")
@@ -6310,9 +6614,7 @@ mod tests {
             &[("model", "claude-fable-5-2[1m]"), ("effort", "low")],
         )
         .await;
-        handle_event(&db.conn, &mgr, &on("c1", 2, options_changed()), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
         assert_eq!(
             model_of(&db, cid).await.as_deref(),
             Some("claude-fable-5-2")
@@ -6326,9 +6628,7 @@ mod tests {
             &[("model", "claude-opus-5-5"), ("effort", "low")],
         )
         .await;
-        handle_event(&db.conn, &mgr, &on("c1", 3, options_changed()), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
         assert_eq!(model_of(&db, cid).await.as_deref(), Some("claude-opus-5-5"));
     }
 
@@ -6340,16 +6640,15 @@ mod tests {
         let cid = seeded_conversation(&db, "/tmp/selector-unready").await;
         let mgr = ConnectionManager::new();
         connection_on(&mgr, "c1", Some(cid), "sess-1", false).await;
+        owns_its_row(&db, &mgr, "c1", cid).await;
         agent_confirms(&mgr, "c1", "default", &[("effort", "xhigh")]).await;
-        handle_event(&db.conn, &mgr, &on("c1", 1, options_changed()), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
         assert_eq!(record_of(&db, cid).await, None);
     }
 
     /// A reopened conversation is not linked to its connection until the
-    /// first prompt, so the first attach records on the row bound to the
-    /// session id instead.
+    /// first prompt; the connect binds the connection to the row, so the
+    /// first attach records there.
     #[tokio::test]
     async fn a_reopened_conversation_is_recorded_before_its_first_prompt() {
         let db = test_helpers::fresh_in_memory_db().await;
@@ -6358,161 +6657,17 @@ mod tests {
             .await
             .unwrap();
         let mgr = ConnectionManager::new();
+        mgr.install_selection_db(db.conn.clone());
         connection_on(&mgr, "c1", None, "sess-b", true).await;
-        agent_confirms(&mgr, "c1", "default", &[("effort", "max")]).await;
-        handle_event(&db.conn, &mgr, &on("c1", 1, AcpEvent::SelectorsReady), None)
+        mgr.bind_selection_conversation("c1", cid, None)
             .await
             .unwrap();
+        agent_confirms(&mgr, "c1", "default", &[("effort", "max")]).await;
+        persist(&mgr, "c1").await;
         assert_eq!(
             record_of(&db, cid).await,
             Some(record("default", &[("effort", "max")]))
         );
-    }
-
-    /// The reported bug, end to end: two conversations on Max; lowering the
-    /// effort in A must not lower B when B reconnects, even though the client
-    /// now sends A's pick as its saved per-agent preference. A brand-new
-    /// session still starts from that last pick.
-    #[tokio::test]
-    async fn a_resume_uses_its_own_record_not_the_last_pick_elsewhere() {
-        let db = test_helpers::fresh_in_memory_db().await;
-        let a = seeded_conversation(&db, "/tmp/selector-a").await;
-        let b = seeded_conversation(&db, "/tmp/selector-b").await;
-        conversation_service::bind_external_id(&db.conn, a, "sess-a", &[])
-            .await
-            .unwrap();
-        conversation_service::bind_external_id(&db.conn, b, "sess-b", &[])
-            .await
-            .unwrap();
-        let mgr = ConnectionManager::new();
-        connection_on(&mgr, "ca", Some(a), "sess-a", true).await;
-        connection_on(&mgr, "cb", Some(b), "sess-b", true).await;
-        agent_confirms(&mgr, "ca", "default", &[("effort", "max")]).await;
-        agent_confirms(&mgr, "cb", "default", &[("effort", "max")]).await;
-        for (seq, conn) in [(1, "ca"), (2, "cb")] {
-            handle_event(&db.conn, &mgr, &on(conn, seq, AcpEvent::SelectorsReady), None)
-                .await
-                .unwrap();
-        }
-
-        // Lower A's effort; the client's saved per-agent pick follows it.
-        agent_confirms(&mgr, "ca", "default", &[("effort", "low")]).await;
-        handle_event(&db.conn, &mgr, &on("ca", 3, options_changed()), None)
-            .await
-            .unwrap();
-        let client_pick = prefs(&[("effort", "low")]);
-
-        // B reconnects (idle sweep, restart, lazy connect on send).
-        let (mode, values) = resolve_connect_selector_prefs(
-            &db.conn,
-            AgentType::ClaudeCode,
-            Some("sess-b"),
-            Some("acceptEdits".to_string()),
-            client_pick.clone(),
-        )
-        .await;
-        assert_eq!(mode.as_deref(), Some("default"));
-        assert_eq!(values, prefs(&[("effort", "max")]), "B keeps its own effort");
-
-        // A reconnects with its own, lowered, record.
-        let (_, values) = resolve_connect_selector_prefs(
-            &db.conn,
-            AgentType::ClaudeCode,
-            Some("sess-a"),
-            None,
-            prefs(&[("effort", "max")]),
-        )
-        .await;
-        assert_eq!(values, prefs(&[("effort", "low")]));
-
-        // A new chat starts from the last pick.
-        let (mode, values) = resolve_connect_selector_prefs(
-            &db.conn,
-            AgentType::ClaudeCode,
-            None,
-            Some("acceptEdits".to_string()),
-            client_pick.clone(),
-        )
-        .await;
-        assert_eq!(mode.as_deref(), Some("acceptEdits"));
-        assert_eq!(values, client_pick);
-
-        // A resume with nothing recorded does NOT: the last pick was made in
-        // another conversation. The agent reopens the session with its own
-        // state, and the first attach records that.
-        let (mode, values) = resolve_connect_selector_prefs(
-            &db.conn,
-            AgentType::ClaudeCode,
-            Some("sess-never-recorded"),
-            Some("acceptEdits".to_string()),
-            client_pick.clone(),
-        )
-        .await;
-        assert_eq!(mode, None);
-        assert!(values.is_empty(), "no other conversation's pick: {values:?}");
-    }
-
-    /// Grok's permission mode is a session's own: a new chat starts in the mode
-    /// the Grok settings launch it in even when the client still sends the
-    /// last pick, while a resume keeps the mode its conversation recorded.
-    /// Other agents' `mode` picks still seed a new chat.
-    #[tokio::test]
-    async fn a_new_grok_session_does_not_start_from_the_last_permission_pick() {
-        let db = test_helpers::fresh_in_memory_db().await;
-        let folder_id = test_helpers::seed_folder(&db, "/tmp/selector-grok").await;
-        let grok = conversation_service::create(&db.conn, folder_id, AgentType::Grok, None, None)
-            .await
-            .unwrap()
-            .id;
-        conversation_service::bind_external_id(&db.conn, grok, "grok-sess", &[])
-            .await
-            .unwrap();
-        conversation_service::save_selector_state(
-            &db.conn,
-            grok,
-            record("default", &[("model", "grok-4.6"), ("mode", "auto")]),
-        )
-        .await
-        .unwrap();
-        let client_pick = prefs(&[("model", "grok-4.5"), ("mode", "bypassPermissions")]);
-
-        let (_, values) = resolve_connect_selector_prefs(
-            &db.conn,
-            AgentType::Grok,
-            None,
-            None,
-            client_pick.clone(),
-        )
-        .await;
-        assert_eq!(
-            values,
-            prefs(&[("model", "grok-4.5")]),
-            "the model pick still seeds it"
-        );
-
-        let (_, values) = resolve_connect_selector_prefs(
-            &db.conn,
-            AgentType::Grok,
-            Some("grok-sess"),
-            None,
-            client_pick,
-        )
-        .await;
-        assert_eq!(
-            values.get("mode").map(String::as_str),
-            Some("auto"),
-            "a resume re-applies its own mode"
-        );
-
-        let (_, values) = resolve_connect_selector_prefs(
-            &db.conn,
-            AgentType::ClaudeCode,
-            None,
-            None,
-            prefs(&[("mode", "plan")]),
-        )
-        .await;
-        assert_eq!(values, prefs(&[("mode", "plan")]));
     }
 
     /// Grok's permission mode is recorded only once the conversation picks
@@ -6534,6 +6689,7 @@ mod tests {
         connection_on(&mgr, "c1", Some(cid), "grok-sess", true).await;
         let state = mgr.get_state("c1").await.expect("connection");
         state.write().await.agent_type = AgentType::Grok;
+        owns_its_row(&db, &mgr, "c1", cid).await;
         let grok_options = |mode: &str| AcpEvent::SessionConfigOptions {
             config_options: [("model", "grok-4.6"), ("reasoning_effort", "high"), ("mode", mode)]
                 .iter()
@@ -6541,16 +6697,23 @@ mod tests {
                 .collect(),
         };
         /// The permission mode a resume of the session would re-apply.
-        async fn resumed_mode(db: &crate::db::AppDatabase) -> Option<String> {
-            let (_, values) = resolve_connect_selector_prefs(
+        async fn resumed_mode(
+            db: &crate::db::AppDatabase,
+            mgr: &ConnectionManager,
+        ) -> Option<String> {
+            crate::commands::acp::resolve_connect_selection(
                 &db.conn,
+                mgr,
                 AgentType::Grok,
+                None,
                 Some("grok-sess"),
                 None,
                 BTreeMap::new(),
             )
-            .await;
-            values.get("mode").cloned()
+            .await
+            .config_values
+            .get("mode")
+            .cloned()
         }
 
         // Launched in Always approve, nothing picked: not recorded.
@@ -6558,25 +6721,21 @@ mod tests {
             .write()
             .await
             .apply_event(&grok_options("bypassPermissions"));
-        handle_event(&db.conn, &mgr, &on("c1", 1, AcpEvent::SelectorsReady), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
         assert_eq!(
             record_of(&db, cid).await.map(|r| r.config_values),
             Some(prefs(&[("model", "grok-4.6"), ("reasoning_effort", "high")]))
         );
         assert_eq!(
-            resumed_mode(&db).await,
+            resumed_mode(&db, &mgr).await,
             None,
             "a resume follows whatever the Grok settings launch it in now"
         );
 
         // Grok moved by itself (its own `/always-approve off`): still no pick.
         state.write().await.apply_event(&grok_options("default"));
-        handle_event(&db.conn, &mgr, &on("c1", 2, options_changed()), None)
-            .await
-            .unwrap();
-        assert_eq!(resumed_mode(&db).await, None);
+        persist(&mgr, "c1").await;
+        assert_eq!(resumed_mode(&db, &mgr).await, None);
 
         // The user picks Ask: from then on it is the conversation's, and every
         // later change of it is recorded too.
@@ -6585,15 +6744,11 @@ mod tests {
             s.grok_permission_picked = true;
             s.apply_event(&grok_options("default"));
         }
-        handle_event(&db.conn, &mgr, &on("c1", 3, options_changed()), None)
-            .await
-            .unwrap();
-        assert_eq!(resumed_mode(&db).await.as_deref(), Some("default"));
+        persist(&mgr, "c1").await;
+        assert_eq!(resumed_mode(&db, &mgr).await.as_deref(), Some("default"));
         state.write().await.apply_event(&grok_options("auto"));
-        handle_event(&db.conn, &mgr, &on("c1", 4, options_changed()), None)
-            .await
-            .unwrap();
-        assert_eq!(resumed_mode(&db).await.as_deref(), Some("auto"));
+        persist(&mgr, "c1").await;
+        assert_eq!(resumed_mode(&db, &mgr).await.as_deref(), Some("auto"));
     }
 
     /// The row a selector change lands on is broadcast, so every client's copy
@@ -6612,14 +6767,13 @@ mod tests {
         {
             let mut s = conn.state.write().await;
             s.external_id = Some("sess-1".to_string());
-            s.selectors_ready = true;
+            s.apply_event(&AcpEvent::SelectorsReady);
         }
         mgr.connections.lock().await.insert("c1".to_string(), conn);
+        owns_its_row(&db, &mgr, "c1", cid).await;
 
         agent_confirms(&mgr, "c1", "default", &[("model", "opus"), ("effort", "max")]).await;
-        handle_event(&db.conn, &mgr, &on("c1", 1, AcpEvent::SelectorsReady), None)
-            .await
-            .unwrap();
+        persist(&mgr, "c1").await;
 
         let mut upserted = None;
         while let Ok(event) = rx.try_recv() {
@@ -6630,12 +6784,11 @@ mod tests {
         let payload = upserted.expect("the recorded row is broadcast");
         assert_eq!(payload["kind"], "upsert");
         assert_eq!(payload["summary"]["id"], cid);
+        let selection = &payload["summary"]["selector_state"];
+        assert_eq!(selection["modeId"], "default");
         assert_eq!(
-            payload["summary"]["selector_state"],
-            serde_json::json!({
-                "modeId": "default",
-                "configValues": { "effort": "max", "model": "opus" }
-            })
+            selection["configValues"],
+            serde_json::json!({ "effort": "max", "model": "opus" })
         );
     }
 }

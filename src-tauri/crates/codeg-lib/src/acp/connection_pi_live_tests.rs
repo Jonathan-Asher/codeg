@@ -108,6 +108,7 @@ impl Harness {
             self.in_prompt = true;
         } else if let Some(stop) = record.get("promptEnd").and_then(Value::as_str) {
             self.emit(AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "sess".into(),
                 stop_reason: stop.into(),
                 agent_type: "pi".into(),

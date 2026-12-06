@@ -77,6 +77,18 @@ export type ShortcutActionId =
   | "switch_space_9"
   | "next_space"
   | "prev_space"
+  | "switch_assistant_1"
+  | "switch_assistant_2"
+  | "switch_assistant_3"
+  | "switch_assistant_4"
+  | "switch_assistant_5"
+  | "switch_assistant_6"
+  | "switch_assistant_7"
+  | "switch_assistant_8"
+  | "switch_assistant_9"
+  | "prev_assistant"
+  | "next_assistant"
+  | "cycle_assistant"
   | "send_message"
   | "newline_in_message"
   | "save_to_prompts"
@@ -204,6 +216,18 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: "switch_space_9" },
   { id: "next_space" },
   { id: "prev_space" },
+  { id: "switch_assistant_1" },
+  { id: "switch_assistant_2" },
+  { id: "switch_assistant_3" },
+  { id: "switch_assistant_4" },
+  { id: "switch_assistant_5" },
+  { id: "switch_assistant_6" },
+  { id: "switch_assistant_7" },
+  { id: "switch_assistant_8" },
+  { id: "switch_assistant_9" },
+  { id: "prev_assistant" },
+  { id: "next_assistant" },
+  { id: "cycle_assistant" },
   {
     id: "send_message",
   },
@@ -289,6 +313,18 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   switch_space_9: "workspace",
   next_space: "workspace",
   prev_space: "workspace",
+  switch_assistant_1: "workspace",
+  switch_assistant_2: "workspace",
+  switch_assistant_3: "workspace",
+  switch_assistant_4: "workspace",
+  switch_assistant_5: "workspace",
+  switch_assistant_6: "workspace",
+  switch_assistant_7: "workspace",
+  switch_assistant_8: "workspace",
+  switch_assistant_9: "workspace",
+  prev_assistant: "workspace",
+  next_assistant: "workspace",
+  cycle_assistant: "workspace",
   send_message: "composer",
   newline_in_message: "composer",
   save_to_prompts: "composer",
@@ -317,6 +353,56 @@ export const INPUT_SHORTCUT_IDS = new Set<ShortcutActionId>([
  * focus; the terminal's only while the terminal has it.
  */
 export type ShortcutFocus = "workspace" | "terminal" | "composer" | "settings"
+
+/** The assistants page's own keys (10.9): they act only while that page is
+ *  the current page. */
+export const ASSISTANT_SHORTCUT_IDS = [
+  "switch_assistant_1",
+  "switch_assistant_2",
+  "switch_assistant_3",
+  "switch_assistant_4",
+  "switch_assistant_5",
+  "switch_assistant_6",
+  "switch_assistant_7",
+  "switch_assistant_8",
+  "switch_assistant_9",
+  "prev_assistant",
+  "next_assistant",
+  "cycle_assistant",
+] as const satisfies readonly ShortcutActionId[]
+
+/** The workspace's tab keys. Under the assistants page the tabs are not
+ *  shown, and there the assistant keys win (the workspace's listener
+ *  stands down), so any of these can share a chord with any assistant key:
+ *  ⌘1–⌘9 switch tabs everywhere else and assistants there, and Ctrl+Tab —
+ *  `mod+tab`, the next tab — cycles the assistants there. */
+const TAB_NAVIGATION_IDS: ReadonlySet<ShortcutActionId> = new Set([
+  "switch_tab_1",
+  "switch_tab_2",
+  "switch_tab_3",
+  "switch_tab_4",
+  "switch_tab_5",
+  "switch_tab_6",
+  "switch_tab_7",
+  "switch_tab_8",
+  "switch_tab_9",
+  "next_tab",
+  "prev_tab",
+])
+const ASSISTANT_SHORTCUTS: ReadonlySet<ShortcutActionId> = new Set(
+  ASSISTANT_SHORTCUT_IDS
+)
+
+/** A tab key and an assistant key (see `TAB_NAVIGATION_IDS`). */
+function pageExclusiveShortcuts(
+  a: ShortcutActionId,
+  b: ShortcutActionId
+): boolean {
+  return (
+    (TAB_NAVIGATION_IDS.has(a) && ASSISTANT_SHORTCUTS.has(b)) ||
+    (ASSISTANT_SHORTCUTS.has(a) && TAB_NAVIGATION_IDS.has(b))
+  )
+}
 
 const ACTIVE_IN: Record<ShortcutContext, readonly ShortcutFocus[]> = {
   global: ["workspace", "terminal", "composer", "settings"],
@@ -389,6 +475,9 @@ export function pairShortcutActions(
   a: ShortcutActionId,
   b: ShortcutActionId
 ): ShortcutPairing {
+  // The assistants page and the tab strip are never in front together: one
+  // of these presses means one thing wherever it lands.
+  if (pageExclusiveShortcuts(a, b)) return { collides: false, shadows: [] }
   const contextA = shortcutContextOf(a)
   const contextB = shortcutContextOf(b)
   const shared = ACTIVE_IN[contextA].filter((focus) =>
@@ -551,6 +640,22 @@ const SHARED_DEFAULT_SHORTCUTS: SharedDefaults = {
   // is Ctrl+Alt + an arrow, which some Linux desktops keep for themselves.
   next_space: "mod+alt+arrowright",
   prev_space: "mod+alt+arrowleft",
+  // The assistants page's (10.9). The same chords as the tab keys, which
+  // stand down there.
+  switch_assistant_1: "mod+1",
+  switch_assistant_2: "mod+2",
+  switch_assistant_3: "mod+3",
+  switch_assistant_4: "mod+4",
+  switch_assistant_5: "mod+5",
+  switch_assistant_6: "mod+6",
+  switch_assistant_7: "mod+7",
+  switch_assistant_8: "mod+8",
+  switch_assistant_9: "mod+9",
+  prev_assistant: "alt+arrowup",
+  next_assistant: "alt+arrowdown",
+  // Ctrl+Tab. `mod` is Ctrl or ⌘ alike (⌘Tab never reaches the page on
+  // macOS), so this is the chord the next tab has.
+  cycle_assistant: "mod+tab",
   send_message: "enter",
   newline_in_message: "shift+enter",
   // Put what the message box holds into the session's Prompts tab for later
@@ -1139,6 +1244,37 @@ export function numberedSpaceIndexFromEvent(
   for (let index = 0; index < NUMBERED_SPACE_ACTION_IDS.length; index += 1) {
     const binding = shortcuts[NUMBERED_SPACE_ACTION_IDS[index]]
     if (binding && matchShortcutEvent(event, binding)) return index
+  }
+  return null
+}
+
+/** An assistants page key (10.9) an event is. */
+export type AssistantShortcut =
+  /** The `index`th assistant in the roster's order (0: the primary). */
+  | { kind: "switch"; index: number }
+  | { kind: "prev" }
+  | { kind: "next" }
+  /** The assistants in the order they were last opened. */
+  | { kind: "cycle" }
+
+export function assistantShortcutFromEvent(
+  event: ShortcutEventLike,
+  shortcuts: ShortcutSettings
+): AssistantShortcut | null {
+  for (let index = 0; index < 9; index += 1) {
+    const id = ASSISTANT_SHORTCUT_IDS[index]
+    if (matchShortcutEvent(event, shortcuts[id])) {
+      return { kind: "switch", index }
+    }
+  }
+  if (matchShortcutEvent(event, shortcuts.prev_assistant)) {
+    return { kind: "prev" }
+  }
+  if (matchShortcutEvent(event, shortcuts.next_assistant)) {
+    return { kind: "next" }
+  }
+  if (matchShortcutEvent(event, shortcuts.cycle_assistant)) {
+    return { kind: "cycle" }
   }
   return null
 }

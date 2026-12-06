@@ -1226,9 +1226,7 @@ export function useQuickAskSession({
       const live = store.getConnection(keyRef.current)
       if (!live || live.isViewer) return
       if (live.status !== "connected" && live.status !== "prompting") return
-      await actions.setConfigOption(keyRef.current, configId, valueId, {
-        remember: false,
-      })
+      await actions.setConfigOption(keyRef.current, configId, valueId)
     },
     [actions, store]
   )
