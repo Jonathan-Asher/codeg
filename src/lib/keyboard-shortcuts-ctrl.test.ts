@@ -395,3 +395,44 @@ describe("the next / previous space keys", () => {
     )
   })
 })
+
+describe("the second next / previous space keys", () => {
+  it("are ⌘] / ⌘[ on macOS, what mouse software sends for the side buttons", () => {
+    setShortcutPlatformForTests(true)
+    const defaults = defaultShortcutsFor(true)
+    expect(defaults.next_space_alt).toBe("mod+]")
+    expect(defaults.prev_space_alt).toBe("mod+[")
+    const forward = keyEvent("]", { metaKey: true, code: "BracketRight" })
+    const back = keyEvent("[", { metaKey: true, code: "BracketLeft" })
+    expect(matchShortcutEvent(forward, defaults.next_space_alt)).toBe(true)
+    expect(matchShortcutEvent(back, defaults.prev_space_alt)).toBe(true)
+    expect(matchShortcutEvent(back, defaults.next_space_alt)).toBe(false)
+    // ⇧⌘[ (the tab switch of many apps) and ⌥⌘[ are not the chord.
+    for (const press of [
+      keyEvent("{", { metaKey: true, shiftKey: true, code: "BracketLeft" }),
+      keyEvent("[", { metaKey: true, altKey: true, code: "BracketLeft" }),
+      keyEvent("[", { ctrlKey: true, code: "BracketLeft" }),
+    ]) {
+      expect(matchShortcutEvent(press, defaults.prev_space_alt)).toBe(false)
+    }
+    expect(formatShortcutLabel(defaults.prev_space_alt, true)).toContain("⌘")
+  })
+
+  it("take no chord from another default, and none off macOS", () => {
+    setShortcutPlatformForTests(true)
+    const mac = defaultShortcutsFor(true)
+    for (const id of ["next_space_alt", "prev_space_alt"] as const) {
+      expect(shortcutContextOf(id)).toBe("workspace")
+      const { clashes, shadows } = analyzeShortcutAssignment(id, mac[id], mac)
+      expect(clashes, id).toEqual([])
+      expect(shadows, id).toEqual([])
+    }
+    // Ctrl+[ is Escape in a terminal: unassigned on Windows and Linux.
+    const other = defaultShortcutsFor(false)
+    expect(other.next_space_alt).toBe("")
+    expect(other.prev_space_alt).toBe("")
+    expect(SHORTCUT_DEFINITIONS.map((d) => d.id)).toEqual(
+      expect.arrayContaining(["next_space_alt", "prev_space_alt"])
+    )
+  })
+})

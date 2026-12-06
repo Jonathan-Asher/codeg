@@ -1,93 +1,47 @@
 "use client"
 
 /**
- * A two-finger horizontal swipe on the sidebar moves the window to the next
- * or previous space, as in Arc: swipe left for the next one, right for the
- * previous one — the direction the trackpad scrolls (the system's "natural
- * scrolling" setting included), like turning a page.
+ * A two-finger sideways swipe on the sidebar moves the window to the next or
+ * previous space, as in Arc, following the fingers: swipe left for the next
+ * one, right for the previous one, the way the content moves with them. The
+ * transition itself is `lib/space-swipe/controller.ts`'s.
  *
- * A trackpad swipe arrives as a stream of wheel events, and keeps coming as
- * momentum after the fingers lift. The stream's horizontal travel is summed;
- * past `SWIPE_THRESHOLD_PX` the space changes once, and nothing more happens
- * until the stream has been quiet for `GESTURE_GAP_MS` — the gesture, its
- * momentum included, is over. A mostly vertical stream (scrolling the list)
- * never counts, and neither does a stream over something in the sidebar
- * that scrolls sideways itself while it still can (the space bar with many
- * spaces).
+ * In the desktop app on macOS the gesture's real phases come from the native
+ * side (`lib/space-swipe/native.ts`): the window tells it where the sidebar
+ * is, and hears when fingers start a sideways gesture there, how they move,
+ * and when they lift — momentum never counts. Everywhere else the phases are
+ * read from the sidebar's own wheel events (`lib/space-swipe/wheel-source.ts`).
  *
- * The switch itself can hold the page up for a moment, and the momentum
- * that piles up meanwhile can then arrive after what looks like a pause. So a
- * gesture that switched cannot end until the switch is on screen and
- * `STEP_COOLDOWN_MS` more have passed.
+ * A gesture over something in the sidebar that scrolls sideways itself while
+ * it still can (the space bar with many spaces) is that thing's.
  */
 
 import { useEffect, type RefObject } from "react"
-
-/** Horizontal travel, in CSS pixels, that makes a swipe. */
-export const SWIPE_THRESHOLD_PX = 70
-/** Quiet time that ends a gesture (momentum events come every frame). */
-export const GESTURE_GAP_MS = 220
-/** After a switch is on screen, how long its gesture still cannot end. */
-export const STEP_COOLDOWN_MS = 450
-
-export interface SwipeTracker {
-  /** Feed one wheel event; returns the step it triggers, if any. */
-  feed: (
-    event: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "timeStamp">
-  ) => 1 | -1 | null
-  /** The switch the last step asked for is on screen. */
-  settle: () => void
-}
-
-/** The gesture logic, apart from the DOM (for tests). `clock`: milliseconds,
- *  on the same time line as the events' `timeStamp`. */
-export function createSwipeTracker(
-  clock: () => number = () => performance.now()
-): SwipeTracker {
-  let travel = 0
-  let lastAt = -Infinity
-  let fired = false
-  // A gesture that switched holds on until its switch has settled.
-  let awaitingSettle = false
-  let holdUntil = -Infinity
-  return {
-    feed(event) {
-      const gap = event.timeStamp - lastAt
-      lastAt = event.timeStamp
-      const held = fired && (awaitingSettle || clock() < holdUntil)
-      if (gap > GESTURE_GAP_MS && !held) {
-        travel = 0
-        fired = false
-      }
-      // Lines or pages (a mouse wheel on some systems) are no trackpad swipe.
-      if (event.deltaMode !== 0) return null
-      const dx = event.deltaX
-      const dy = event.deltaY
-      if (Math.abs(dx) <= Math.abs(dy)) {
-        // Mostly vertical: a scroll of the list. Start over.
-        travel = 0
-        return null
-      }
-      if (fired) return null
-      travel += dx
-      if (Math.abs(travel) < SWIPE_THRESHOLD_PX) return null
-      fired = true
-      awaitingSettle = true
-      const step = travel > 0 ? 1 : -1
-      travel = 0
-      return step
-    },
-    settle() {
-      if (!awaitingSettle) return
-      awaitingSettle = false
-      holdUntil = clock() + STEP_COOLDOWN_MS
-    },
-  }
-}
+import {
+  beginSwipe,
+  cancelSwipe,
+  endSwipe,
+  isSwipeTracking,
+  moveSwipe,
+  schedulePreviewPrefetch,
+} from "@/lib/space-swipe/controller"
+import {
+  GESTURE_GAP_MS,
+  createWheelGestureSource,
+  type WheelAction,
+  type WheelGestureSource,
+} from "@/lib/space-swipe/wheel-source"
+import {
+  SPACE_SWIPE_EVENT,
+  nativeSpaceGesturesPossible,
+  setNativeSwipeRegion,
+  subscribeNative,
+  type NativeSwipePayload,
+} from "@/lib/space-swipe/native"
 
 /** Whether something between `target` and `root` would scroll sideways by
  *  `dx` itself. */
-function scrollsItself(
+export function scrollsItself(
   target: EventTarget | null,
   root: HTMLElement,
   dx: number
@@ -107,45 +61,188 @@ function scrollsItself(
   return false
 }
 
-/** One per window, outside React: a step can remount the sidebar while the
- *  gesture's momentum is still coming, and a fresh tracker would take that
- *  momentum for a new swipe. */
-const windowTracker = createSwipeTracker()
+/**
+ * Feeds a wheel source's phases to the transition. One per window, outside
+ * React: the sidebar can remount while a gesture's momentum is still coming,
+ * and a fresh source would take that momentum for a new swipe.
+ */
+interface WheelDriver {
+  source: WheelGestureSource
+  /** The gesture under way is the transition's. */
+  owns: boolean
+  timer: ReturnType<typeof setTimeout> | null
+  /** The last event: its time on the events' clock, and on ours. */
+  lastAt: number
+  lastSeen: number
+}
 
-/** Listen on `ref`'s element; `onStep` gets 1 (next) or -1 (previous), and
- *  returns what settles once its switch is done. */
+function createWheelDriver(): WheelDriver {
+  return {
+    source: createWheelGestureSource(),
+    owns: false,
+    timer: null,
+    lastAt: 0,
+    lastSeen: 0,
+  }
+}
+
+const domWheel = createWheelDriver()
+const nativeWheel = createWheelDriver()
+
+function route(driver: WheelDriver, actions: WheelAction[], width: number) {
+  for (const action of actions) {
+    if (action.kind === "began") {
+      driver.owns = beginSwipe(action.at, width)
+      if (driver.owns) moveSwipe(action.dx, action.at)
+    } else if (action.kind === "changed") {
+      if (driver.owns) moveSwipe(action.dx, action.at)
+    } else {
+      if (driver.owns) endSwipe(action.at, action.takeBack)
+      driver.owns = false
+    }
+  }
+}
+
+function feedWheel(
+  driver: WheelDriver,
+  sample: Parameters<WheelGestureSource["feed"]>[0],
+  width: () => number
+) {
+  route(driver, driver.source.feed(sample), width())
+  driver.lastAt = sample.timeStamp
+  driver.lastSeen = performance.now()
+  if (driver.timer) clearTimeout(driver.timer)
+  driver.timer = null
+  if (!driver.source.busy) return
+  // A stream ends when it goes quiet.
+  const check = () => {
+    driver.timer = null
+    const now = driver.lastAt + (performance.now() - driver.lastSeen)
+    route(driver, driver.source.idle(now), width())
+    if (driver.source.busy) driver.timer = setTimeout(check, GESTURE_GAP_MS)
+  }
+  driver.timer = setTimeout(check, GESTURE_GAP_MS + 5)
+}
+
+/** Listen on `ref`'s element (the sidebar) while `enabled`. */
 export function useSpaceSwipe(
   ref: RefObject<HTMLElement | null>,
-  onStep: (delta: 1 | -1) => Promise<unknown> | void,
   enabled = true
 ): void {
   useEffect(() => {
     const root = ref.current
     if (!root || !enabled) return
-    const tracker = windowTracker
+    const width = () => root.clientWidth
+    let disposed = false
+    let native = false
+    schedulePreviewPrefetch(2500)
+
+    // ── The page's own wheel events (until the native side answers, and
+    //    wherever it does not) ─────────────────────────────────────────────
     const onWheel = (event: WheelEvent) => {
+      if (native) return
       if (event.ctrlKey) return // a pinch
       const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      if (horizontal && scrollsItself(event.target, root, event.deltaX)) return
-      const step = tracker.feed(event)
+      if (
+        !domWheel.source.busy &&
+        horizontal &&
+        scrollsItself(event.target, root, event.deltaX)
+      ) {
+        return
+      }
+      feedWheel(domWheel, event, width)
       // A sideways stream here is ours: keep the browser from reading it as
       // back / forward.
-      if (horizontal && event.cancelable) event.preventDefault()
-      if (!step) return
-      // Settled once the switch is done and has been painted.
-      void Promise.resolve(onStep(step))
-        .catch(() => {})
-        .then(
-          () =>
-            new Promise<void>((resolve) =>
-              requestAnimationFrame(() =>
-                requestAnimationFrame(() => resolve())
-              )
-            )
-        )
-        .then(() => tracker.settle())
+      if (horizontal && event.cancelable && domWheel.source.tracking) {
+        event.preventDefault()
+      }
     }
     root.addEventListener("wheel", onWheel, { passive: false })
-    return () => root.removeEventListener("wheel", onWheel)
-  }, [ref, onStep, enabled])
+
+    // ── The native side (macOS app) ────────────────────────────────────────
+    let off = () => {}
+    let observer: ResizeObserver | null = null
+    let reportFrame: number | null = null
+    let ignoring = false
+    const report = () => {
+      reportFrame = null
+      const rect = root.getBoundingClientRect()
+      void setNativeSwipeRegion({
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      }).then((answer) => {
+        if (!disposed) native = answer
+      })
+    }
+    const scheduleReport = () => {
+      if (reportFrame == null) reportFrame = requestAnimationFrame(report)
+    }
+    if (nativeSpaceGesturesPossible()) {
+      off = subscribeNative<NativeSwipePayload>(
+        SPACE_SWIPE_EVENT,
+        (payload) => {
+          native = true
+          switch (payload.kind) {
+            case "began": {
+              const under =
+                payload.x != null && payload.y != null
+                  ? document.elementFromPoint(payload.x, payload.y)
+                  : null
+              ignoring = scrollsItself(under, root, payload.dx)
+              if (ignoring) return
+              if (beginSwipe(payload.t, width()))
+                moveSwipe(payload.dx, payload.t)
+              return
+            }
+            case "changed":
+              if (!ignoring && isSwipeTracking())
+                moveSwipe(payload.dx, payload.t)
+              return
+            case "ended":
+              if (!ignoring) endSwipe(payload.t)
+              ignoring = false
+              return
+            case "cancelled":
+              if (!ignoring) cancelSwipe()
+              ignoring = false
+              return
+            case "momentum":
+              // After the lift: never the transition's.
+              return
+            case "wheel":
+              feedWheel(
+                nativeWheel,
+                {
+                  deltaX: payload.dx,
+                  deltaY: 0,
+                  deltaMode: 0,
+                  timeStamp: payload.t,
+                },
+                width
+              )
+              return
+          }
+        }
+      )
+      report()
+      observer =
+        typeof ResizeObserver === "function"
+          ? new ResizeObserver(scheduleReport)
+          : null
+      observer?.observe(root)
+      window.addEventListener("resize", scheduleReport)
+    }
+
+    return () => {
+      disposed = true
+      root.removeEventListener("wheel", onWheel)
+      off()
+      observer?.disconnect()
+      window.removeEventListener("resize", scheduleReport)
+      if (reportFrame != null) cancelAnimationFrame(reportFrame)
+      if (nativeSpaceGesturesPossible()) void setNativeSwipeRegion(null)
+    }
+  }, [ref, enabled])
 }

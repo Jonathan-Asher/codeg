@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Keyboard, RotateCcw } from "lucide-react"
+import { Keyboard, Mouse, RotateCcw } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { useIsMac } from "@/hooks/use-is-mac"
@@ -23,6 +23,55 @@ import { settingsAnchorForShortcut } from "@/lib/settings-search/registry"
 import { Button } from "@/components/ui/button"
 import { isDesktop } from "@/lib/transport"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Switch } from "@/components/ui/switch"
+import {
+  SPACE_MOUSE_BUTTONS_EVENT,
+  readSpaceMouseButtons,
+  writeSpaceMouseButtons,
+} from "@/lib/space-swipe/mouse-buttons"
+
+/** The mouse's back / forward buttons switching spaces (this device). */
+function SpaceMouseButtonsSetting() {
+  const t = useTranslations("ShortcutSettings")
+  const [enabled, setEnabled] = useState(true)
+  useEffect(() => {
+    const sync = () => setEnabled(readSpaceMouseButtons())
+    sync()
+    window.addEventListener(SPACE_MOUSE_BUTTONS_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(SPACE_MOUSE_BUTTONS_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
+  }, [])
+  return (
+    <section
+      data-settings-anchor="shortcuts.mouseButtons"
+      className="rounded-xl border bg-card p-4"
+    >
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <Mouse className="h-4 w-4 text-muted-foreground" />
+            <h2 className="text-sm font-semibold">{t("mouseButtons.title")}</h2>
+          </div>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            {t("mouseButtons.description")}
+          </p>
+        </div>
+        <Switch
+          data-testid="space-mouse-buttons"
+          aria-label={t("mouseButtons.title")}
+          checked={enabled}
+          onCheckedChange={(next) => {
+            setEnabled(next)
+            writeSpaceMouseButtons(next)
+          }}
+        />
+      </div>
+    </section>
+  )
+}
 
 /** `ListFormat` is newer than the TypeScript lib this project targets. */
 type ListFormatConstructor = new (
@@ -332,6 +381,7 @@ export function ShortcutSettings() {
             })}
           </div>
         </section>
+        <SpaceMouseButtonsSetting />
       </div>
     </ScrollArea>
   )

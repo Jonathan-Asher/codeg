@@ -715,6 +715,14 @@
         "title": "前のスペース",
         "description": "ウィンドウを前のスペースに切り替え"
       },
+      "next_space_alt": {
+        "title": "次のスペース（2つ目のキー）",
+        "description": "次のスペースにも切り替えます。Logi Options+ などのマウスソフトが進むボタンにこのキーを送ることがあります"
+      },
+      "prev_space_alt": {
+        "title": "前のスペース（2つ目のキー）",
+        "description": "前のスペースにも切り替えます。Logi Options+ などのマウスソフトが戻るボタンにこのキーを送ることがあります"
+      },
       "send_message": {
         "title": "メッセージを送信",
         "description": "入力欄のメッセージを送信する"
@@ -787,6 +795,10 @@
       "message": "{shortcut} は同じ場所で {actions} に使われているため、どちらか一方しか使えません。",
       "takeOver": "「{action}」に割り当てる",
       "cancel": "キャンセル"
+    },
+    "mouseButtons": {
+      "title": "マウスの戻る・進むボタン",
+      "description": "マウスのサイドボタンで前と次のスペースに切り替えます。内蔵ブラウザのページ上では、そのページの履歴を戻る・進むのままです。"
     }
   },
   "SkillsSettings": {

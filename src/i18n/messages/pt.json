@@ -715,6 +715,14 @@
         "title": "Espaço anterior",
         "description": "Mudar a janela para o espaço anterior"
       },
+      "next_space_alt": {
+        "title": "Próximo espaço (segunda tecla)",
+        "description": "Também muda para o próximo espaço. Programas de mouse como o Logi Options+ podem enviá-la pelo botão avançar"
+      },
+      "prev_space_alt": {
+        "title": "Espaço anterior (segunda tecla)",
+        "description": "Também muda para o espaço anterior. Programas de mouse como o Logi Options+ podem enviá-la pelo botão voltar"
+      },
       "send_message": {
         "title": "Enviar mensagem",
         "description": "Enviar a mensagem atual na caixa de entrada"
@@ -787,6 +795,10 @@
       "message": "{shortcut} já é usado por {actions} no mesmo lugar, então só um deles pode mantê-lo.",
       "takeOver": "Usar para “{action}”",
       "cancel": "Cancelar"
+    },
+    "mouseButtons": {
+      "title": "Botões voltar e avançar do mouse",
+      "description": "Os botões laterais do mouse mudam para o espaço anterior e o próximo. Sobre uma página do navegador integrado, continuam voltando e avançando no histórico dela."
     }
   },
   "SkillsSettings": {

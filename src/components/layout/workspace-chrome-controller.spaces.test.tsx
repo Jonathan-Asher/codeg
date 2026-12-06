@@ -308,4 +308,35 @@ describe("WorkspaceChromeController — next / previous space", () => {
     expect(step).toHaveBeenCalledWith(1)
     expect(event.defaultPrevented).toBe(false)
   })
+
+  function pressBracket(
+    key: "[" | "]",
+    target: Element | Document = document,
+    before?: (event: Event) => void
+  ): Event {
+    const event = createEvent.keyDown(target, {
+      key,
+      code: key === "[" ? "BracketLeft" : "BracketRight",
+      metaKey: true,
+    })
+    before?.(event)
+    act(() => {
+      fireEvent(target, event)
+    })
+    return event
+  }
+
+  it("steps with ⌘] / ⌘[ too (what mouse software sends)", () => {
+    setup(true)
+    expect(pressBracket("]").defaultPrevented).toBe(true)
+    expect(step).toHaveBeenLastCalledWith(1)
+    pressBracket("[", xterm())
+    expect(step).toHaveBeenLastCalledWith(-1)
+  })
+
+  it("leaves ⌘[ to whatever focused took it first (the code editor)", () => {
+    setup(true)
+    pressBracket("[", document, (event) => event.preventDefault())
+    expect(step).not.toHaveBeenCalled()
+  })
 })

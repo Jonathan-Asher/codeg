@@ -715,6 +715,14 @@
         "title": "Vorheriger Space",
         "description": "Das Fenster zum vorherigen Space wechseln"
       },
+      "next_space_alt": {
+        "title": "Nächster Space (zweite Taste)",
+        "description": "Wechselt ebenfalls zum nächsten Space. Maus-Software wie Logi Options+ sendet sie unter Umständen für die Vorwärts-Taste"
+      },
+      "prev_space_alt": {
+        "title": "Vorheriger Space (zweite Taste)",
+        "description": "Wechselt ebenfalls zum vorherigen Space. Maus-Software wie Logi Options+ sendet sie unter Umständen für die Zurück-Taste"
+      },
       "send_message": {
         "title": "Nachricht senden",
         "description": "Die aktuelle Nachricht im Eingabefeld senden"
@@ -787,6 +795,10 @@
       "message": "{shortcut} wird an derselben Stelle bereits von {actions} verwendet, also kann nur eine Aktion ihn behalten.",
       "takeOver": "Stattdessen für „{action}“ verwenden",
       "cancel": "Abbrechen"
+    },
+    "mouseButtons": {
+      "title": "Zurück- und Vorwärts-Taste der Maus",
+      "description": "Die Seitentasten der Maus wechseln zum vorherigen und nächsten Space. Über einer Seite des integrierten Browsers blättern sie weiter in deren Verlauf."
     }
   },
   "SkillsSettings": {

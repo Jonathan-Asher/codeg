@@ -1244,6 +1244,20 @@
   }
 }
 
+/* The space transition's names above the space bar (space-swipe-layers.tsx):
+   in as the transition starts; the transition moves them from there. */
+@keyframes space-swipe-labels-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.space-swipe-labels {
+  animation: space-swipe-labels-in 120ms ease-out both;
+}
+
 /* The hue slider of the space editor's custom color (space-color-picker.tsx). */
 .space-hue-slider::-webkit-slider-thumb {
   -webkit-appearance: none;

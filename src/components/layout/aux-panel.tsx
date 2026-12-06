@@ -51,6 +51,7 @@ import { AutomationsAuxTab } from "./aux-panel-automations-tab"
 import { TasksAuxTab } from "./aux-panel-tasks-tab"
 import { ForgeAuxTab } from "./aux-panel-forge-tab"
 import { PreparedPromptsTab } from "./aux-panel-prompts-tab"
+import { SpaceSwipeWash } from "@/components/spaces/space-swipe-layers"
 
 const LAZY_TABS: AuxPanelTab[] = [
   "prompts",
@@ -377,7 +378,7 @@ export function AuxPanel() {
                 draws a hairline bottom border to separate it from the tab
                 content — both are `[data-workspace-bg="on"]`-gated, so
                 off-image is unchanged. */}
-            <div className="flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3 space-chrome">
+            <div className="relative isolate flex h-10 shrink-0 items-center bg-muted ws-transparent-bg ws-strip-line pl-3 space-chrome">
               <h2
                 data-tauri-drag-region
                 className="min-w-0 truncate text-[0.8125rem] leading-5 font-semibold"
@@ -386,6 +387,7 @@ export function AuxPanel() {
               </h2>
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
               <ChromeReserve width={rightReserve} line={false} />
+              <SpaceSwipeWash surface="strip" />
             </div>
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">{panels}</div>

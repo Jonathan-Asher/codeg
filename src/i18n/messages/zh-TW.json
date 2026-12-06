@@ -715,6 +715,14 @@
         "title": "上一個空間",
         "description": "將視窗切換到上一個空間"
       },
+      "next_space_alt": {
+        "title": "下一個空間（第二按鍵）",
+        "description": "同樣切換到下一個空間。Logi Options+ 等滑鼠軟體可能會為前進鍵送出此按鍵"
+      },
+      "prev_space_alt": {
+        "title": "上一個空間（第二按鍵）",
+        "description": "同樣切換到上一個空間。Logi Options+ 等滑鼠軟體可能會為返回鍵送出此按鍵"
+      },
       "send_message": {
         "title": "傳送訊息",
         "description": "在輸入框中傳送目前的訊息"
@@ -787,6 +795,10 @@
       "message": "{shortcut} 已在同一位置被 {actions} 使用，只能保留其中一個。",
       "takeOver": "改為用於「{action}」",
       "cancel": "取消"
+    },
+    "mouseButtons": {
+      "title": "滑鼠返回與前進鍵",
+      "description": "滑鼠側鍵切換到上一個與下一個空間。在內建瀏覽器頁面上，它們仍會在該頁面的歷史記錄中返回與前進。"
     }
   },
   "SkillsSettings": {
