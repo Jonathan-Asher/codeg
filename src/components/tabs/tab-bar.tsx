@@ -1548,6 +1548,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           kind: "group",
           name: group?.name || tTabs("unnamedGroup"),
           tint: manualGroupTintVars(group?.color ?? "grey"),
+          tintKind: "manual",
           count,
         }
       }
@@ -1556,6 +1557,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         kind: "group",
         name: visual?.label ?? "",
         tint: visual?.style,
+        tintKind: "run",
         count,
       }
     },

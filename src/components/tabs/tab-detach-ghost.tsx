@@ -68,8 +68,10 @@ export type TabDetachGhostContent =
   | {
       kind: "group"
       name: string
-      /** The group's tint vars, for its color dot. */
+      /** The group's tint vars, for its color dot: a tab group's own
+       *  (`manual`), or a folder's or status band's (`run`). */
       tint?: CSSProperties
+      tintKind?: "manual" | "run"
       /** How many tabs the group has. */
       count: number
     }
@@ -227,6 +229,7 @@ export function TabDetachGhost() {
             <GhostGroup
               name={content.name}
               tint={content.tint}
+              tintKind={content.tintKind}
               count={content.count}
             />
           )}
@@ -274,9 +277,14 @@ function GhostTab({ tab, count }: { tab: TabDetachGhostTab; count: number }) {
   const preview = [tab.agentLabel, tab.folderName].filter(Boolean).join(" · ")
   return (
     <>
-      {/* The tab as it sits on the strip, in front. */}
+      {/* The tab as it sits on the strip: its status, its agent, its title. */}
       <div className="flex h-9 items-center gap-1.5 px-2.5 text-xs">
         <ConversationStatusDot status={tab.status} />
+        {tab.subagent ? (
+          <BotIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : tab.agentType ? (
+          <AgentIcon agentType={tab.agentType} className="size-3.5 shrink-0" />
+        ) : null}
         <span
           data-tab-detach-title
           className={cn(
@@ -288,30 +296,23 @@ function GhostTab({ tab, count }: { tab: TabDetachGhostTab; count: number }) {
         </span>
         {count > 1 && <CountPill count={count} />}
       </div>
-      {/* The session behind it: who runs it, where. */}
-      <div className="flex flex-col gap-1 border-t border-border/60 bg-muted/40 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
-        {(preview || tab.subagent) && (
-          <div className="flex min-w-0 items-center gap-1.5">
-            {tab.subagent ? (
-              <BotIcon className="size-3.5 shrink-0" />
-            ) : tab.agentType ? (
-              <AgentIcon
-                agentType={tab.agentType}
-                className="size-3.5 shrink-0"
-              />
-            ) : null}
+      {/* The session behind it: who runs it, where; a split tab's other
+          pane. */}
+      {(preview || tab.splitTitle) && (
+        <div className="flex flex-col gap-1 border-t border-border/60 bg-muted/40 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
+          {preview && (
             <span data-tab-detach-preview className="truncate">
               {preview}
             </span>
-          </div>
-        )}
-        {tab.splitTitle && (
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Columns2 className="size-3.5 shrink-0" />
-            <span className="truncate">{tab.splitTitle}</span>
-          </div>
-        )}
-      </div>
+          )}
+          {tab.splitTitle && (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Columns2 className="size-3.5 shrink-0" />
+              <span className="truncate">{tab.splitTitle}</span>
+            </div>
+          )}
+        </div>
+      )}
     </>
   )
 }
@@ -319,16 +320,23 @@ function GhostTab({ tab, count }: { tab: TabDetachGhostTab; count: number }) {
 function GhostGroup({
   name,
   tint,
+  tintKind = "manual",
   count,
 }: {
   name: string
   tint?: CSSProperties
+  tintKind?: "manual" | "run"
   count: number
 }) {
   return (
     <div className="flex h-9 items-center gap-1.5 px-2.5 text-xs">
       <span
-        className="manual-group-chip size-2.5 shrink-0 rounded-full"
+        className={cn(
+          "size-2.5 shrink-0 rounded-full",
+          tintKind === "manual"
+            ? "manual-group-chip"
+            : "folder-title-tint bg-current"
+        )}
         style={tint}
       />
       <span

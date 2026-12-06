@@ -679,6 +679,49 @@ describe("a tab pulled off the strip", () => {
     expect(order()).toEqual(IDS)
   })
 
+  it("shows a tab group's card when its chip is pulled off", async () => {
+    useTabStore.setState({
+      manualGroups: {
+        groups: {
+          work: { id: "work", name: "Work", color: "blue", collapsed: false },
+        },
+        members: { b1: "work", c1: "work" },
+      },
+    })
+    const { container } = renderApp()
+    await settleStartup()
+    const boxes = layoutStrip(container)
+    const chip = boxes.get("run:manual-work")!
+    const chipEl = container.querySelector<HTMLElement>(
+      '[data-strip-slot="run:manual-work"]'
+    )!
+    const x0 = chip.left + chip.width / 2
+    act(() => {
+      fireEvent.pointerDown(chipEl, at(x0, 20))
+    })
+    moveTo(x0 + 6)
+    moveTo(400, 300)
+    expect(ghost()).toHaveAttribute("data-tab-detach-ghost", "group")
+    expect(ghost()!.querySelector("[data-tab-detach-title]")!.textContent).toBe(
+      "Work"
+    )
+    expect(
+      ghost()!.querySelector("[data-tab-detach-count-pill]")!.textContent
+    ).toBe("2 tabs")
+    // The chip and its tabs leave the strip; the tabs after them close up.
+    for (const id of ["b1", "c1"]) {
+      expect(slotEl(container, id).style.opacity).toBe("0")
+    }
+    expect(chipEl.style.opacity).toBe("0")
+    expect(slotEl(container, "d1").style.transform).toBe(
+      `translate3d(-${chip.width + 200}px, 0, 0)`
+    )
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" })
+    })
+    expect(ghost()).toBeNull()
+  })
+
   it("asks for nothing a frame: no calls to the app, no store writes", async () => {
     const { container } = renderApp()
     await settleStartup()
