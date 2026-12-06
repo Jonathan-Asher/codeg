@@ -22,7 +22,12 @@
  */
 
 import { create } from "zustand"
-import { spaceStepCandidates, switchToFirstAvailable } from "@/lib/space-switch"
+import {
+  prefetchTabSetSwitch,
+  spaceStepCandidates,
+  switchToFirstAvailable,
+} from "@/lib/space-switch"
+import { fetchTabSet } from "@/lib/tab-set-cache"
 import { spaceOfTabSet, useSpacesStore } from "@/stores/spaces-store"
 import { useTabStore } from "@/stores/tab-store"
 import { currentTabSet, type TabSetRef } from "@/lib/workspace-window"
@@ -600,7 +605,10 @@ export function schedulePreviewPrefetch(delayMs = 1500): void {
     if (current || useSpacesStore.getState().supported !== true) return
     for (const delta of [1, -1] as const) {
       const ref = spaceStepCandidates(delta, { wrap: false })[0]
-      if (ref && !cachedTabPreview(ref)) void loadTabPreview(ref)
+      if (!ref) continue
+      if (!cachedTabPreview(ref)) void loadTabPreview(ref)
+      // And the set itself, for the switch the next swipe ends in.
+      void fetchTabSet(ref)
     }
   }, delayMs)
 }
@@ -627,6 +635,10 @@ export function beginSwipe(at: number, bandWidth: number): boolean {
     at
   )
   start(targets, bandWidth, gesture)
+  // Either side may be where it lands: have both at hand by then.
+  for (const target of [targets[1], targets[-1]]) {
+    if (target) prefetchTabSetSwitch(target.ref)
+  }
   return true
 }
 
@@ -716,6 +728,7 @@ export function requestSpaceStep(
   if (!target) return false
   const targets = { 1: null, [-1]: null } as Transition["targets"]
   targets[delta] = target
+  prefetchTabSetSwitch(target.ref)
   const t = start(targets, 0, null)
   t.direction = delta
   void (async () => {

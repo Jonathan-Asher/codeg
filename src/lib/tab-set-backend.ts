@@ -169,6 +169,14 @@ export function writeWindowTabs(
   return next
 }
 
+/** A loose set as this device keeps it: read at once, no backend involved. */
+export function readLooseTabSet(
+  ref: Extract<TabSetRef, { kind: "loose" }>
+): OpenedTabsSnapshot {
+  const stored = readWindowTabs(tabSetScope(ref))
+  return { version: stored.version, items: normalizeTabSet(stored.items) }
+}
+
 /** The persisted tab set `ref` (the one on screen by default). */
 export async function loadTabSet(
   ref: TabSetRef = currentTabSet()
@@ -178,10 +186,8 @@ export async function loadTabSet(
       return listOpenedTabs()
     case "space":
       return listSpaceTabs(ref.spaceId)
-    case "loose": {
-      const stored = readWindowTabs(tabSetScope(ref))
-      return { version: stored.version, items: normalizeTabSet(stored.items) }
-    }
+    case "loose":
+      return readLooseTabSet(ref)
   }
 }
 

@@ -21,10 +21,12 @@ import { spaceOfTabSet, useSpacesStore } from "@/stores/spaces-store"
 import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
 import {
   claimTabSetOnStartup,
+  fillTabSetCopies,
   leaveDeletedSpace,
   switchSpaceAtIndex,
   switchWindowToTabSet,
 } from "@/lib/space-switch"
+import { pruneCachedSpaces } from "@/lib/tab-set-cache"
 import { requestSpaceStep } from "@/lib/space-swipe/controller"
 import { useSpaceMouseButtons } from "@/components/spaces/use-space-mouse-buttons"
 import {
@@ -35,6 +37,10 @@ import { forgetSpaceRecords } from "@/lib/tab-set-backend"
 import { cacheSpaceThemes, setWindowSpaceColor } from "@/lib/window-theme"
 import { currentServerKey } from "@/lib/workspace-window"
 import { useWindowSpaceReport } from "@/hooks/use-window-space-report"
+
+/** How long after the spaces list arrives (or changes) the window reads the
+ *  sets it has no copy of: past the burst of reads a window starts with. */
+const TAB_SET_FILL_DELAY_MS = 800
 
 export function SpacesBridge() {
   const t = useTranslations("Spaces")
@@ -87,6 +93,19 @@ export function SpacesBridge() {
         if (!ids.has(id)) forgetSpaceRecords(currentServerKey(), id)
       }
     }
+    pruneCachedSpaces(ids)
+  }, [supported, spaces])
+
+  // ── Every space's tabs at hand, so a switch shows them at once ───────────
+  //    (`tab-set-cache.ts`): read in a quiet moment once the list is in, and
+  //    again for a set the list shows the copy is behind on.
+  useEffect(() => {
+    if (supported !== true) return
+    const timer = setTimeout(
+      () => void fillTabSetCopies(),
+      TAB_SET_FILL_DELAY_MS
+    )
+    return () => clearTimeout(timer)
   }, [supported, spaces])
   useEffect(() => {
     if (supported !== true || tabSet.kind !== "space") return

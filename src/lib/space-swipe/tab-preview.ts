@@ -13,6 +13,7 @@
 import { useTabStore } from "@/stores/tab-store"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { loadTabSet } from "@/lib/tab-set-backend"
+import { cachedTabSet, fetchTabSet } from "@/lib/tab-set-cache"
 import {
   currentServerKey,
   currentTabSet,
@@ -112,7 +113,14 @@ export async function loadTabPreview(
   ref: TabSetRef
 ): Promise<PreviewTab[] | null> {
   try {
-    const snapshot = await loadTabSet(ref)
+    // A server's set through the window's copy of it (one read serves the
+    // picture and the switch).
+    let snapshot = cachedTabSet(ref)
+    if (!snapshot && ref.kind !== "loose") {
+      await fetchTabSet(ref)
+      snapshot = cachedTabSet(ref)
+    }
+    if (!snapshot) snapshot = await loadTabSet(ref)
     const titles = new Map<number, string>()
     for (const summary of useAppWorkspaceStore.getState().conversations) {
       if (summary.title) titles.set(summary.id, summary.title)

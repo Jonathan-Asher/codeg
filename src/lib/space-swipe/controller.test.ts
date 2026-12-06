@@ -12,12 +12,17 @@ const h = vi.hoisted(() => ({
   switchToFirstAvailable: vi.fn(),
   setWindowSpaceColor: vi.fn(),
   rememberShownTabs: vi.fn(),
+  prefetchTabSetSwitch: vi.fn(),
 }))
 
 vi.mock("@/lib/space-switch", () => ({
   spaceStepCandidates: (delta: number, { wrap }: { wrap: boolean }) =>
     (wrap ? h.wrapCandidates : h.candidates)[delta],
   switchToFirstAvailable: h.switchToFirstAvailable,
+  prefetchTabSetSwitch: h.prefetchTabSetSwitch,
+}))
+vi.mock("@/lib/tab-set-cache", () => ({
+  fetchTabSet: vi.fn(async () => {}),
 }))
 vi.mock("@/lib/window-theme", () => ({
   readGlobalThemeColor: () => null,
