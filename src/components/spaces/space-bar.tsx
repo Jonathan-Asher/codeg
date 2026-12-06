@@ -4,11 +4,14 @@
  * The space bar at the foot of the sidebar: one dot per space of the server
  * (its emoji, else its color), a dashed dot for this window's untitled set,
  * and "+". A click shows that space in this window — or brings forward the
- * window that already shows it; a right click edits, deletes or moves it.
- * Hidden against a server without spaces.
+ * window that already shows it; a right click edits, deletes or moves it,
+ * and dragging a dot along the bar reorders the spaces. While a space
+ * transition plays (a swipe, a step) its ring slides between the dots and
+ * the names cross over above the bar. Hidden against a server without
+ * spaces.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
@@ -41,6 +44,16 @@ import {
   confirmDeleteSpace,
   openSpaceEditor,
 } from "@/components/spaces/space-dialogs"
+import {
+  SpaceSwipeIndicator,
+  SpaceSwipeLabels,
+} from "@/components/spaces/space-swipe-layers"
+import { useSpaceReorder } from "@/components/spaces/use-space-reorder"
+import {
+  isSpaceTransitionLanding,
+  registerSwipeLayer,
+  useSpaceSwipeView,
+} from "@/lib/space-swipe/controller"
 
 const DOT =
   "relative flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[0.8125rem] leading-none outline-none transition-[transform,box-shadow] duration-100 hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring"
@@ -153,7 +166,8 @@ export function SpaceBar() {
   const [flash, setFlash] = useState<SpaceFlash | null>(null)
   if (shownKey !== lastKey) {
     setLastKey(shownKey)
-    if (lastKey != null && shownKey != null) {
+    // A transition shows the names itself.
+    if (lastKey != null && shownKey != null && !isSpaceTransitionLanding()) {
       const space =
         shownKey === "loose" ? null : spaces.find((s) => s.id === shownKey)
       setFlash({
@@ -165,6 +179,27 @@ export function SpaceBar() {
     }
   }
   const clearFlash = useMemo(() => () => setFlash(null), [])
+
+  // A space transition moves its own ring over the dots and names the
+  // spaces itself.
+  const transition = useSpaceSwipeView((s) => s.active)
+  const transitionLabels = useSpaceSwipeView((s) => s.labels)
+  const [barEl, setBar] = useState<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!barEl) return
+    return registerSwipeLayer("bar", barEl)
+  }, [barEl])
+  const spaceIds = useMemo(() => spaces.map((s) => s.id), [spaces])
+  const reorder = useCallback(
+    (orderedIds: number[]) => {
+      void useSpacesStore
+        .getState()
+        .reorder(orderedIds)
+        .catch(() => toast.error(t("saveFailed")))
+    },
+    [t]
+  )
+  useSpaceReorder(barEl, spaceIds, reorder)
 
   if (supported !== true) return null
   const shown = spaceOfTabSet(spaces, tabSet)
@@ -191,13 +226,20 @@ export function SpaceBar() {
 
   return (
     <div className="relative shrink-0">
-      {flash && <SpaceFlashPill flash={flash} onDone={clearFlash} />}
+      {transitionLabels ? (
+        <SpaceSwipeLabels />
+      ) : (
+        flash && <SpaceFlashPill flash={flash} onDone={clearFlash} />
+      )}
       <div
+        ref={setBar}
         data-space-bar
+        data-space-transition={transition || undefined}
         role="toolbar"
         aria-label={t("barLabel")}
-        className="flex items-center gap-1 overflow-x-auto border-t border-sidebar-border px-2 py-1.5 [scrollbar-width:none]"
+        className="relative flex items-center gap-1 overflow-x-auto border-t border-sidebar-border px-2 py-1.5 [scrollbar-width:none]"
       >
+        {transition && <SpaceSwipeIndicator />}
         {showLoose && windowId != null && (
           <ContextMenu>
             <ContextMenuTrigger asChild>
@@ -215,6 +257,7 @@ export function SpaceBar() {
                   DOT,
                   "border border-dashed border-muted-foreground/60",
                   tabSet.kind === "loose" &&
+                    !transition &&
                     "ring-2 ring-primary ring-offset-1 ring-offset-sidebar"
                 )}
               />
@@ -252,7 +295,9 @@ export function SpaceBar() {
                   }
                   className={cn(
                     DOT,
+                    "data-[space-dragging]:cursor-grabbing",
                     active &&
+                      !transition &&
                       "ring-2 ring-primary ring-offset-1 ring-offset-sidebar"
                   )}
                 >

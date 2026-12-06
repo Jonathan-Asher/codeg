@@ -715,6 +715,14 @@
         "title": "Espacio anterior",
         "description": "Cambiar la ventana al espacio anterior"
       },
+      "next_space_alt": {
+        "title": "Espacio siguiente (segunda tecla)",
+        "description": "También cambia al espacio siguiente. Programas de ratón como Logi Options+ pueden enviarla con el botón de avanzar"
+      },
+      "prev_space_alt": {
+        "title": "Espacio anterior (segunda tecla)",
+        "description": "También cambia al espacio anterior. Programas de ratón como Logi Options+ pueden enviarla con el botón de retroceder"
+      },
       "send_message": {
         "title": "Enviar mensaje",
         "description": "Enviar el mensaje actual en el cuadro de entrada"
@@ -787,6 +795,10 @@
       "message": "{shortcut} ya lo usa {actions} en el mismo lugar, así que solo uno puede conservarlo.",
       "takeOver": "Usarlo para «{action}»",
       "cancel": "Cancelar"
+    },
+    "mouseButtons": {
+      "title": "Botones atrás y adelante del ratón",
+      "description": "Los botones laterales del ratón cambian al espacio anterior y al siguiente. Sobre una página del navegador integrado siguen yendo atrás y adelante en su historial."
     }
   },
   "SkillsSettings": {

@@ -93,6 +93,10 @@ import { workspaceWindowTitle } from "@/lib/workspace-window-title"
 import { WorkspaceWindowBridge } from "@/components/workspace/workspace-window-bridge"
 import { SpacesBridge } from "@/components/spaces/spaces-bridge"
 import { SpaceDialogsHost } from "@/components/spaces/space-dialogs"
+import {
+  SpaceSwipeStripHost,
+  SpaceSwipeWash,
+} from "@/components/spaces/space-swipe-layers"
 import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
 import { spaceOfTabSet, useSpacesStore } from "@/stores/spaces-store"
 import {
@@ -476,9 +480,12 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                   TOP-edge strips re-create the corner reserves themselves (see
                   SplitStripCornerReserve in conversation-detail-panel). */}
                 {!isConvSplit && (
-                  <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg space-chrome">
+                  <div className="relative isolate flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg space-chrome">
+                    {/* The space transition: the strip slides out for the
+                        picture of the next space's tabs, and the row takes
+                        its color (space-swipe-layers). */}
                     <ChromeReserve width={leftCornerWidth} />
-                    <div className="flex min-w-0 flex-1 items-stretch">
+                    <SpaceSwipeStripHost className="flex min-w-0 flex-1 items-stretch">
                       {showConvStrip ? (
                         // The unsplit strip IS the column's top-right strip,
                         // so it carries the maximize/restore button.
@@ -491,10 +498,11 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                           className="h-full min-w-0 flex-1 ws-strip-line"
                         />
                       )}
-                    </div>
+                    </SpaceSwipeStripHost>
                     {convHoldsRight && (
                       <ChromeReserve width={rightCornerWidth} />
                     )}
+                    <SpaceSwipeWash surface="strip" />
                   </div>
                 )}
                 {/* Pane activation lives on the CONTENT, not the top bar: clicking
@@ -602,12 +610,13 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
                     hairline bottom border (ws-strip-line) sits under the reserves
                     and inactive tabs, arching over the active tab (the active
                     browser-tab-item's `::after`) — same as the conversation column. */}
-                <div className="flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg space-chrome">
+                <div className="relative isolate flex h-10 shrink-0 items-stretch bg-muted ws-transparent-bg space-chrome">
                   {fileHoldsLeft && <ChromeReserve width={leftCornerWidth} />}
                   <div className="flex min-w-0 flex-1 items-stretch">
                     <FileWorkspaceTabBar />
                   </div>
                   {fileHoldsRight && <ChromeReserve width={rightCornerWidth} />}
+                  <SpaceSwipeWash surface="strip" />
                 </div>
                 {/* Pane activation on the file content + its detail header, not
                     the top bar (see the conversation section). */}
@@ -1345,10 +1354,11 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
               it closes, but the panel keeps a shrinking width for the 240ms
               slide — an un-backed wrapper would show the root `bg-background`
               (white) through that gap. */}
-          <div className="relative h-full min-h-0 overflow-hidden ws-surface-sidebar">
+          <div className="relative isolate h-full min-h-0 overflow-hidden ws-surface-sidebar">
             <div className="h-full" style={sidebarSlideHold}>
               {sidebarElement}
             </div>
+            <SpaceSwipeWash surface="sidebar" />
           </div>
         </ResizablePanel>
 

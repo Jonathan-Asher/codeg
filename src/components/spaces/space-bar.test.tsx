@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -6,6 +6,7 @@ import enMessages from "@/i18n/messages/en.json"
 
 const h = vi.hoisted(() => ({
   listSpaces: vi.fn(),
+  reorderSpaces: vi.fn(),
   switchWindowToSpace: vi.fn(async () => ({ kind: "switched" })),
   switchWindowToTabSet: vi.fn(async () => ({ kind: "switched" })),
 }))
@@ -14,7 +15,7 @@ vi.mock("@/lib/spaces-api", () => ({
   listSpaces: h.listSpaces,
   createSpace: vi.fn(),
   updateSpace: vi.fn(),
-  reorderSpaces: vi.fn(),
+  reorderSpaces: h.reorderSpaces,
   deleteSpace: vi.fn(),
   listSpaceTabs: vi.fn(async () => ({ version: 0, items: [] })),
   saveSpaceTabs: vi.fn(),
@@ -32,7 +33,21 @@ vi.mock("@/lib/space-switch", () => ({
   leaveDeletedSpace: vi.fn(),
 }))
 
+// jsdom has no PointerEvent: a MouseEvent with the pointer fields stands in.
+if (typeof window !== "undefined" && !("PointerEvent" in window)) {
+  class PointerEventStandIn extends MouseEvent {
+    pointerId: number
+    constructor(type: string, init: MouseEventInit & { pointerId?: number }) {
+      super(type, init)
+      this.pointerId = init.pointerId ?? 0
+    }
+  }
+  ;(window as unknown as { PointerEvent: unknown }).PointerEvent =
+    PointerEventStandIn
+}
+
 import { SpaceBar } from "./space-bar"
+import { moveItem, neighbourShift, reorderIndex } from "./use-space-reorder"
 import type { Space } from "@/lib/spaces-api"
 import { resetSpacesStore, useSpacesStore } from "@/stores/spaces-store"
 import { __resetWorkspaceWindowForTests } from "@/lib/workspace-window"
@@ -62,6 +77,7 @@ beforeEach(() => {
   localStorage.clear()
   resetSpacesStore()
   h.listSpaces.mockReset()
+  h.reorderSpaces.mockReset()
   h.switchWindowToSpace.mockClear()
   h.switchWindowToTabSet.mockClear()
   __resetWorkspaceWindowForTests(null, { kind: "default" })
@@ -161,5 +177,153 @@ describe("the space bar", () => {
         .querySelector('[data-space-dot="1"]')
         ?.getAttribute("aria-pressed")
     ).toBe("false")
+  })
+})
+
+/** Give the bar's dots a box each, 28 px apart (jsdom lays nothing out). */
+function layoutDots() {
+  const dots = Array.from(
+    document.querySelectorAll<HTMLElement>("[data-space-dot]")
+  )
+  dots.forEach((dot, index) => {
+    const left = 8 + index * 28
+    dot.getBoundingClientRect = () =>
+      ({
+        left,
+        right: left + 24,
+        width: 24,
+        top: 0,
+        bottom: 24,
+        height: 24,
+        x: left,
+        y: 0,
+        toJSON() {},
+      }) as DOMRect
+  })
+}
+
+function dot(key: string): HTMLElement {
+  return document.querySelector(`[data-space-dot="${key}"]`) as HTMLElement
+}
+
+describe("dragging a space's dot", () => {
+  beforeEach(() => {
+    useSpacesStore
+      .getState()
+      .applyList([
+        spaceRow(1, { name: "Default", isDefault: true, sortOrder: 0 }),
+        spaceRow(3, { name: "Clients", sortOrder: 1 }),
+        spaceRow(5, { name: "Infra", sortOrder: 2 }),
+      ])
+    h.reorderSpaces.mockImplementation(async (ids: number[]) =>
+      ids.map((id, sortOrder) =>
+        spaceRow(id, { sortOrder, isDefault: id === 1 })
+      )
+    )
+  })
+
+  it("puts the space where it is dropped and saves the order", async () => {
+    renderBar()
+    layoutDots()
+    const first = dot("1")
+    fireEvent.pointerDown(first, { button: 0, pointerId: 7, clientX: 20 })
+    // Past the second dot's center (48), short of the third's (76).
+    fireEvent.pointerMove(window, { pointerId: 7, clientX: 20 + 40 })
+    // The neighbour it passed made room.
+    expect(dot("3").style.transform).toContain("-28px")
+    expect(dot("5").style.transform).toBe("")
+    fireEvent.pointerUp(window, { pointerId: 7, clientX: 60 })
+    // The click that ends a drag switches nothing.
+    fireEvent.click(first)
+    expect(h.switchWindowToSpace).not.toHaveBeenCalled()
+    expect(h.reorderSpaces).toHaveBeenCalledWith([3, 1, 5])
+    // At once, before the server answers, and the offsets are gone.
+    expect(useSpacesStore.getState().spaces.map((s) => s.id)).toEqual([3, 1, 5])
+    expect(dot("3").style.transform).toBe("")
+  })
+
+  it("works on a bar that shows up once the spaces are listed", () => {
+    resetSpacesStore()
+    renderBar()
+    expect(document.querySelector("[data-space-bar]")).toBeNull()
+    act(() => {
+      useSpacesStore
+        .getState()
+        .applyList([
+          spaceRow(1, { name: "Default", isDefault: true, sortOrder: 0 }),
+          spaceRow(3, { name: "Clients", sortOrder: 1 }),
+        ])
+    })
+    layoutDots()
+    fireEvent.pointerDown(dot("3"), { button: 0, pointerId: 9, clientX: 48 })
+    fireEvent.pointerMove(window, { pointerId: 9, clientX: 10 })
+    fireEvent.pointerUp(window, { pointerId: 9, clientX: 10 })
+    expect(h.reorderSpaces).toHaveBeenCalledWith([3, 1])
+  })
+
+  it("is a click when the pointer barely moves", () => {
+    renderBar()
+    layoutDots()
+    const target = dot("5")
+    fireEvent.pointerDown(target, { button: 0, pointerId: 2, clientX: 76 })
+    fireEvent.pointerMove(window, { pointerId: 2, clientX: 78 })
+    fireEvent.pointerUp(window, { pointerId: 2, clientX: 78 })
+    fireEvent.click(target)
+    expect(h.reorderSpaces).not.toHaveBeenCalled()
+    expect(h.switchWindowToSpace).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 5 })
+    )
+  })
+
+  it("changes nothing when dropped back in place, or called off", () => {
+    renderBar()
+    layoutDots()
+    fireEvent.pointerDown(dot("3"), { button: 0, pointerId: 3, clientX: 48 })
+    fireEvent.pointerMove(window, { pointerId: 3, clientX: 58 })
+    fireEvent.pointerUp(window, { pointerId: 3, clientX: 50 })
+    fireEvent.pointerDown(dot("3"), { button: 0, pointerId: 4, clientX: 48 })
+    fireEvent.pointerMove(window, { pointerId: 4, clientX: 100 })
+    fireEvent.keyDown(window, { key: "Escape" })
+    fireEvent.pointerUp(window, { pointerId: 4, clientX: 100 })
+    expect(h.reorderSpaces).not.toHaveBeenCalled()
+    expect(dot("3").style.transform).toBe("")
+  })
+
+  it("leaves the untitled window's dot and right clicks alone", () => {
+    __resetWorkspaceWindowForTests(41)
+    renderBar()
+    layoutDots()
+    fireEvent.pointerDown(dot("loose"), {
+      button: 0,
+      pointerId: 5,
+      clientX: 20,
+    })
+    fireEvent.pointerMove(window, { pointerId: 5, clientX: 120 })
+    fireEvent.pointerUp(window, { pointerId: 5, clientX: 120 })
+    fireEvent.pointerDown(dot("1"), { button: 2, pointerId: 6, clientX: 48 })
+    fireEvent.pointerMove(window, { pointerId: 6, clientX: 120 })
+    fireEvent.pointerUp(window, { pointerId: 6, clientX: 120 })
+    expect(h.reorderSpaces).not.toHaveBeenCalled()
+  })
+})
+
+describe("the reorder arithmetic", () => {
+  const centers = [12, 40, 68, 96]
+
+  it("lands where the dot passed its neighbours' centers", () => {
+    expect(reorderIndex(0, 0, centers)).toBe(0)
+    expect(reorderIndex(0, 27, centers)).toBe(0)
+    expect(reorderIndex(0, 29, centers)).toBe(1)
+    expect(reorderIndex(0, 90, centers)).toBe(3)
+    expect(reorderIndex(3, -60, centers)).toBe(1)
+  })
+
+  it("moves one item and shifts those between", () => {
+    expect(moveItem([1, 2, 3, 4], 0, 2)).toEqual([2, 3, 1, 4])
+    expect(moveItem([1, 2, 3, 4], 3, 0)).toEqual([4, 1, 2, 3])
+    expect(neighbourShift(1, 0, 2, 28)).toBe(-28)
+    expect(neighbourShift(3, 0, 2, 28)).toBe(0)
+    expect(neighbourShift(1, 3, 0, 28)).toBe(28)
+    expect(neighbourShift(3, 3, 0, 28)).toBe(0)
   })
 })

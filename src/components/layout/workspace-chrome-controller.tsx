@@ -460,6 +460,19 @@ export function WorkspaceChromeController() {
         e.preventDefault()
         return
       }
+      // ⌘] / ⌘[ by default (macOS), what mouse software sends for the side
+      // buttons. Left alone when something focused already took the press
+      // (the code editor's indent / outdent).
+      if (!e.defaultPrevented) {
+        const isNextSpaceAlt = matchShortcutEvent(e, shortcuts.next_space_alt)
+        if (
+          (isNextSpaceAlt || matchShortcutEvent(e, shortcuts.prev_space_alt)) &&
+          stepSpace(isNextSpaceAlt ? 1 : -1)
+        ) {
+          e.preventDefault()
+          return
+        }
+      }
 
       const numberedIndex = numberedTabIndexFromEvent(e, shortcuts)
       if (numberedIndex !== null) {

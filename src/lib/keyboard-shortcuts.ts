@@ -75,6 +75,8 @@ export type ShortcutActionId =
   | "switch_space_9"
   | "next_space"
   | "prev_space"
+  | "next_space_alt"
+  | "prev_space_alt"
   | "send_message"
   | "newline_in_message"
   | "save_to_prompts"
@@ -200,6 +202,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: "switch_space_9" },
   { id: "next_space" },
   { id: "prev_space" },
+  { id: "next_space_alt" },
+  { id: "prev_space_alt" },
   {
     id: "send_message",
   },
@@ -283,6 +287,8 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   switch_space_9: "workspace",
   next_space: "workspace",
   prev_space: "workspace",
+  next_space_alt: "workspace",
+  prev_space_alt: "workspace",
   send_message: "composer",
   newline_in_message: "composer",
   save_to_prompts: "composer",
@@ -484,8 +490,14 @@ export const NUMBERED_SPACE_ACTION_IDS = [
 
 type NumberedSpaceActionId = (typeof NUMBERED_SPACE_ACTION_IDS)[number]
 
+/** The second next / previous space keys, which depend on the platform. */
+type BracketSpaceActionId = "next_space_alt" | "prev_space_alt"
+
 /** Every default but the space keys, which depend on the platform. */
-type SharedDefaults = Omit<ShortcutSettings, NumberedSpaceActionId>
+type SharedDefaults = Omit<
+  ShortcutSettings,
+  NumberedSpaceActionId | BracketSpaceActionId
+>
 
 const SHARED_DEFAULT_SHORTCUTS: SharedDefaults = {
   toggle_search: "mod+k",
@@ -595,14 +607,32 @@ function spaceDefaultShortcuts(
   ) as Record<NumberedSpaceActionId, string>
 }
 
+/**
+ * ⌘[ / ⌘] for the previous / next space too, on macOS: the back / forward of
+ * Safari and Finder, and what mouse software (Logi Options+) sends for a
+ * mouse's back and forward buttons in an app it has no profile for. Nothing
+ * else in the workspace takes them; the code editor's indent / outdent keeps
+ * them while it has focus (it claims the key first). Unassigned elsewhere:
+ * Ctrl+[ is Escape in a terminal.
+ */
+function bracketSpaceDefaultShortcuts(
+  mac: boolean
+): Record<BracketSpaceActionId, string> {
+  return mac
+    ? { next_space_alt: "mod+]", prev_space_alt: "mod+[" }
+    : { next_space_alt: "", prev_space_alt: "" }
+}
+
 const MAC_DEFAULT_SHORTCUTS: ShortcutSettings = {
   ...SHARED_DEFAULT_SHORTCUTS,
   ...spaceDefaultShortcuts(true),
+  ...bracketSpaceDefaultShortcuts(true),
 }
 
 const OTHER_DEFAULT_SHORTCUTS: ShortcutSettings = {
   ...SHARED_DEFAULT_SHORTCUTS,
   ...spaceDefaultShortcuts(false),
+  ...bracketSpaceDefaultShortcuts(false),
 }
 
 /** The defaults on macOS (`mac`) or on Windows and Linux. */

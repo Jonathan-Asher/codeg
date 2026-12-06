@@ -142,6 +142,16 @@ fn tab_id_for_webview(pointer: usize) -> Option<String> {
     })
 }
 
+/// Main thread only: whether one of `views` (a view and its superviews, as
+/// native pointers) is a tab's page — a mouse event under it belongs to that
+/// page, not to the window's own.
+#[cfg(target_os = "macos")]
+pub fn is_surface_view_chain(views: &[usize]) -> bool {
+    views
+        .iter()
+        .any(|pointer| tab_id_for_webview(*pointer).is_some())
+}
+
 /// Main thread only: the tab whose surface has keyboard focus in `window` —
 /// its webview is the window's first responder, or holds the view that is.
 #[cfg(target_os = "macos")]

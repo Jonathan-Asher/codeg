@@ -715,6 +715,14 @@
         "title": "上一个空间",
         "description": "将窗口切换到上一个空间"
       },
+      "next_space_alt": {
+        "title": "下一个空间（第二按键）",
+        "description": "同样切换到下一个空间。Logi Options+ 等鼠标软件可能会为前进键发送此按键"
+      },
+      "prev_space_alt": {
+        "title": "上一个空间（第二按键）",
+        "description": "同样切换到上一个空间。Logi Options+ 等鼠标软件可能会为后退键发送此按键"
+      },
       "send_message": {
         "title": "发送消息",
         "description": "在输入框中发送当前消息"
@@ -787,6 +795,10 @@
       "message": "{shortcut} 已在同一位置被 {actions} 使用，只能保留其中一个。",
       "takeOver": "改为用于“{action}”",
       "cancel": "取消"
+    },
+    "mouseButtons": {
+      "title": "鼠标后退和前进键",
+      "description": "鼠标侧键切换到上一个和下一个空间。在内置浏览器页面上，它们仍在该页面的历史记录中后退和前进。"
     }
   },
   "SkillsSettings": {

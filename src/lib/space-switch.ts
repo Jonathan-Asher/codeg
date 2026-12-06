@@ -406,21 +406,24 @@ export function spaceStepSettled(): Promise<void> {
 }
 
 /**
- * Show the next (1) or previous (-1) set of the space bar: ⌘⌥→ / ⌘⌥← (which
- * go round from the last to the first, `wrap`) and the sidebar swipe (which
- * stops at either end). A space another window shows is passed over: a step
- * never moves you to another window. False when there is nowhere to go.
+ * The sets a step of `delta` (1: the next, -1: the previous) from `from` can
+ * land on, nearest first: the next ones along the space bar — round from the
+ * last to the first with `wrap` — passing over every space another window
+ * shows (a step never moves you to another window). Empty when there is
+ * nowhere to go.
  */
-export function stepWindowSpace(
+export function spaceStepCandidates(
   delta: 1 | -1,
-  { wrap }: { wrap: boolean }
-): boolean {
+  {
+    wrap,
+    from = stepping ?? currentTabSet(),
+  }: { wrap: boolean; from?: TabSetRef }
+): TabSetRef[] {
   const refs = spaceBarTabSets()
   const n = refs.length
-  if (n < 2) return false
-  const from = stepping ?? currentTabSet()
+  if (n < 2) return []
   const at = refs.findIndex((ref) => sameTabSet(ref, from))
-  if (at < 0) return false
+  if (at < 0) return []
   const serverKey = currentServerKey()
   const candidates: TabSetRef[] = []
   for (let i = 1; i < n; i++) {
@@ -435,17 +438,40 @@ export function stepWindowSpace(
       candidates.push(ref)
     }
   }
+  return candidates
+}
+
+/**
+ * Show the first of `candidates` this window can have: the desktop's claims
+ * can know of a window the bus has not heard from yet, and then it is on to
+ * the next one. The outcome of the last one tried (null: none to try).
+ */
+export async function switchToFirstAvailable(
+  candidates: readonly TabSetRef[]
+): Promise<SpaceSwitchOutcome | null> {
+  let outcome: SpaceSwitchOutcome | null = null
+  for (const ref of candidates) {
+    outcome = await switchWindowToTabSet(ref, { focusOwner: false })
+    if (outcome.kind !== "elsewhere" && outcome.kind !== "unavailable") break
+  }
+  return outcome
+}
+
+/**
+ * Show the next (1) or previous (-1) set of the space bar at once, with no
+ * transition (the animated steps are `space-swipe/controller.ts`'s): see
+ * `spaceStepCandidates`. False when there is nowhere to go.
+ */
+export function stepWindowSpace(
+  delta: 1 | -1,
+  { wrap }: { wrap: boolean }
+): boolean {
+  const candidates = spaceStepCandidates(delta, { wrap })
   if (candidates.length === 0) return false
   const target = candidates[0]
   stepping = target
-  lastStep = (async () => {
-    // The desktop's claims can know of a window the bus has not heard from
-    // yet: then on to the next one.
-    for (const ref of candidates) {
-      const outcome = await switchWindowToTabSet(ref, { focusOwner: false })
-      if (outcome.kind !== "elsewhere" && outcome.kind !== "unavailable") break
-    }
-  })()
+  lastStep = switchToFirstAvailable(candidates)
+    .then(() => {})
     .catch(() => {})
     .finally(() => {
       if (stepping === target) stepping = null

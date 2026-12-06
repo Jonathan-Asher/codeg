@@ -715,6 +715,14 @@
         "title": "이전 스페이스",
         "description": "창을 이전 스페이스로 전환"
       },
+      "next_space_alt": {
+        "title": "다음 스페이스 (두 번째 키)",
+        "description": "다음 스페이스로도 전환합니다. Logi Options+ 같은 마우스 소프트웨어가 앞으로 버튼에 이 키를 보낼 수 있습니다"
+      },
+      "prev_space_alt": {
+        "title": "이전 스페이스 (두 번째 키)",
+        "description": "이전 스페이스로도 전환합니다. Logi Options+ 같은 마우스 소프트웨어가 뒤로 버튼에 이 키를 보낼 수 있습니다"
+      },
       "send_message": {
         "title": "메시지 보내기",
         "description": "입력창에서 현재 메시지를 전송"
@@ -787,6 +795,10 @@
       "message": "{shortcut}은(는) 같은 곳에서 이미 {actions}에 사용 중이므로 하나만 유지할 수 있습니다.",
       "takeOver": "“{action}”에 대신 사용",
       "cancel": "취소"
+    },
+    "mouseButtons": {
+      "title": "마우스 뒤로/앞으로 버튼",
+      "description": "마우스 측면 버튼으로 이전 및 다음 스페이스로 전환합니다. 내장 브라우저 페이지 위에서는 그 페이지의 기록에서 계속 뒤로/앞으로 이동합니다."
     }
   },
   "SkillsSettings": {

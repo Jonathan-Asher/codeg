@@ -4,8 +4,9 @@
  * The workspace window's side of the server's spaces: reads the list and
  * keeps it current (`spaces://changed`, and again after a reconnect), claims
  * the space the window opened on, leaves a space that was deleted, paints the
- * window with the space's color, and answers ⌃1–9 and ⌘⌥← / ⌘⌥→. Renders
- * nothing.
+ * window with the space's color, and answers ⌃1–9, the next / previous
+ * space keys (⌘⌥← / ⌘⌥→, ⌘[ / ⌘]) and the mouse's back / forward buttons,
+ * the last two with the space transition. Renders nothing.
  *
  * Against a server without spaces the list never arrives (`supported` false)
  * and none of the rest happens: the window is what it always was.
@@ -21,10 +22,11 @@ import { useCurrentTabSet } from "@/hooks/use-current-tab-set"
 import {
   claimTabSetOnStartup,
   leaveDeletedSpace,
-  stepWindowSpace,
   switchSpaceAtIndex,
   switchWindowToTabSet,
 } from "@/lib/space-switch"
+import { requestSpaceStep } from "@/lib/space-swipe/controller"
+import { useSpaceMouseButtons } from "@/components/spaces/use-space-mouse-buttons"
 import {
   setSpaceIndexSwitchHandler,
   setSpaceStepHandler,
@@ -126,12 +128,15 @@ export function SpacesBridge() {
     return () => setSpaceIndexSwitchHandler(null)
   }, [supported, t])
 
-  // ── ⌘⌥← / ⌘⌥→ ───────────────────────────────────────────────────────────
+  // ── ⌘⌥← / ⌘⌥→, ⌘[ / ⌘] ─────────────────────────────────────────────────
   useEffect(() => {
     if (supported !== true) return
-    setSpaceStepHandler((delta) => stepWindowSpace(delta, { wrap: true }))
+    setSpaceStepHandler((delta) => requestSpaceStep(delta, { wrap: true }))
     return () => setSpaceStepHandler(null)
   }, [supported])
+
+  // ── The mouse's back / forward buttons ───────────────────────────────────
+  useSpaceMouseButtons(supported === true)
 
   return null
 }

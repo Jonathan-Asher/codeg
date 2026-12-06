@@ -715,6 +715,14 @@
         "title": "Previous Space",
         "description": "Switch the window to the previous space"
       },
+      "next_space_alt": {
+        "title": "Next Space (Second Key)",
+        "description": "Also switches to the next space. Mouse software such as Logi Options+ may send it for the forward button"
+      },
+      "prev_space_alt": {
+        "title": "Previous Space (Second Key)",
+        "description": "Also switches to the previous space. Mouse software such as Logi Options+ may send it for the back button"
+      },
       "send_message": {
         "title": "Send Message",
         "description": "Send the current message in the input box"
@@ -787,6 +795,10 @@
       "message": "{shortcut} is already used by {actions} in the same place, so only one of them can keep it.",
       "takeOver": "Use it for “{action}” instead",
       "cancel": "Cancel"
+    },
+    "mouseButtons": {
+      "title": "Mouse back and forward buttons",
+      "description": "The side buttons of a mouse switch to the previous and next space. Over a built-in browser page they keep going back and forward in its history."
     }
   },
   "SkillsSettings": {

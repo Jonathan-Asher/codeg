@@ -90,6 +90,10 @@ pub mod session_move;
 /// The skills engine: every skill link, copy, status and store write
 /// (both runtimes).
 pub mod skills;
+/// The sidebar swipe's phases and the mouse's back / forward buttons, read
+/// natively for the workspace windows (macOS).
+#[cfg(feature = "tauri-runtime")]
+pub mod space_gestures;
 /// Signing in to SpaceRing (SRN): the account API client (both runtimes)
 /// and the desktop's account (desktop only).
 pub mod srn;
@@ -2039,6 +2043,10 @@ mod tauri_app {
                 // or restart since) still open their session.
                 notification::install_click_handler(app.handle());
 
+                // The sidebar swipe's phases and the mouse's side buttons
+                // (macOS; nothing elsewhere).
+                crate::space_gestures::install(app.handle());
+
                 // A Windows/Linux launch URL that did not start `main` on a
                 // local conversation: one for another server opens that
                 // server's workspace window, one to no live conversation says
@@ -2629,6 +2637,8 @@ mod tauri_app {
                 workspace_windows::claim_space_window,
                 workspace_windows::set_workspace_window_space,
                 workspace_windows::resolve_tab_drop,
+                crate::space_gestures::set_space_swipe_region,
+                crate::space_gestures::set_space_mouse_buttons,
                 remote_proxy_commands::remote_http_call,
                 remote_proxy_commands::remote_cache_forge_image,
                 remote_proxy_commands::remote_upload_attachment,

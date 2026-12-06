@@ -13,6 +13,7 @@ import { CommandDropdown } from "@/components/layout/command-dropdown"
 import { ConnectionStatusPill } from "@/components/connection/connection-banner"
 import { StatusBarSrn } from "@/components/layout/status-bar-srn"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { SpaceSwipeWash } from "@/components/spaces/space-swipe-layers"
 
 export function StatusBar() {
   const isMobile = useIsMobile()
@@ -50,7 +51,7 @@ export function StatusBar() {
   }
 
   return (
-    <div className="h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted ps-2 pe-4 flex items-center justify-between text-xs text-muted-foreground space-chrome">
+    <div className="relative isolate h-8 shrink-0 border-t border-border ws-chrome-border ws-surface-muted ps-2 pe-4 flex items-center justify-between text-xs text-muted-foreground space-chrome">
       {/* The branch selector, context-window circle and agent connection status
           moved to the below-composer folder/branch row; the left side now
           carries the SRN account entry (the window's bottom-left corner) —
@@ -109,6 +110,8 @@ export function StatusBar() {
         <StatusBarWebService />
         <StatusBarAlerts />
       </div>
+      {/* The next space's color during a space transition. */}
+      <SpaceSwipeWash surface="strip" />
     </div>
   )
 }

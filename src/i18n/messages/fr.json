@@ -715,6 +715,14 @@
         "title": "Espace précédent",
         "description": "Passer la fenêtre à l'espace précédent"
       },
+      "next_space_alt": {
+        "title": "Espace suivant (seconde touche)",
+        "description": "Passe aussi à l'espace suivant. Un logiciel de souris comme Logi Options+ peut l'envoyer pour le bouton Suivant"
+      },
+      "prev_space_alt": {
+        "title": "Espace précédent (seconde touche)",
+        "description": "Passe aussi à l'espace précédent. Un logiciel de souris comme Logi Options+ peut l'envoyer pour le bouton Précédent"
+      },
       "send_message": {
         "title": "Envoyer le message",
         "description": "Envoyer le message actuel dans la zone de saisie"
@@ -787,6 +795,10 @@
       "message": "{shortcut} est déjà utilisé par {actions} au même endroit : une seule action peut le garder.",
       "takeOver": "L’utiliser pour « {action} »",
       "cancel": "Annuler"
+    },
+    "mouseButtons": {
+      "title": "Boutons précédent et suivant de la souris",
+      "description": "Les boutons latéraux de la souris passent à l'espace précédent et suivant. Sur une page du navigateur intégré, ils continuent de naviguer dans son historique."
     }
   },
   "SkillsSettings": {
