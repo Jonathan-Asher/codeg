@@ -94,9 +94,11 @@ function remember(ref: TabSetRef, tabs: PreviewTab[]) {
 
 /** Keep the picture of the set on screen (the window is about to leave it). */
 export function rememberShownTabs(): void {
-  const { rawTabs, activeTabId, tabsHydrated } = useTabStore.getState()
+  // The derived rows (`tabs`): the raw ones keep the placeholder title a
+  // restored tab starts with ("Loading…") until the conversation list names it.
+  const { tabs: shown, activeTabId, tabsHydrated } = useTabStore.getState()
   if (!tabsHydrated) return
-  const tabs = rawTabs.map((tab) => ({
+  const tabs = shown.map((tab) => ({
     title: tab.title,
     active: tab.id === activeTabId,
     anchored: tab.isAnchored === true,
