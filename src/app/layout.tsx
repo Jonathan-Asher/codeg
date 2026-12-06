@@ -23,6 +23,7 @@ import { ServiceWorkerInit } from "@/components/service-worker-init"
 import { WebConnectionGuard } from "@/components/connection/web-connection-guard"
 import { WebVersionNotice } from "@/components/connection/web-version-notice"
 import { PresenceReporter } from "@/components/presence-reporter"
+import { WindowIdleTracker } from "@/components/window-idle-tracker"
 import { WindowResizeGrips } from "@/components/layout/window-resize-grips"
 import { CloseRequestDialog } from "@/components/workspace/close-request-dialog"
 import {
@@ -123,6 +124,9 @@ export default async function RootLayout({
                   {/* Whether the user is looking at this window: decides the
                       iPhone push and the critical alerts' channel fallback. */}
                   <PresenceReporter />
+                  {/* Pauses decorative motion while the window is not in
+                      front of the user. */}
+                  <WindowIdleTracker />
                   <WebVersionNotice />
                   <WindowResizeGrips />
                   <ChatTextScaleAnnouncer />

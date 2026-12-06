@@ -32,6 +32,8 @@ vi.mock("use-stick-to-bottom", () => ({
 }))
 
 import { MessageThread } from "@/components/ai-elements/message-thread"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import { startWindowIdleTracking } from "@/lib/window-idle"
 
 // jsdom has no ResizeObserver; capture the callback so a test can play a
 // viewport resize through it, and record what got observed/disconnected.
@@ -453,5 +455,51 @@ describe("MessageThread escape on user scroll", () => {
     wheel(row, -40)
 
     expect(testState.stopScroll).not.toHaveBeenCalled()
+  })
+})
+
+describe("MessageThread follows without easing where nobody watches", () => {
+  const resizeOf = (container: HTMLElement) =>
+    (container.firstElementChild as HTMLElement).getAttribute("resize")
+
+  it("eases on screen, and keeps a caller's choice", () => {
+    const { container, rerender } = render(<MessageThread>x</MessageThread>)
+    expect(resizeOf(container)).toBe("smooth")
+    rerender(<MessageThread resize="instant">x</MessageThread>)
+    expect(resizeOf(container)).toBe("instant")
+  })
+
+  it("jumps in a background tab", () => {
+    const view = (hidden: boolean) => (
+      <OverlayHostHiddenProvider hidden={hidden}>
+        <MessageThread>x</MessageThread>
+      </OverlayHostHiddenProvider>
+    )
+    const { container, rerender } = render(view(true))
+    expect(resizeOf(container)).toBe("instant")
+    rerender(view(false))
+    expect(resizeOf(container)).toBe("smooth")
+  })
+
+  it("jumps while the window is idle", () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true)
+    const stop = startWindowIdleTracking()
+    try {
+      const { container } = render(<MessageThread>x</MessageThread>)
+      expect(resizeOf(container)).toBe("smooth")
+      hasFocus.mockReturnValue(false)
+      act(() => {
+        window.dispatchEvent(new Event("blur"))
+      })
+      expect(resizeOf(container)).toBe("instant")
+      hasFocus.mockReturnValue(true)
+      act(() => {
+        window.dispatchEvent(new Event("focus"))
+      })
+      expect(resizeOf(container)).toBe("smooth")
+    } finally {
+      stop()
+      hasFocus.mockRestore()
+    }
   })
 })

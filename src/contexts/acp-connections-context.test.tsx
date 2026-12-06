@@ -21,6 +21,10 @@ import {
 } from "@/contexts/acp-connections-context"
 import { acpSetConfigOption } from "@/lib/api"
 import {
+  HIDDEN_STREAM_FLUSH_MS,
+  registerStreamView,
+} from "@/lib/stream-visibility"
+import {
   markConnectingAnyway,
   outsideWriterFor,
   reportOutsideWriter,
@@ -5432,6 +5436,144 @@ describe("streaming flush window widens with the run it re-renders", () => {
       cleanup()
       expect(vi.getTimerCount()).toBe(idle)
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // A transcript nobody can see (a background tab) coalesces for a second
+  // instead of a frame, and gets what it was waiting for the moment it shows.
+  it("holds a hidden view's deltas until it shows", async () => {
+    const handlers = await mountStreamingOwner()
+    const view = registerStreamView(TAB, false)
+    vi.useFakeTimers()
+    try {
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "hello",
+      })
+      act(() => {
+        vi.advanceTimersByTime(STREAM_FLUSH_MAX_MS)
+      })
+      expect(liveText()).toBe("")
+      act(() => {
+        vi.advanceTimersByTime(HIDDEN_STREAM_FLUSH_MS - STREAM_FLUSH_MAX_MS)
+      })
+      expect(liveText()).toBe("hello")
+
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: " world",
+      })
+      expect(liveText()).toBe("hello")
+      act(() => {
+        view.update(true)
+      })
+      expect(liveText()).toBe("hello world")
+
+      // On screen again: back to a frame.
+      emitAcpEvent(handlers, {
+        seq: 4,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "!",
+      })
+      act(() => {
+        vi.advanceTimersByTime(STREAM_FLUSH_FRAME_MS)
+      })
+      expect(liveText()).toBe("hello world!")
+    } finally {
+      view.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it("holds a shown view's deltas while the page is hidden", async () => {
+    const handlers = await mountStreamingOwner()
+    const view = registerStreamView(TAB, true)
+    let state: DocumentVisibilityState = "hidden"
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => state)
+    vi.useFakeTimers()
+    try {
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "away",
+      })
+      act(() => {
+        vi.advanceTimersByTime(HIDDEN_STREAM_FLUSH_MS)
+      })
+      expect(liveText()).toBe("")
+      state = "visible"
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      expect(liveText()).toBe("away")
+    } finally {
+      view.dispose()
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  // The wider window changes WHEN deltas land, never what the turn's end
+  // sees: an event that ends the turn still flushes the queue first.
+  it("lands a hidden view's held deltas before the turn ends", async () => {
+    const handlers = await mountStreamingOwner()
+    const view = registerStreamView(TAB, false)
+    vi.useFakeTimers()
+    try {
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "the last words",
+      })
+      expect(liveText()).toBe("")
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "end_turn",
+      })
+      expect(liveText()).toBe("the last words")
+    } finally {
+      view.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  // The seq cursor moves after every accepted envelope; the event's own
+  // actions already told the key's listeners about what it changed.
+  it("does not wake the key's listeners for the seq cursor alone", async () => {
+    const handlers = await mountStreamingOwner()
+    const heard = vi.fn()
+    const off = h.store!.subscribeKey(TAB, heard)
+    vi.useFakeTimers()
+    try {
+      // A delta only joins the queue: until its window closes, the cursor is
+      // all that moved.
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "content_delta",
+        text: "queued",
+      })
+      expect(h.store!.getConnection(TAB)?.lastAppliedSeq).toBe(2)
+      expect(heard).not.toHaveBeenCalled()
+      act(() => {
+        vi.advanceTimersByTime(STREAM_FLUSH_FRAME_MS)
+      })
+      expect(heard).toHaveBeenCalledTimes(1)
+    } finally {
+      off()
       vi.useRealTimers()
     }
   })

@@ -157,7 +157,11 @@ import {
   SplitTabDivider,
   SplitTabDropZone,
 } from "@/components/conversations/split-tab-pane"
-import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import {
+  OverlayHostHiddenProvider,
+  useOverlayHostHidden,
+} from "@/components/ui/overlay-host-hidden"
+import { registerStreamView, type StreamView } from "@/lib/stream-visibility"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { TabBar } from "@/components/tabs/tab-bar"
 import { TabDragGhost } from "@/components/tabs/tab-drag-ghost"
@@ -1925,6 +1929,23 @@ const ConversationTabView = memo(function ConversationTabView({
       setLiveMessage(effectiveConversationId, liveMessage, isLive)
     )
   }, [acpActions, tabId, effectiveConversationId, setLiveMessage])
+
+  // Whether this transcript is on screen, so its deltas can wait while it is
+  // not (see `stream-visibility.ts`): hidden is a background tab, or the
+  // workspace covered by a full-page route (both set the overlay-host flag).
+  const surfaceHidden = useOverlayHostHidden()
+  const streamViewRef = useRef<StreamView | null>(null)
+  useEffect(() => {
+    const view = registerStreamView(tabId, true)
+    streamViewRef.current = view
+    return () => {
+      view.dispose()
+      if (streamViewRef.current === view) streamViewRef.current = null
+    }
+  }, [tabId])
+  useEffect(() => {
+    streamViewRef.current?.update(!surfaceHidden)
+  }, [tabId, surfaceHidden])
 
   // Cross-client VIEWER (Bug 2): mirror the connection's in-flight user prompt
   // (from a snapshot's `pending_user_message`, captured when we attach

@@ -16,6 +16,7 @@ import {
   useConnectionStore,
 } from "@/contexts/acp-connections-context"
 import { AgentIcon } from "@/components/agent-icon"
+import { useRenderedConnection } from "@/hooks/use-connection"
 import { Button } from "@/components/ui/button"
 import {
   Popover,
@@ -108,15 +109,9 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
     },
     [store, tabId]
   )
-  const getConnSnapshot = useCallback(
-    () => (tabId ? store.getConnection(tabId) : undefined),
-    [store, tabId]
-  )
-  const conn = useSyncExternalStore(
-    subscribeConn,
-    getConnSnapshot,
-    getConnSnapshot
-  )
+  // Render-stable: a streamed token or an accepted envelope changes the
+  // store's entry but nothing shown here.
+  const conn = useRenderedConnection(tabId)
   // A `connect()` in flight has no store entry yet — the backend call that
   // creates one only returns once the agent has spawned and resumed the
   // session. Without this the whole (often multi-second) establishment showed

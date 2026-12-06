@@ -32,7 +32,13 @@ const MAX_TPS = 999.9
  * TODO: root-agent only; give sub-agent cards their own reading if cross-agent
  * delegation speed becomes something users ask about.
  */
-export function useTokenOutputSpeed(message: LiveMessage): number | null {
+export function useTokenOutputSpeed(
+  message: LiveMessage,
+  /** Nobody sees the reading (a background tab): keep measuring, so the
+   *  rate stays true, but publish nothing — each published sample is a
+   *  render. The next sample after it unpauses publishes again. */
+  paused = false
+): number | null {
   const [tps, setTps] = useState<number | null>(null)
 
   // The sampler below runs off a timer rather than off this component's
@@ -40,8 +46,10 @@ export function useTokenOutputSpeed(message: LiveMessage): number | null {
   // during render); being one commit behind costs at most a frame, which the
   // cumulative counts absorb on the next sample anyway.
   const messageRef = useRef(message)
+  const pausedRef = useRef(paused)
   useEffect(() => {
     messageRef.current = message
+    pausedRef.current = paused
   })
 
   useEffect(() => {
@@ -115,7 +123,7 @@ export function useTokenOutputSpeed(message: LiveMessage): number | null {
       // `null` is "still seeding / warming up", not "zero" — hold the last
       // reading rather than blinking out.
       const rate = tracker.observe(total, now)
-      if (rate == null) return
+      if (rate == null || pausedRef.current) return
       setTps(Math.min(Math.max(rate, 0), MAX_TPS))
     }, SAMPLE_MS)
 

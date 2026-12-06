@@ -184,4 +184,32 @@ describe("useTokenOutputSpeed", () => {
     tick(300)
     expect(result.current as number).toBeGreaterThan(100)
   })
+
+  // A background tab: the rate is still measured, but no sample re-renders
+  // the row until it shows; then the next one publishes the true rate.
+  it("publishes nothing while paused, and the true rate once resumed", () => {
+    const { result, rerender } = renderHook(
+      ({ message, paused }: { message: LiveMessage; paused: boolean }) =>
+        useTokenOutputSpeed(message, paused),
+      {
+        initialProps: {
+          message: msg([{ type: "text", text: "a".repeat(80) }]),
+          paused: true,
+        },
+      }
+    )
+    rerender({
+      message: msg([{ type: "text", text: "a".repeat(280) }]),
+      paused: true,
+    })
+    tick()
+    expect(result.current).toBeNull()
+
+    rerender({
+      message: msg([{ type: "text", text: "a".repeat(480) }]),
+      paused: false,
+    })
+    tick()
+    expect(result.current).toBeCloseTo(100)
+  })
 })

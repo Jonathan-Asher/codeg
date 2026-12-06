@@ -217,6 +217,7 @@ import {
   useOptionalConnectionStore,
 } from "@/contexts/acp-connection-contexts"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { onStreamViewShown, streamHoldMs } from "@/lib/stream-visibility"
 
 /**
  * A session id we are willing to interpolate into a shell command we hand the
@@ -5109,6 +5110,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           notifyKeyListeners(key)
           settleCancelledTurnCards(key, action.actions)
         }
+      } else if (action.type === "EVENT_APPLIED") {
+        // Only the seq cursor moved, after EVERY accepted envelope: nothing
+        // renders it, and the event's own actions above already told the
+        // listeners about whatever it changed. Telling them again re-rendered
+        // every raw-snapshot subscriber of the key once per event — a hundred
+        // renders a second for three sessions streaming, shown or not.
       } else if (action.type === "REKEY_CONNECTION") {
         // The connection (with its in-flight liveMessage) moved to toKey; sync
         // it BEFORE notifying so a close+reopen mid-turn doesn't drop the stream.
@@ -5309,6 +5316,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [dispatch]
   )
 
+  // A held-back transcript coming on screen gets what it was waiting for
+  // before its first frame.
+  useEffect(
+    () =>
+      onStreamViewShown((contextKey) => {
+        if (flushTimersRef.current.has(contextKey)) {
+          flushStreamingQueue(contextKey)
+        }
+      }),
+    [flushStreamingQueue]
+  )
+
   const enqueueStreamingAction = useCallback(
     (action: StreamingAction) => {
       const { contextKey } = action
@@ -5328,11 +5347,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // last batch — so it costs one map lookup plus a walk over the live
         // turn's blocks, and a fresh turn (empty live message) is back to a
         // single frame. See `liveRerenderChars` and `streamFlushDelayMs`.
-        const delay = streamFlushDelayMs(
-          liveRerenderChars(
-            storeRef.current.connections.get(contextKey)?.liveMessage?.content
+        // A transcript nobody can see (a background tab, a hidden window)
+        // waits longer; it lands at once when it shows (the
+        // `onStreamViewShown` subscription above). See `stream-visibility.ts`.
+        const delay =
+          streamHoldMs(contextKey) ??
+          streamFlushDelayMs(
+            liveRerenderChars(
+              storeRef.current.connections.get(contextKey)?.liveMessage?.content
+            )
           )
-        )
         flushTimersRef.current.set(
           contextKey,
           setTimeout(() => flushStreamingQueue(contextKey), delay)

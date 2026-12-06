@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import enMessages from "@/i18n/messages/en.json"
 import { extractLiveEditStats, LiveTurnStats } from "./live-turn-stats"
 import type {
@@ -163,5 +164,38 @@ describe("LiveTurnStats", () => {
       expect(row.textContent).toBe("1m 5s")
       view.unmount()
     }
+  })
+
+  // A background tab's clock stops re-rendering, and is right again the
+  // moment the tab shows.
+  it("holds its clock in a background tab and catches up when shown", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(65_000)
+    const view = (hidden: boolean) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <OverlayHostHiddenProvider hidden={hidden}>
+          <LiveTurnStats message={msg([textBlock("Writing the fix")])} />
+        </OverlayHostHiddenProvider>
+      </NextIntlClientProvider>
+    )
+    const { container, rerender } = render(view(true))
+    // The clock is the row's first figure.
+    const clock = () =>
+      container.firstElementChild!.firstElementChild!.firstElementChild!
+    expect(clock().textContent).toBe("1m 5s")
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(clock().textContent).toBe("1m 5s")
+
+    rerender(view(false))
+    act(() => {
+      vi.advanceTimersByTime(0)
+    })
+    expect(clock().textContent).toBe("1m 15s")
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    expect(clock().textContent).toBe("1m 16s")
   })
 })

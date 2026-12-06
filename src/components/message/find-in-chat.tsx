@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl"
 import { ArrowDown, ArrowUp, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import type { ThreadRenderItem } from "@/components/message/message-list-view"
 import { cn } from "@/lib/utils"
 
@@ -133,6 +134,9 @@ export function FindInChatBar({
   )
 }
 
+/** Shortest gap between two re-walks while the transcript keeps changing. */
+export const FIND_REPAINT_MIN_MS = 200
+
 export interface FindHighlightTarget {
   enabled: boolean
   query: string
@@ -160,17 +164,48 @@ export function useFindHighlights(
   target: FindHighlightTarget
 ) {
   const { enabled, query, matchKeys, activeKey, activeOccInRow } = target
+  // A find left open in a background tab paints nothing anyone sees, yet the
+  // engine re-resolves every registered range on each frame it draws, in any
+  // tab. Its ranges go while the tab is hidden and come back when it shows.
+  const offscreen = useOverlayHostHidden()
 
   useEffect(() => {
     const root = containerRef.current
     const registry = typeof CSS !== "undefined" ? CSS.highlights : undefined
-    if (!root || !registry || !enabled || query.trim().length === 0) {
-      registry?.delete("find-match")
-      registry?.delete("find-match-active")
+    // Nothing to paint here. Nothing to clear either: the registry is the
+    // page's, shared by every transcript, and what this one painted went with
+    // its last run's cleanup. (Clearing the names here let any transcript
+    // whose find is closed — a background tab re-rendering as it streams —
+    // wipe the matches of the find open in front.)
+    if (
+      !root ||
+      !registry ||
+      !enabled ||
+      offscreen ||
+      query.trim().length === 0
+    ) {
       return
+    }
+    // The layers this run registered, so it only ever removes its own.
+    let painted: Highlight | null = null
+    let paintedActive: Highlight | null = null
+    const release = () => {
+      if (painted && registry.get("find-match") === painted) {
+        registry.delete("find-match")
+      }
+      if (
+        paintedActive &&
+        registry.get("find-match-active") === paintedActive
+      ) {
+        registry.delete("find-match-active")
+      }
+      painted = null
+      paintedActive = null
     }
     const q = query.toLowerCase()
     let raf = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let lastPaint = 0
 
     // ::highlight() styles injected at runtime — the build-time CSS
     // transformer (Lightning CSS) rejects the pseudo-element on some
@@ -252,34 +287,61 @@ export function useFindHighlights(
         }
       })
 
-      registry.delete("find-match")
-      registry.delete("find-match-active")
+      release()
       if (ranges.length > 0) {
-        registry.set("find-match", new Highlight(...ranges))
+        painted = new Highlight(...ranges)
+        registry.set("find-match", painted)
       }
       if (activeRange) {
-        registry.set("find-match-active", new Highlight(activeRange))
+        paintedActive = new Highlight(activeRange)
+        registry.set("find-match-active", paintedActive)
       }
     }
 
+    const repaint = () => {
+      raf = 0
+      lastPaint = performance.now()
+      paint()
+    }
+
     // Virtualized rows mount/unmount on scroll; stream tokens mutate text.
-    // Either invalidates the painted ranges, so re-walk on DOM change.
+    // Either invalidates the painted ranges, so re-walk on DOM change — on
+    // the next frame after a quiet spell, and at most every
+    // FIND_REPAINT_MIN_MS while the DOM keeps changing (a streaming reply
+    // changes it on every batch, and each walk rebuilds every range).
     const observer = new MutationObserver(() => {
-      cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(paint)
+      if (raf || timer !== null) return
+      const wait = FIND_REPAINT_MIN_MS - (performance.now() - lastPaint)
+      if (wait <= 0) {
+        raf = requestAnimationFrame(repaint)
+        return
+      }
+      timer = setTimeout(() => {
+        timer = null
+        raf = requestAnimationFrame(repaint)
+      }, wait)
     })
     observer.observe(root, {
       childList: true,
       subtree: true,
       characterData: true,
     })
+    lastPaint = performance.now()
     paint()
 
     return () => {
       observer.disconnect()
       cancelAnimationFrame(raf)
-      registry.delete("find-match")
-      registry.delete("find-match-active")
+      if (timer !== null) clearTimeout(timer)
+      release()
     }
-  }, [containerRef, enabled, query, matchKeys, activeKey, activeOccInRow])
+  }, [
+    containerRef,
+    enabled,
+    offscreen,
+    query,
+    matchKeys,
+    activeKey,
+    activeOccInRow,
+  ])
 }
