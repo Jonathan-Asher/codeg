@@ -1,4 +1,9 @@
 import type { EmulatedBrowserDevice } from "@/lib/browser/browser-device"
+import {
+  tabHistoryKey,
+  takeTabHistory,
+  type TabHistory,
+} from "@/lib/tab-history"
 import type { AgentType } from "@/lib/types"
 import type { SubagentTabTarget } from "@/stores/tab-store"
 
@@ -20,6 +25,9 @@ export type ClosedConversationTab = {
   title: string
   workingDir?: string
   isPinned: boolean
+  /** The tab's back / forward history (`lib/tab-history`), taken from it as
+   *  it closed: reopening the tab gives it back. */
+  history?: TabHistory
 }
 
 /** A Claude Code sub-agent's thread tab: reopens on the same Agent call. */
@@ -111,6 +119,15 @@ function filterAllStacks(keep: (entry: ClosedWorkspaceTab) => boolean) {
  */
 export function pushClosedTab(tab: ClosedWorkspaceTab): void {
   const existing = stack.findIndex((entry) => entry.key === tab.key)
+  // A session's tab takes its back / forward history along; a repeated push
+  // finds it taken already and keeps what the first one took.
+  if (tab.kind === "conversation" && tab.conversationId != null) {
+    const earlier = existing >= 0 ? stack[existing] : undefined
+    const history =
+      takeTabHistory(tabHistoryKey(tab.agentType, tab.conversationId)) ??
+      (earlier?.kind === "conversation" ? earlier.history : undefined)
+    if (history) tab = { ...tab, history }
+  }
   if (existing >= 0) stack.splice(existing, 1)
   stack.push(tab)
   if (stack.length > CLOSED_TAB_STACK_LIMIT) {

@@ -20,6 +20,7 @@ import {
   shortcutFromKeyboardEvent,
   shortcutHoldsCtrl,
   shortcutsConflict,
+  tabHistoryStepFromEvent,
   withoutCtrlBindings,
   writeShortcutSettings,
 } from "./keyboard-shortcuts"
@@ -396,43 +397,142 @@ describe("the next / previous space keys", () => {
   })
 })
 
-describe("the second next / previous space keys", () => {
-  it("are ⌘] / ⌘[ on macOS, what mouse software sends for the side buttons", () => {
+describe("back / forward in the tab", () => {
+  it("are ⌘[ / ⌘] on macOS, what mouse software sends for the side buttons", () => {
     setShortcutPlatformForTests(true)
     const defaults = defaultShortcutsFor(true)
-    expect(defaults.next_space_alt).toBe("mod+]")
-    expect(defaults.prev_space_alt).toBe("mod+[")
+    expect(defaults.tab_history_back).toBe("mod+[")
+    expect(defaults.tab_history_forward).toBe("mod+]")
     const forward = keyEvent("]", { metaKey: true, code: "BracketRight" })
     const back = keyEvent("[", { metaKey: true, code: "BracketLeft" })
-    expect(matchShortcutEvent(forward, defaults.next_space_alt)).toBe(true)
-    expect(matchShortcutEvent(back, defaults.prev_space_alt)).toBe(true)
-    expect(matchShortcutEvent(back, defaults.next_space_alt)).toBe(false)
+    expect(matchShortcutEvent(forward, defaults.tab_history_forward)).toBe(true)
+    expect(matchShortcutEvent(back, defaults.tab_history_back)).toBe(true)
+    expect(matchShortcutEvent(back, defaults.tab_history_forward)).toBe(false)
     // ⇧⌘[ (the tab switch of many apps) and ⌥⌘[ are not the chord.
     for (const press of [
       keyEvent("{", { metaKey: true, shiftKey: true, code: "BracketLeft" }),
       keyEvent("[", { metaKey: true, altKey: true, code: "BracketLeft" }),
       keyEvent("[", { ctrlKey: true, code: "BracketLeft" }),
     ]) {
-      expect(matchShortcutEvent(press, defaults.prev_space_alt)).toBe(false)
+      expect(matchShortcutEvent(press, defaults.tab_history_back)).toBe(false)
     }
-    expect(formatShortcutLabel(defaults.prev_space_alt, true)).toContain("⌘")
+    expect(formatShortcutLabel(defaults.tab_history_back, true)).toContain("⌘")
   })
 
-  it("take no chord from another default, and none off macOS", () => {
-    setShortcutPlatformForTests(true)
-    const mac = defaultShortcutsFor(true)
-    for (const id of ["next_space_alt", "prev_space_alt"] as const) {
-      expect(shortcutContextOf(id)).toBe("workspace")
-      const { clashes, shadows } = analyzeShortcutAssignment(id, mac[id], mac)
-      expect(clashes, id).toEqual([])
-      expect(shadows, id).toEqual([])
-    }
-    // Ctrl+[ is Escape in a terminal: unassigned on Windows and Linux.
+  it("are Alt+← / Alt+→ off macOS, where Ctrl+[ is Escape in a terminal", () => {
+    setShortcutPlatformForTests(false)
     const other = defaultShortcutsFor(false)
-    expect(other.next_space_alt).toBe("")
-    expect(other.prev_space_alt).toBe("")
+    expect(other.tab_history_back).toBe("alt+arrowleft")
+    expect(other.tab_history_forward).toBe("alt+arrowright")
+    const back = keyEvent("ArrowLeft", { altKey: true })
+    expect(matchShortcutEvent(back, other.tab_history_back)).toBe(true)
+    // Ctrl+Alt+← is the previous space there.
+    const space = keyEvent("ArrowLeft", { ctrlKey: true, altKey: true })
+    expect(matchShortcutEvent(space, other.tab_history_back)).toBe(false)
+    expect(matchShortcutEvent(space, other.prev_space)).toBe(true)
+  })
+
+  it("take no chord from another default, on either platform", () => {
+    for (const mac of [true, false]) {
+      setShortcutPlatformForTests(mac)
+      const defaults = defaultShortcutsFor(mac)
+      for (const id of ["tab_history_back", "tab_history_forward"] as const) {
+        expect(shortcutContextOf(id)).toBe("workspace")
+        const { clashes, shadows } = analyzeShortcutAssignment(
+          id,
+          defaults[id],
+          defaults
+        )
+        expect(clashes, `${id} mac=${mac}`).toEqual([])
+        expect(shadows, `${id} mac=${mac}`).toEqual([])
+      }
+    }
     expect(SHORTCUT_DEFINITIONS.map((d) => d.id)).toEqual(
-      expect.arrayContaining(["next_space_alt", "prev_space_alt"])
+      expect.arrayContaining(["tab_history_back", "tab_history_forward"])
     )
+    // The space's second keys are gone: ⌘[ / ⌘] went to the tab.
+    expect(SHORTCUT_DEFINITIONS.map((d) => d.id)).not.toContain(
+      "next_space_alt"
+    )
+  })
+})
+
+describe("which press steps the tab back or forward", () => {
+  function press(
+    key: string,
+    modifiers: Modifiers,
+    over: { defaultPrevented?: boolean; target?: Element | null } = {}
+  ) {
+    return {
+      ...keyEvent(key, modifiers),
+      defaultPrevented: over.defaultPrevented ?? false,
+      target: over.target ?? document.body,
+    }
+  }
+
+  it("reads ⌘[ as back and ⌘] as forward", () => {
+    setShortcutPlatformForTests(true)
+    const defaults = defaultShortcutsFor(true)
+    expect(
+      tabHistoryStepFromEvent(
+        press("[", { metaKey: true, code: "BracketLeft" }),
+        defaults
+      )
+    ).toBe(-1)
+    expect(
+      tabHistoryStepFromEvent(
+        press("]", { metaKey: true, code: "BracketRight" }),
+        defaults
+      )
+    ).toBe(1)
+    expect(
+      tabHistoryStepFromEvent(press("k", { metaKey: true }), defaults)
+    ).toBeNull()
+  })
+
+  it("leaves ⌘[ to the code editor that took it (indent / outdent)", () => {
+    setShortcutPlatformForTests(true)
+    const defaults = defaultShortcutsFor(true)
+    expect(
+      tabHistoryStepFromEvent(
+        press(
+          "[",
+          { metaKey: true, code: "BracketLeft" },
+          { defaultPrevented: true }
+        ),
+        defaults
+      )
+    ).toBeNull()
+  })
+
+  it("takes ⌘[ in the terminal, but leaves it Alt+← (the shell's word move)", () => {
+    const terminal = document.createElement("div")
+    terminal.setAttribute("data-terminal-panel-region", "true")
+    const input = document.createElement("textarea")
+    terminal.appendChild(input)
+    document.body.appendChild(terminal)
+    try {
+      setShortcutPlatformForTests(true)
+      expect(
+        tabHistoryStepFromEvent(
+          press("[", { metaKey: true, code: "BracketLeft" }, { target: input }),
+          defaultShortcutsFor(true)
+        )
+      ).toBe(-1)
+      setShortcutPlatformForTests(false)
+      const other = defaultShortcutsFor(false)
+      expect(
+        tabHistoryStepFromEvent(
+          press("ArrowLeft", { altKey: true }, { target: input }),
+          other
+        )
+      ).toBeNull()
+      // Outside the terminal it is back.
+      expect(
+        tabHistoryStepFromEvent(press("ArrowLeft", { altKey: true }), other)
+      ).toBe(-1)
+    } finally {
+      terminal.remove()
+    }
   })
 })

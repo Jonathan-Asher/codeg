@@ -6,7 +6,10 @@ import {
 } from "@/stores/folder-tabs-store"
 import { create } from "zustand"
 import { useShallow } from "zustand/react/shallow"
-import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  isConversationDeleted,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 import { prewarmConversationsFromDisk } from "@/stores/conversation-runtime-store"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import { getFolderConversation } from "@/lib/api"
@@ -85,6 +88,21 @@ import {
   switchClosedTabStack,
 } from "@/lib/closed-tab-stack"
 import { hasOpenMessageEdit } from "@/lib/open-message-edits"
+import {
+  EMPTY_TAB_HISTORY,
+  applyTabHistoryStep,
+  planTabHistoryStep,
+  readTabHistory,
+  recordTabReplaced,
+  tabHistoryKey,
+  undoTabReplaced,
+  writeTabHistory,
+  type TabHistoryDirection,
+  type TabHistoryEntry,
+  type TabHistoryUndo,
+  type TabHistoryUse,
+} from "@/lib/tab-history"
+import { windowShowingConversation } from "@/lib/window-registry"
 import {
   NO_SPLIT_TABS,
   clampSplitTabRatio,
@@ -443,6 +461,16 @@ export interface TabStoreState {
    * double-click on a sidebar row, whose first click did the replacing.
    */
   undoTabReplacement: (conversationId: number, agentType: AgentType) => boolean
+  /**
+   * Back (-1) or Forward (1) in the tab `tabId`: the session it showed before
+   * (or went back from) takes its place, in its slot, group and split pane,
+   * pinned or kept as the tab was (see `lib/tab-history`), and the tab comes
+   * to the front. The session left is released like a replaced one, only once
+   * idle. Entries whose session is deleted are dropped; ones open in another
+   * tab or window are passed over and kept. False when there is nowhere to
+   * go, or the tab may not change now (a message open in its editor).
+   */
+  navigateTabHistory: (tabId: string, direction: TabHistoryDirection) => boolean
   /**
    * `recordForReopen: false` closes without offering the tab to
    * `reopen_last_closed_tab`. Pass it whenever the tab is going away because
@@ -885,9 +913,13 @@ const childSeedBuffer = new Map<
 let seedEpoch = 0
 const previewReplacedCallbacks = new Set<(tabId: string) => void>()
 // The latest `replaceTabWithConversation`, for `undoTabReplacement`: the tab
-// it replaced, as it was, and the tab that took its slot.
-let lastReplacement: { replaced: TabItemInternal; byTabId: string } | null =
-  null
+// it replaced, as it was, the tab that took its slot, and how the back /
+// forward history moved with it.
+let lastReplacement: {
+  replaced: TabItemInternal
+  byTabId: string
+  history: TabHistoryUndo
+} | null = null
 let correctionRan = false
 let recoveryRan = false
 // Tracks the last `conversations` reference recomputeTabs derived against, so
@@ -2269,6 +2301,95 @@ function canonicalConversationFolder(
   return knownConversationRow(conversationId, agentType)?.folder_id ?? folderId
 }
 
+// ── Back / forward in a tab (`lib/tab-history`) ─────────────────────────────
+
+/** The history key of the session a tab shows; null for a draft or a
+ *  sub-agent's thread, which have no history. */
+function tabHistoryKeyOf(tab: TabItemInternal): string | null {
+  if (tab.kind !== "conversation" || tab.conversationId == null) return null
+  return tabHistoryKey(tab.agentType, tab.conversationId)
+}
+
+/** The page a tab shows, as its history records it (titled as the strip
+ *  shows it); null for a draft or a sub-agent's thread. */
+function tabHistoryEntryOf(
+  st: TabStoreState,
+  tab: TabItemInternal
+): TabHistoryEntry | null {
+  if (tab.kind !== "conversation" || tab.conversationId == null) return null
+  return {
+    folderId: tab.folderId,
+    conversationId: tab.conversationId,
+    agentType: tab.agentType,
+    title: st.tabs.find((t) => t.id === tab.id)?.title ?? tab.title,
+  }
+}
+
+/**
+ * Whether the tab `tab` may land on `entry`. A deleted session is gone. One
+ * open in another tab here or in another window of this server is passed over
+ * (a session has one tab) and kept for later, as is one of another folder
+ * while tabs follow the folder.
+ */
+function tabHistoryUse(
+  st: TabStoreState,
+  tab: TabItemInternal,
+  entry: TabHistoryEntry
+): TabHistoryUse {
+  if (isConversationDeleted(entry.conversationId)) return "gone"
+  const open = st.rawTabs.some(
+    (t) =>
+      t.conversationId === entry.conversationId &&
+      t.agentType === entry.agentType
+  )
+  if (open) return "skip"
+  if (
+    windowShowingConversation(
+      currentServerKey(),
+      entry.conversationId,
+      entry.agentType
+    )
+  ) {
+    return "skip"
+  }
+  if (useFolderTabsStore.getState().enabled) {
+    const folderId = canonicalConversationFolder(
+      entry.folderId,
+      entry.conversationId,
+      entry.agentType
+    )
+    if (folderScope(folderId) !== folderScope(tab.folderId)) return "skip"
+  }
+  return "ok"
+}
+
+/**
+ * Where Back (-1) or Forward (1) in the tab `tabId` would land, titled as the
+ * conversation list has it now; null when nowhere. Reads, changes nothing.
+ */
+export function tabHistoryTarget(
+  tabId: string,
+  direction: TabHistoryDirection
+): TabHistoryEntry | null {
+  const st = useTabStore.getState()
+  const tab = st.rawTabs.find((t) => t.id === tabId)
+  const key = tab ? tabHistoryKeyOf(tab) : null
+  if (!tab || !key) return null
+  const history = readTabHistory(key)
+  const index = planTabHistoryStep(history, direction, (entry) =>
+    tabHistoryUse(st, tab, entry)
+  )
+  if (index == null) return null
+  const entry = direction === -1 ? history.back[index] : history.forward[index]
+  const title = knownConversationRow(
+    entry.conversationId,
+    entry.agentType
+  )?.title
+  return title
+    ? { ...entry, title: formatConversationTitle(title) || entry.title }
+    : entry
+}
+
 /**
  * Invariant: a conversation tab lives in the folder its conversation row is in.
  *
@@ -2697,8 +2818,12 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       title: resolvedTitle,
       isPinned: pin,
     }
+    const historyKey = tabHistoryKey(agentType, conversationId)
 
     if (pin) {
+      // A tab of its own starts without history (reopening a closed tab
+      // gives its own back afterwards).
+      writeTabHistory(historyKey, EMPTY_TAB_HISTORY)
       set({
         rawTabs: insertTab(prevState.rawTabs, newTab, opts?.index),
         activeTabId: tabId,
@@ -2722,7 +2847,14 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     )
     if (previewIndex >= 0) {
       const updated = [...prevState.rawTabs]
-      const replacedPreviewTabId = updated[previewIndex].id
+      const replacedPreview = updated[previewIndex]
+      const replacedPreviewTabId = replacedPreview.id
+      // A page of the preview tab: Back goes to the session it showed.
+      recordTabReplaced(
+        tabHistoryKeyOf(replacedPreview),
+        tabHistoryEntryOf(prevState, replacedPreview),
+        historyKey
+      )
       updated[previewIndex] = newTab
       set({
         rawTabs: updated,
@@ -2744,6 +2876,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       return
     }
 
+    writeTabHistory(historyKey, EMPTY_TAB_HISTORY)
     set({
       rawTabs: insertTab(prevState.rawTabs, newTab, opts?.index),
       activeTabId: tabId,
@@ -2819,6 +2952,14 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       title: resolvedTitle,
       isPinned: pin || inSplitTab,
     }
+    // Back in this tab goes to the session it showed (its history moves
+    // along). Before the reopen stack records it, which would take the
+    // history with it.
+    const history = recordTabReplaced(
+      tabHistoryKeyOf(target),
+      tabHistoryEntryOf(state, target),
+      tabHistoryKey(agentType, conversationId)
+    )
     // ⌘⇧T brings the replaced session back, kept: as a preview it would
     // take the preview slot of the session now in its place (or of another
     // in the group) instead of coming back beside it. An empty draft has
@@ -2847,7 +2988,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       // turn still running in it goes on (see `disconnectIfIdle`).
       previewReplacedTabIds: [...state.previewReplacedTabIds, target.id],
     })
-    lastReplacement = { replaced: target, byTabId: newId }
+    lastReplacement = { replaced: target, byTabId: newId, history }
     recomputeTabs()
     runtime.activateConversationPane()
   },
@@ -2893,7 +3034,106 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       ),
     })
     forgetClosedTab(last.replaced.id)
+    // Each tab has its own history again: the session's new tab none.
+    undoTabReplaced(last.history)
     recomputeTabs()
+    return true
+  },
+
+  navigateTabHistory: (tabId, direction) => {
+    const state = get()
+    if (!state.tabsHydrated) return false
+    const slot = state.rawTabs.findIndex((t) => t.id === tabId)
+    const tab = slot >= 0 ? state.rawTabs[slot] : undefined
+    const key = tab ? tabHistoryKeyOf(tab) : null
+    const current = tab ? tabHistoryEntryOf(state, tab) : null
+    if (!tab || !key || !current) return false
+    // An earlier message open in its editor would be lost.
+    if (hasOpenMessageEdit(tab.id)) return false
+    const history = readTabHistory(key)
+    const usable = (entry: TabHistoryEntry) => tabHistoryUse(state, tab, entry)
+    const index = planTabHistoryStep(history, direction, usable)
+    if (index == null) {
+      // Nothing to land on; what is gone need not be passed over again.
+      const kept = {
+        back: history.back.filter((e) => usable(e) !== "gone"),
+        forward: history.forward.filter((e) => usable(e) !== "gone"),
+      }
+      if (
+        kept.back.length !== history.back.length ||
+        kept.forward.length !== history.forward.length
+      ) {
+        writeTabHistory(key, kept)
+      }
+      return false
+    }
+    const step = applyTabHistoryStep(
+      history,
+      current,
+      direction,
+      index,
+      (entry) => usable(entry) === "gone"
+    )
+    if (!step) return false
+    const { target } = step
+    const folderId = canonicalConversationFolder(
+      target.folderId,
+      target.conversationId,
+      target.agentType
+    )
+    const knownTitle = knownConversationRow(
+      target.conversationId,
+      target.agentType
+    )?.title
+    const newId = makeConversationTabId(
+      folderId,
+      target.agentType,
+      target.conversationId
+    )
+    const newTab: TabItemInternal = {
+      id: newId,
+      kind: "conversation",
+      folderId,
+      conversationId: target.conversationId,
+      agentType: target.agentType,
+      title:
+        formatConversationTitle(knownTitle ?? target.title) ||
+        runtime.labels.untitledConversation,
+      // The tab's own state: a kept tab stays kept, a preview a preview, a
+      // pinned tab pinned.
+      isPinned: tab.isPinned,
+      ...(tab.isAnchored === true ? { isAnchored: true } : {}),
+    }
+    useFolderTabsStore.getState().activateScope(folderScope(folderId))
+    const rawTabs = [...state.rawTabs]
+    rawTabs[slot] = newTab
+    discardAskSelectionPrompts(tab.id)
+    discardComposerPrefill(tab.id)
+    if (lastReplacement?.byTabId === tab.id) lastReplacement = null
+    set({
+      rawTabs,
+      activeTabId: newId,
+      groupOf: {
+        ...state.groupOf,
+        [newId]: groupOfTab(state.groupOf, state.groupLayout, tab.id),
+      },
+      splitTabs: renameSplitTabPane(state.splitTabs, tab.id, newId),
+      manualGroups: renameManualGroupMember(state.manualGroups, tab.id, newId),
+      // The session left is released like a replaced one: only once idle, so
+      // a turn running in it goes on. The one it lands on may still be
+      // waiting for that release: it stays.
+      previewReplacedTabIds: [
+        ...state.previewReplacedTabIds.filter((id) => id !== newId),
+        tab.id,
+      ],
+    })
+    writeTabHistory(key, EMPTY_TAB_HISTORY)
+    writeTabHistory(
+      tabHistoryKey(target.agentType, target.conversationId),
+      step.history
+    )
+    recomputeTabs()
+    runtime.activateConversationPane()
     return true
   },
 

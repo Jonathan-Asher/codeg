@@ -23,19 +23,28 @@ import { settingsAnchorForShortcut } from "@/lib/settings-search/registry"
 import { Button } from "@/components/ui/button"
 import { isDesktop } from "@/lib/transport"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Switch } from "@/components/ui/switch"
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
+  MOUSE_NAV_BUTTONS_MODES,
   SPACE_MOUSE_BUTTONS_EVENT,
-  readSpaceMouseButtons,
-  writeSpaceMouseButtons,
+  readMouseNavButtonsMode,
+  writeMouseNavButtonsMode,
+  type MouseNavButtonsMode,
 } from "@/lib/space-swipe/mouse-buttons"
 
-/** The mouse's back / forward buttons switching spaces (this device). */
+/** What the mouse's back / forward buttons do (this device): switch spaces,
+ *  go back and forward in the tab, or nothing. */
 function SpaceMouseButtonsSetting() {
   const t = useTranslations("ShortcutSettings")
-  const [enabled, setEnabled] = useState(true)
+  const [mode, setMode] = useState<MouseNavButtonsMode>("space")
   useEffect(() => {
-    const sync = () => setEnabled(readSpaceMouseButtons())
+    const sync = () => setMode(readMouseNavButtonsMode())
     sync()
     window.addEventListener(SPACE_MOUSE_BUTTONS_EVENT, sync)
     window.addEventListener("storage", sync)
@@ -46,7 +55,7 @@ function SpaceMouseButtonsSetting() {
   }, [])
   return (
     <section
-      data-settings-anchor="shortcuts.mouseButtons"
+      data-settings-anchor="shortcuts.mouse_buttons"
       className="rounded-xl border bg-card p-4"
     >
       <div className="flex items-center justify-between gap-4">
@@ -59,15 +68,29 @@ function SpaceMouseButtonsSetting() {
             {t("mouseButtons.description")}
           </p>
         </div>
-        <Switch
-          data-testid="space-mouse-buttons"
-          aria-label={t("mouseButtons.title")}
-          checked={enabled}
-          onCheckedChange={(next) => {
-            setEnabled(next)
-            writeSpaceMouseButtons(next)
+        <Select
+          value={mode}
+          onValueChange={(value) => {
+            const next = value as MouseNavButtonsMode
+            setMode(next)
+            writeMouseNavButtonsMode(next)
           }}
-        />
+        >
+          <SelectTrigger
+            className="w-56 shrink-0"
+            data-testid="space-mouse-buttons"
+            aria-label={t("mouseButtons.title")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {MOUSE_NAV_BUTTONS_MODES.map((option) => (
+              <SelectItem key={option} value={option}>
+                {t(`mouseButtons.modes.${option}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
     </section>
   )

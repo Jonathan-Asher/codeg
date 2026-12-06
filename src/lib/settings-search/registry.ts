@@ -945,6 +945,11 @@ const shortcutsPage = onPage("shortcuts", "shortcuts")
     "ShortcutSettings.sectionTitle",
     "ShortcutSettings.recordInstruction"
   )
+  .section(
+    "mouse_buttons",
+    "ShortcutSettings.mouseButtons.title",
+    "ShortcutSettings.mouseButtons.description"
+  )
 for (const definition of SHORTCUT_DEFINITIONS) {
   shortcutsPage.setting(
     "shortcuts.list",

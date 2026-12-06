@@ -23,8 +23,17 @@
 //! untouched: that page's history is theirs. A window turns the buttons on and
 //! off with [`set_space_mouse_buttons`] (Settings › Shortcuts).
 //!
-//! Elsewhere than macOS both commands answer that there is no native support,
-//! and the page falls back to its wheel events and its own mouse events.
+//! The same two-finger swipe over a conversation tab's content goes back and
+//! forward in that tab, as in Safari. A window tells this module where its
+//! conversation column is ([`set_tab_swipe_region`]); a gesture that starts
+//! there and goes clearly sideways — more so than over the sidebar, since the
+//! content scrolls up and down — is forwarded as [`TAB_SWIPE_EVENT`]s, with
+//! the same phases. A wheel without phases over the content stays the page's
+//! (it scrolls wide code blocks and tables sideways).
+//!
+//! Elsewhere than macOS every command answers that there is no native
+//! support, and the page falls back to its wheel events and its own mouse
+//! events.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -42,6 +51,10 @@ pub const SPACE_SWIPE_EVENT: &str = "space-gesture://swipe";
 /// `SPACE_NAV_BUTTON_EVENT` in `src/lib/space-swipe/native.ts`.
 pub const SPACE_NAV_BUTTON_EVENT: &str = "space-gesture://button";
 
+/// The swipe over a conversation tab's content (back / forward in the tab).
+/// Mirrored by `TAB_SWIPE_EVENT` in `src/lib/tab-swipe/native.ts`.
+pub const TAB_SWIPE_EVENT: &str = "space-gesture://tab-swipe";
+
 /// Travel, in CSS pixels, a gesture makes before it is read as sideways or
 /// not.
 const DECIDE_DISTANCE: f64 = 6.0;
@@ -50,9 +63,39 @@ const DECIDE_DISTANCE: f64 = 6.0;
 /// times its vertical travel.
 const HORIZONTAL_RATIO: f64 = 1.2;
 
+/// Over the content, which scrolls up and down under the same fingers, a
+/// gesture goes further and much more sideways before it is ours.
+const CONTENT_DECIDE_DISTANCE: f64 = 10.0;
+const CONTENT_HORIZONTAL_RATIO: f64 = 2.0;
+
 /// CSS pixels of one line of a wheel that scrolls by lines (no precise
 /// deltas).
 const LINE_PX: f64 = 12.0;
+
+/// Where a gesture started: the sidebar (spaces) or a conversation tab's
+/// content (back / forward in the tab).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SwipeRegion {
+    #[default]
+    Sidebar,
+    Content,
+}
+
+impl SwipeRegion {
+    fn decide_distance(self) -> f64 {
+        match self {
+            SwipeRegion::Sidebar => DECIDE_DISTANCE,
+            SwipeRegion::Content => CONTENT_DECIDE_DISTANCE,
+        }
+    }
+
+    fn horizontal_ratio(self) -> f64 {
+        match self {
+            SwipeRegion::Sidebar => HORIZONTAL_RATIO,
+            SwipeRegion::Content => CONTENT_HORIZONTAL_RATIO,
+        }
+    }
+}
 
 /// One phase of a trackpad gesture (`NSEventPhase`), or none: a mouse wheel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +185,8 @@ enum State {
 #[derive(Debug)]
 pub struct SwipeClassifier {
     state: State,
+    /// Where the latest gesture started.
+    region: SwipeRegion,
 }
 
 impl Default for SwipeClassifier {
@@ -152,7 +197,10 @@ impl Default for SwipeClassifier {
 
 impl SwipeClassifier {
     pub fn new() -> Self {
-        Self { state: State::Idle }
+        Self {
+            state: State::Idle,
+            region: SwipeRegion::Sidebar,
+        }
     }
 
     /// Whether the gesture under way is one the page tracks.
@@ -160,13 +208,28 @@ impl SwipeClassifier {
         self.state == State::Tracking
     }
 
-    /// Read one event. `over_sidebar` is asked only when a gesture (or a
-    /// wheel step) starts: a gesture that started over the sidebar stays the
-    /// page's wherever the pointer goes.
+    /// Where the latest gesture started: what its forwards are about. A
+    /// wheel step is always the sidebar's.
+    pub fn region(&self) -> SwipeRegion {
+        self.region
+    }
+
+    /// Read one event, with the sidebar the only region.
     pub fn feed(
         &mut self,
         sample: ScrollSample,
         over_sidebar: impl FnOnce() -> bool,
+    ) -> Option<Forward> {
+        self.feed_in(sample, || over_sidebar().then_some(SwipeRegion::Sidebar))
+    }
+
+    /// Read one event. `region_at` (the region under the pointer, if any) is
+    /// asked only when a gesture (or a wheel step) starts: a gesture that
+    /// started over a region stays its own wherever the pointer goes.
+    pub fn feed_in(
+        &mut self,
+        sample: ScrollSample,
+        region_at: impl FnOnce() -> Option<SwipeRegion>,
     ) -> Option<Forward> {
         if sample.momentum != Phase::None {
             // After the lift: the page tracks the fingers only.
@@ -187,20 +250,22 @@ impl SwipeClassifier {
                 }
                 let sideways =
                     sample.dx != 0.0 && sample.dx.abs() >= sample.dy.abs() * HORIZONTAL_RATIO;
-                (sideways && over_sidebar()).then_some(Forward {
+                (sideways && region_at() == Some(SwipeRegion::Sidebar)).then_some(Forward {
                     kind: SwipeKind::Wheel,
                     dx: sample.dx,
                 })
             }
             Phase::MayBegin | Phase::Stationary => None,
             Phase::Began => {
-                self.state = if over_sidebar() {
-                    State::Deciding {
-                        dx: sample.dx,
-                        dy: sample.dy,
+                self.state = match region_at() {
+                    Some(region) => {
+                        self.region = region;
+                        State::Deciding {
+                            dx: sample.dx,
+                            dy: sample.dy,
+                        }
                     }
-                } else {
-                    State::Ignoring
+                    None => State::Ignoring,
                 };
                 self.decide()
             }
@@ -245,10 +310,10 @@ impl SwipeClassifier {
         let State::Deciding { dx, dy } = self.state else {
             return None;
         };
-        if dx.abs() + dy.abs() < DECIDE_DISTANCE {
+        if dx.abs() + dy.abs() < self.region.decide_distance() {
             return None;
         }
-        if dx.abs() >= dy.abs() * HORIZONTAL_RATIO {
+        if dx.abs() >= dy.abs() * self.region.horizontal_ratio() {
             self.state = State::Tracking;
             Some(Forward {
                 kind: SwipeKind::Began,
@@ -325,6 +390,8 @@ struct WindowEntry {
     /// Its `NSWindow`, as a pointer (how an event names its window).
     ns_window: usize,
     region: Option<CssRect>,
+    /// The conversation column (the tab swipe's region).
+    content_region: Option<CssRect>,
     viewport_width: f64,
     mouse_buttons: bool,
 }
@@ -396,6 +463,21 @@ pub fn set_space_swipe_region(
 ) -> Result<SpaceGestureSupport, AppCommandError> {
     update_entry(&window, |entry| {
         entry.region = region;
+        entry.viewport_width = viewport_width;
+    })
+}
+
+/// The calling workspace window's conversation column is at `region` (`None`:
+/// none on screen), in a page `viewport_width` CSS pixels wide: a sideways
+/// swipe that starts there goes back and forward in the tab under it.
+#[tauri::command]
+pub fn set_tab_swipe_region(
+    window: tauri::WebviewWindow,
+    region: Option<CssRect>,
+    viewport_width: f64,
+) -> Result<SpaceGestureSupport, AppCommandError> {
+    update_entry(&window, |entry| {
+        entry.content_region = region;
         entry.viewport_width = viewport_width;
     })
 }
@@ -575,9 +657,19 @@ mod macos {
         let x = location.x * scale;
         let y = location.y * scale;
         let region = entry.region;
-        let forward = CLASSIFIER.with(|c| {
-            c.borrow_mut()
-                .feed(sample, || region.is_some_and(|r| r.contains(x, y)))
+        let content_region = entry.content_region;
+        let (forward, swipe_region) = CLASSIFIER.with(|c| {
+            let mut c = c.borrow_mut();
+            let forward = c.feed_in(sample, || {
+                if region.is_some_and(|r| r.contains(x, y)) {
+                    Some(SwipeRegion::Sidebar)
+                } else if content_region.is_some_and(|r| r.contains(x, y)) {
+                    Some(SwipeRegion::Content)
+                } else {
+                    None
+                }
+            });
+            (forward, c.region())
         });
         if phase == Phase::Began {
             GESTURE_WINDOW.with(|w| *w.borrow_mut() = Some(label.clone()));
@@ -602,8 +694,14 @@ mod macos {
             y: began.then_some(y),
             t: event.timestamp() * 1000.0,
         };
+        let event_name = if forward.kind != SwipeKind::Wheel && swipe_region == SwipeRegion::Content
+        {
+            TAB_SWIPE_EVENT
+        } else {
+            SPACE_SWIPE_EVENT
+        };
         if let Some(app) = APP.get() {
-            if let Err(err) = app.emit_to(target.as_str(), SPACE_SWIPE_EVENT, payload) {
+            if let Err(err) = app.emit_to(target.as_str(), event_name, payload) {
                 tracing::debug!("[space-gestures] swipe not delivered to {target}: {err}");
             }
         }
@@ -940,6 +1038,62 @@ mod tests {
         assert!(r.contains(10.0, 50.0));
         assert!(!r.contains(260.0, 50.0));
         assert!(!r.contains(10.0, 30.0));
+    }
+
+    #[test]
+    fn a_gesture_over_the_content_is_tracked_for_the_tab() {
+        let mut c = SwipeClassifier::new();
+        let content = || Some(SwipeRegion::Content);
+        // Six pixels decide over the sidebar, not over the content.
+        assert_eq!(c.feed_in(sample(Phase::Began, 7.0, 0.0), content), None);
+        let began = c
+            .feed_in(sample(Phase::Changed, 5.0, 0.0), content)
+            .unwrap();
+        assert_eq!(began.kind, SwipeKind::Began);
+        assert_eq!(began.dx, 12.0);
+        assert_eq!(c.region(), SwipeRegion::Content);
+        let ended = c.feed_in(sample(Phase::Ended, 0.0, 0.0), content).unwrap();
+        assert_eq!(ended.kind, SwipeKind::Ended);
+        assert_eq!(c.region(), SwipeRegion::Content);
+    }
+
+    #[test]
+    fn over_the_content_a_gesture_must_be_much_more_sideways() {
+        let content = || Some(SwipeRegion::Content);
+        // Sideways enough for the sidebar (1.5:1), not for the content.
+        let mut c = SwipeClassifier::new();
+        assert_eq!(c.feed_in(sample(Phase::Began, 9.0, 6.0), content), None);
+        assert_eq!(c.feed_in(sample(Phase::Changed, 9.0, 6.0), content), None);
+        let mut s = SwipeClassifier::new();
+        assert_eq!(
+            s.feed(sample(Phase::Began, 9.0, 6.0), || true)
+                .map(|f| f.kind),
+            Some(SwipeKind::Began)
+        );
+    }
+
+    #[test]
+    fn a_wheel_without_phases_over_the_content_stays_the_page_s() {
+        let mut c = SwipeClassifier::new();
+        let got = c.feed_in(sample(Phase::None, 8.0, 0.0), || Some(SwipeRegion::Content));
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn each_gesture_remembers_where_it_started() {
+        let mut c = SwipeClassifier::new();
+        assert!(c
+            .feed_in(sample(Phase::Began, 12.0, 0.0), || Some(
+                SwipeRegion::Content
+            ))
+            .is_some());
+        c.feed_in(sample(Phase::Ended, 0.0, 0.0), || None);
+        assert!(c
+            .feed_in(sample(Phase::Began, 8.0, 0.0), || Some(
+                SwipeRegion::Sidebar
+            ))
+            .is_some());
+        assert_eq!(c.region(), SwipeRegion::Sidebar);
     }
 
     #[test]

@@ -635,6 +635,14 @@
         "title": "Sessão anterior",
         "description": "Abrir a sessão acima da atual na barra lateral"
       },
+      "tab_history_back": {
+        "title": "Voltar",
+        "description": "Mostrar a sessão que este separador mostrava antes; num separador do navegador, a página anterior"
+      },
+      "tab_history_forward": {
+        "title": "Avançar",
+        "description": "Mostrar a sessão da qual este separador voltou; num separador do navegador, a página seguinte"
+      },
       "switch_tab_1": {
         "title": "Ir para a aba 1",
         "description": "Saltar para a aba de conversa ou arquivo 1"
@@ -715,14 +723,6 @@
         "title": "Espaço anterior",
         "description": "Mudar a janela para o espaço anterior"
       },
-      "next_space_alt": {
-        "title": "Próximo espaço (segunda tecla)",
-        "description": "Também muda para o próximo espaço. Programas de mouse como o Logi Options+ podem enviá-la pelo botão avançar"
-      },
-      "prev_space_alt": {
-        "title": "Espaço anterior (segunda tecla)",
-        "description": "Também muda para o espaço anterior. Programas de mouse como o Logi Options+ podem enviá-la pelo botão voltar"
-      },
       "send_message": {
         "title": "Enviar mensagem",
         "description": "Enviar a mensagem atual na caixa de entrada"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "Botões voltar e avançar do mouse",
-      "description": "Os botões laterais do mouse mudam para o espaço anterior e o próximo. Sobre uma página do navegador integrado, continuam voltando e avançando no histórico dela."
+      "description": "O que fazem os botões laterais do rato. Sobre uma página do navegador integrado continuam a voltar e avançar no seu histórico.",
+      "modes": {
+        "space": "Mudar de espaço",
+        "tab": "Voltar e avançar no separador",
+        "off": "Desligado"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "Fechar esta janela?",
       "closeWindowUnsentMessage": "A nova aba tem uma mensagem que você não enviou. Esta janela não volta depois de fechada, então a mensagem será perdida.",
       "closeWindowUnsentConfirm": "Fechar janela",
-      "closeWindowUnsentCancel": "Cancelar"
+      "closeWindowUnsentCancel": "Cancelar",
+      "historyBack": "Voltar",
+      "historyForward": "Avançar"
     },
     "subagentTab": {
       "bar": "Subagente de <link>{parent}</link> · {type} · somente leitura",

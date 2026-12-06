@@ -35,6 +35,13 @@
 //! there whatever the key window shows — a remote workspace whose server is
 //! down, or one whose credentials expired.
 //!
+//! The View menu's Back (⌘[) and Forward (⌘]) go back and forward in the
+//! key workspace window's tab in front ([`TAB_HISTORY_EVENT`]), as the
+//! workspace's own keys do. Like ⌘W, a keystroke reaches them only when the
+//! page did not claim it: pressed inside a built-in browser page (which then
+//! goes back in its own history), or inside an iframe. The code editor's
+//! indent / outdent claims ⌘] / ⌘[ first while it has focus.
+//!
 //! Windows and Linux have no application menu, so nothing there turns an
 //! unclaimed Ctrl+W into closing the window.
 
@@ -62,10 +69,29 @@ const OPEN_LOCAL_WORKSPACE_ID: &str = "app-menu:open-local-workspace";
 /// The Window menu's "New Window" (⇧⌘N): another window of the key window's
 /// workspace, with tabs of its own.
 const NEW_WINDOW_ID: &str = "app-menu:new-window";
+/// The View menu's "Back" (⌘[) and "Forward" (⌘]).
+const TAB_BACK_ID: &str = "app-menu:tab-back";
+const TAB_FORWARD_ID: &str = "app-menu:tab-forward";
 
 /// Sent to a workspace window when ⌘W reached the menu while it was the key
 /// window. Mirrored by `CLOSE_SHORTCUT_EVENT` in `src/lib/menu-close-shortcut.ts`.
 pub const CLOSE_SHORTCUT_EVENT: &str = "app://close-shortcut";
+
+/// Sent to the key workspace window by Back / Forward. Mirrored by
+/// `TAB_HISTORY_MENU_EVENT` in `src/lib/tab-history-step.ts`.
+pub const TAB_HISTORY_EVENT: &str = "app://tab-history";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TabHistoryPayload {
+    /// The workspace window it is for (see `CloseShortcutPayload::window`).
+    window: String,
+    /// `back` or `forward`.
+    direction: &'static str,
+    /// The built-in browser surface that had keyboard focus, by its backend
+    /// tab id: its own page goes back or forward.
+    surface_tab_id: Option<String>,
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +139,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         true,
         Some("CmdOrCtrl+Shift+N"),
     )?;
+    let tab_back = MenuItem::with_id(app, TAB_BACK_ID, "Back", true, Some("CmdOrCtrl+["))?;
+    let tab_forward = MenuItem::with_id(app, TAB_FORWARD_ID, "Forward", true, Some("CmdOrCtrl+]"))?;
     Menu::with_items(
         app,
         &[
@@ -150,7 +178,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                 app,
                 "View",
                 true,
-                &[&PredefinedMenuItem::fullscreen(app, None)?],
+                &[
+                    &tab_back,
+                    &tab_forward,
+                    &PredefinedMenuItem::separator(app)?,
+                    &PredefinedMenuItem::fullscreen(app, None)?,
+                ],
             )?,
             &Submenu::with_id_and_items(
                 app,
@@ -190,6 +223,8 @@ pub fn handle_event(app: &AppHandle, id: &str) -> bool {
             crate::commands::workspace_windows::open_new_window_from_menu(app, key_label);
         }
         CLOSE_ID => close_shortcut(app),
+        TAB_BACK_ID => tab_history(app, "back"),
+        TAB_FORWARD_ID => tab_history(app, "forward"),
         CLOSE_WINDOW_ID => {
             if let Some(window) = key_window() {
                 window.performClose(None);
@@ -301,6 +336,32 @@ fn close_shortcut(app: &AppHandle) {
     };
     if let Err(err) = window.emit_to(window.label(), CLOSE_SHORTCUT_EVENT, payload) {
         tracing::warn!("[menu] ⌘W could not reach {}: {err}", window.label());
+    }
+}
+
+/// Back / Forward: to the key window when it is a workspace; any other window
+/// has no tabs to step through.
+fn tab_history(app: &AppHandle, direction: &'static str) {
+    let Some(key) = key_window() else {
+        return;
+    };
+    let key_ptr = Retained::as_ptr(&key) as *mut c_void;
+    let workspace = app.webview_windows().into_values().find(|window| {
+        is_workspace_window(window.label()) && window.ns_window().is_ok_and(|ptr| ptr == key_ptr)
+    });
+    let Some(window) = workspace else {
+        return;
+    };
+    let payload = TabHistoryPayload {
+        window: window.label().to_string(),
+        direction,
+        surface_tab_id: focused_surface(&key),
+    };
+    if let Err(err) = window.emit_to(window.label(), TAB_HISTORY_EVENT, payload) {
+        tracing::warn!(
+            "[menu] back/forward could not reach {}: {err}",
+            window.label()
+        );
     }
 }
 

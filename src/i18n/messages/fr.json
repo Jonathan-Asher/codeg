@@ -635,6 +635,14 @@
         "title": "Session précédente",
         "description": "Ouvrir la session située au-dessus de la session actuelle dans la barre latérale"
       },
+      "tab_history_back": {
+        "title": "Précédent",
+        "description": "Afficher la session que cet onglet affichait avant ; dans un onglet de navigateur, la page précédente"
+      },
+      "tab_history_forward": {
+        "title": "Suivant",
+        "description": "Afficher la session dont cet onglet est revenu ; dans un onglet de navigateur, la page suivante"
+      },
       "switch_tab_1": {
         "title": "Aller à l'onglet 1",
         "description": "Ouvrir l'onglet de conversation ou de fichier 1"
@@ -715,14 +723,6 @@
         "title": "Espace précédent",
         "description": "Passer la fenêtre à l'espace précédent"
       },
-      "next_space_alt": {
-        "title": "Espace suivant (seconde touche)",
-        "description": "Passe aussi à l'espace suivant. Un logiciel de souris comme Logi Options+ peut l'envoyer pour le bouton Suivant"
-      },
-      "prev_space_alt": {
-        "title": "Espace précédent (seconde touche)",
-        "description": "Passe aussi à l'espace précédent. Un logiciel de souris comme Logi Options+ peut l'envoyer pour le bouton Précédent"
-      },
       "send_message": {
         "title": "Envoyer le message",
         "description": "Envoyer le message actuel dans la zone de saisie"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "Boutons précédent et suivant de la souris",
-      "description": "Les boutons latéraux de la souris passent à l'espace précédent et suivant. Sur une page du navigateur intégré, ils continuent de naviguer dans son historique."
+      "description": "Ce que font les boutons latéraux d'une souris. Sur une page du navigateur intégré, ils continuent de naviguer dans son historique.",
+      "modes": {
+        "space": "Changer d'espace",
+        "tab": "Précédent et suivant dans l'onglet",
+        "off": "Désactivé"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "Fermer cette fenêtre ?",
       "closeWindowUnsentMessage": "Le nouvel onglet contient un message que vous n'avez pas envoyé. Cette fenêtre ne revient pas une fois fermée : le message sera perdu.",
       "closeWindowUnsentConfirm": "Fermer la fenêtre",
-      "closeWindowUnsentCancel": "Annuler"
+      "closeWindowUnsentCancel": "Annuler",
+      "historyBack": "Précédent",
+      "historyForward": "Suivant"
     },
     "subagentTab": {
       "bar": "Sous-agent de <link>{parent}</link> · {type} · lecture seule",

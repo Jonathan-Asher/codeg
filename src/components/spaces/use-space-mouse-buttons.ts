@@ -6,18 +6,22 @@
  * `lib/space-swipe/mouse-buttons.ts`): from the page's own mouse events, and
  * in the desktop app on macOS from the native side, which takes the press
  * from the page. Over a frame or a built-in browser page the buttons are
- * left to it. Settings › Shortcuts turns them off.
+ * left to it. Settings › Shortcuts gives them to the tab under the pointer
+ * instead (back and forward through its sessions, `lib/tab-history`) or
+ * turns them off.
  */
 
 import { useEffect } from "react"
 import { requestSpaceStep } from "@/lib/space-swipe/controller"
+import { stepTabHistory } from "@/lib/tab-history-step"
 import {
   SPACE_MOUSE_BUTTONS_EVENT,
   SPACE_MOUSE_BUTTONS_KEY,
   createMouseButtonDedupe,
   isMouseNavPassthrough,
-  readSpaceMouseButtons,
+  readMouseNavButtonsMode,
   spaceStepForMouseButton,
+  type MouseNavButtonsMode,
 } from "@/lib/space-swipe/mouse-buttons"
 import {
   SPACE_NAV_BUTTON_EVENT,
@@ -26,19 +30,24 @@ import {
   type NativeButtonPayload,
 } from "@/lib/space-swipe/native"
 
-export function useSpaceMouseButtons(enabled: boolean): void {
+/** `spacesEnabled`: the window has spaces to switch. Given to the tab, the
+ *  buttons work without them. */
+export function useSpaceMouseButtons(spacesEnabled: boolean): void {
   useEffect(() => {
-    if (!enabled) return
-    let on = readSpaceMouseButtons()
+    let mode: MouseNavButtonsMode = "off"
+    let on = false
     const dedupe = createMouseButtonDedupe()
-    const step = (button: number) => {
+    const step = (button: number, at?: { x: number; y: number }) => {
       const delta = spaceStepForMouseButton(button)
       if (delta == null) return
       if (!dedupe.accept(button, performance.now())) return
-      requestSpaceStep(delta, { wrap: false })
+      if (mode === "tab") stepTabHistory(delta, at)
+      else requestSpaceStep(delta, { wrap: false })
     }
     const sync = () => {
-      on = readSpaceMouseButtons()
+      const stored = readMouseNavButtonsMode()
+      mode = stored === "space" && !spacesEnabled ? "off" : stored
+      on = mode !== "off"
       void setNativeMouseButtons(on)
     }
     sync()
@@ -52,7 +61,7 @@ export function useSpaceMouseButtons(enabled: boolean): void {
     const onDown = (event: MouseEvent) => {
       if (!ours(event)) return
       event.preventDefault()
-      step(event.button)
+      step(event.button, { x: event.clientX, y: event.clientY })
     }
     // Nothing else may read the press: a browser's own back / forward, a
     // middle-click handler.
@@ -70,7 +79,7 @@ export function useSpaceMouseButtons(enabled: boolean): void {
         if (!on) return
         const under = document.elementFromPoint(payload.x, payload.y)
         if (isMouseNavPassthrough(under)) return
-        step(payload.button)
+        step(payload.button, { x: payload.x, y: payload.y })
       }
     )
 
@@ -101,5 +110,5 @@ export function useSpaceMouseButtons(enabled: boolean): void {
       offNative()
       void setNativeMouseButtons(false)
     }
-  }, [enabled])
+  }, [spacesEnabled])
 }

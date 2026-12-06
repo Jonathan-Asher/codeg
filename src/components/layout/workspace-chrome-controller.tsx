@@ -36,8 +36,19 @@ import {
   numberedSpaceIndexFromEvent,
   numberedTabIndexFromEvent,
   pickNumberedTabId,
+  tabHistoryStepFromEvent,
   withoutCtrlBindings,
 } from "@/lib/keyboard-shortcuts"
+import { tabHistoryKey, writeTabHistory } from "@/lib/tab-history"
+import {
+  TAB_HISTORY_MENU_EVENT,
+  setTabHistoryStepHandler,
+  tabViewIdAt,
+  type TabHistoryMenuPayload,
+  type TabHistoryPoint,
+} from "@/lib/tab-history-step"
+import { browserGoBack, browserGoForward } from "@/lib/browser/browser-api"
+import { browserTabBackendId } from "@/lib/file-tab-id"
 import { stepSpace, switchSpaceByIndex } from "@/lib/space-switch-registry"
 import {
   CLOSE_SHORTCUT_EVENT,
@@ -299,6 +310,106 @@ export function WorkspaceChromeController() {
     }
   }, [])
 
+  // Back / forward where the user is: the tab under `at` (a mouse button),
+  // else the pane in front — a conversation tab's sessions, a built-in
+  // browser tab's pages. False when nothing moved.
+  const stepTabHistoryHere = useCallback(
+    (direction: -1 | 1, at?: TabHistoryPoint, paneHint?: WorkspacePane) => {
+      let pane = paneHint ?? activePane
+      if (at) {
+        const under = document.elementFromPoint(at.x, at.y)
+        const tabId = tabViewIdAt(under)
+        if (tabId) {
+          return useTabStore.getState().navigateTabHistory(tabId, direction)
+        }
+        const pressedIn = under ? workspacePaneOf(under) : null
+        if (pressedIn) pane = pressedIn
+      }
+      const target = tabShortcutTarget(
+        mode,
+        pane,
+        filesMaximized,
+        conversationMaximized
+      )
+      if (target.conversation) {
+        if (!activeTabId) return false
+        return useTabStore.getState().navigateTabHistory(activeTabId, direction)
+      }
+      if (target.files) {
+        const tab = fileTabs.find((t) => t.id === activeFileTabId)
+        const backendId =
+          tab?.kind === "browser" ? browserTabBackendId(tab.id) : null
+        if (!backendId) return false
+        void (direction < 0 ? browserGoBack : browserGoForward)(backendId)
+        return true
+      }
+      return false
+    },
+    [
+      activePane,
+      activeFileTabId,
+      activeTabId,
+      conversationMaximized,
+      fileTabs,
+      filesMaximized,
+      mode,
+    ]
+  )
+  const stepTabHistoryHereRef = useRef(stepTabHistoryHere)
+  useEffect(() => {
+    stepTabHistoryHereRef.current = stepTabHistoryHere
+  }, [stepTabHistoryHere])
+  useEffect(() => {
+    setTabHistoryStepHandler((direction, at) =>
+      stepTabHistoryHereRef.current(direction, at)
+    )
+    return () => setTabHistoryStepHandler(null)
+  }, [])
+
+  // The app menu's Back / Forward (macOS): ⌘[ / ⌘] pressed where the keydown
+  // listener below cannot hear it — a built-in browser page, which then goes
+  // back or forward itself; an iframe — or chosen in the menu.
+  const allFileTabsRef = useRef(allFileTabs ?? fileTabs)
+  useEffect(() => {
+    allFileTabsRef.current = allFileTabs ?? fileTabs
+  }, [allFileTabs, fileTabs])
+  useEffect(() => {
+    if (!isDesktop()) return
+    let disposed = false
+    let unsubscribe: (() => void) | null = null
+    getShellTransport()
+      .subscribe<TabHistoryMenuPayload>(TAB_HISTORY_MENU_EVENT, (payload) => {
+        if (payload.window !== getCurrentWindowLabel()) return
+        const direction = payload.direction === "back" ? -1 : 1
+        if (payload.surfaceTabId !== null) {
+          const surface = payload.surfaceTabId
+          const isBrowserTab = allFileTabsRef.current.some(
+            (tab) =>
+              tab.kind === "browser" && browserTabBackendId(tab.id) === surface
+          )
+          if (isBrowserTab) {
+            void (direction < 0 ? browserGoBack : browserGoForward)(surface)
+          }
+          return
+        }
+        const origin = closeShortcutOrigin(null)
+        const pane =
+          origin.kind === "element" ? workspacePaneOf(origin.element) : null
+        stepTabHistoryHereRef.current(direction, undefined, pane ?? undefined)
+      })
+      .then((fn) => {
+        if (disposed) fn()
+        else unsubscribe = fn
+      })
+      .catch((err) => {
+        console.error("[WorkspaceChromeController] back/forward menu:", err)
+      })
+    return () => {
+      disposed = true
+      unsubscribe?.()
+    }
+  }, [])
+
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       const shortcuts = isTerminalCtrlPress(e)
@@ -460,18 +571,16 @@ export function WorkspaceChromeController() {
         e.preventDefault()
         return
       }
-      // ⌘] / ⌘[ by default (macOS), what mouse software sends for the side
-      // buttons. Left alone when something focused already took the press
-      // (the code editor's indent / outdent).
-      if (!e.defaultPrevented) {
-        const isNextSpaceAlt = matchShortcutEvent(e, shortcuts.next_space_alt)
-        if (
-          (isNextSpaceAlt || matchShortcutEvent(e, shortcuts.prev_space_alt)) &&
-          stepSpace(isNextSpaceAlt ? 1 : -1)
-        ) {
-          e.preventDefault()
-          return
-        }
+      // Back / forward in the tab in front: ⌘[ / ⌘] by default (macOS),
+      // Alt+← / Alt+→ elsewhere. Left alone when something focused already
+      // took the press (the code editor's indent / outdent), and for an Alt
+      // or Ctrl chord in the terminal. Claimed even with nowhere to go, so a
+      // browser running the web build never takes it for its own back.
+      const historyStep = tabHistoryStepFromEvent(e, shortcuts)
+      if (historyStep !== null) {
+        e.preventDefault()
+        stepTabHistoryHere(historyStep)
+        return
       }
 
       const numberedIndex = numberedTabIndexFromEvent(e, shortcuts)
@@ -603,6 +712,24 @@ export function WorkspaceChromeController() {
               closed.title,
               { index: closed.index }
             )
+            // Its back / forward history comes back with it (unless it
+            // opened in another window).
+            const reopenedId = closed.conversationId
+            if (
+              closed.history &&
+              useTabStore
+                .getState()
+                .rawTabs.some(
+                  (t) =>
+                    t.conversationId === reopenedId &&
+                    t.agentType === closed.agentType
+                )
+            ) {
+              writeTabHistory(
+                tabHistoryKey(closed.agentType, reopenedId),
+                closed.history
+              )
+            }
             return
           }
           const folder = useAppWorkspaceStore
@@ -651,6 +778,7 @@ export function WorkspaceChromeController() {
     fileTabs,
     closeAllFileTabs,
     switchFileTab,
+    stepTabHistoryHere,
   ])
 
   return (
