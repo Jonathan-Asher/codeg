@@ -77,7 +77,10 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import { RETRY_NUDGE_TEXT } from "@/lib/retry-nudge"
-import type { UserMessageEditRequest } from "@/lib/edit-message"
+import type {
+  UserMessageEditRequest,
+  UserMessageEditResult,
+} from "@/lib/edit-message"
 import type { DbConversationDetail, MessageTurn } from "@/lib/types"
 import enMessages from "@/i18n/messages/en.json"
 import { MessageListView } from "./message-list-view"
@@ -316,7 +319,7 @@ describe("MessageListView: the in-place editor", () => {
     // Every save is recorded; unless a test supplies its own outcome, the
     // edit goes out.
     const onEditUserMessage = vi.fn<
-      (request: UserMessageEditRequest) => Promise<boolean>
+      (request: UserMessageEditRequest) => Promise<UserMessageEditResult>
     >(props.onEditUserMessage ?? (() => Promise.resolve(true)))
     const view = renderList({ ...props, onEditUserMessage })
     await userEvent.click(editButton(view.container, turnId)!)
@@ -500,5 +503,173 @@ describe("MessageListView: the in-place editor", () => {
     )
     expect(screen.getByRole("button", { name: L.editSave })).toBeDisabled()
     expect(within(view.editor).getByText(L.editBusy)).toBeInTheDocument()
+  })
+})
+
+describe("MessageListView: in-place edits (an agent that rewinds)", () => {
+  /** The same exchange, every user message named by the agent. */
+  const NAMED = [
+    userTurn("turn-0", "first question", { agent_message_id: "uuid-0" }),
+    replyTurn("turn-1", "first answer"),
+    userTurn("turn-2", "second question", { agent_message_id: "uuid-2" }),
+    replyTurn("turn-3", "second answer"),
+  ]
+
+  async function openEditor(
+    turnId: string,
+    props: ListProps = {},
+    turns: MessageTurn[] = NAMED
+  ) {
+    await seed(turns)
+    const onEditUserMessage = vi.fn<
+      (request: UserMessageEditRequest) => Promise<UserMessageEditResult>
+    >(props.onEditUserMessage ?? (() => Promise.resolve(true)))
+    const view = renderList({ rewindEdits: true, ...props, onEditUserMessage })
+    await userEvent.click(editButton(view.container, turnId)!)
+    const editor = screen.getByRole("group", { name: L.editMessage })
+    const field = within(editor).getByRole("textbox", { name: L.editMessage })
+    return { ...view, editor, field, onEditUserMessage }
+  }
+
+  it("saves a later message in place, naming it by the agent's id", async () => {
+    const { field, onEditUserMessage } = await openEditor("turn-2")
+    expect(screen.getByText(L.editHintRewind)).toBeInTheDocument()
+    await userEvent.type(field, ", sharper")
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    expect(onEditUserMessage).toHaveBeenCalledTimes(1)
+    const request = onEditUserMessage.mock.calls[0][0]
+    expect(request.rewind).toEqual({ agentMessageId: "uuid-2" })
+    expect(request.text).toBe("second question, sharper")
+    expect(request.sourceTurn.id).toBe("turn-2")
+    // Where a fork would take it instead.
+    expect(request.forkFromTurnId).toBe("turn-1")
+    expect(request.keepOriginal).toBeUndefined()
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: L.editMessage })).toBeNull()
+    )
+  })
+
+  it("says what it is doing while the in-place save runs", async () => {
+    let settle: (result: UserMessageEditResult) => void = () => {}
+    await openEditor("turn-2", {
+      onEditUserMessage: () =>
+        new Promise<UserMessageEditResult>((resolve) => {
+          settle = resolve
+        }),
+    })
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    expect(
+      await screen.findByRole("button", { name: L.editSavingRewind })
+    ).toBeDisabled()
+    // The other choice can't start a second edit meanwhile.
+    expect(
+      screen.getByRole("button", { name: L.editSaveAsFork })
+    ).toBeDisabled()
+    await act(async () => settle(true))
+  })
+
+  it("offers saving as a fork, which keeps the original", async () => {
+    const { field, onEditUserMessage } = await openEditor("turn-2")
+    await userEvent.type(field, "!")
+    const fork = screen.getByRole("button", { name: L.editSaveAsFork })
+    expect(fork).toHaveAttribute("title", L.editSaveAsForkHint)
+    await userEvent.click(fork)
+    expect(onEditUserMessage).toHaveBeenCalledWith({
+      forkFromTurnId: "turn-1",
+      text: "second question!",
+      sourceTurn: expect.objectContaining({ id: "turn-2" }),
+      keepOriginal: true,
+    })
+  })
+
+  it("still opens a new conversation for the first message", async () => {
+    const { onEditUserMessage } = await openEditor("turn-0")
+    expect(screen.getByText(L.editHintNewConversation)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: L.editSaveAsFork })).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    const request = onEditUserMessage.mock.calls[0][0]
+    expect(request.forkFromTurnId).toBeNull()
+    expect(request.rewind).toBeUndefined()
+  })
+
+  it("forks as before for an agent without rewind", async () => {
+    const { onEditUserMessage } = await openEditor("turn-2", {
+      rewindEdits: false,
+    })
+    expect(screen.getByText(L.editHintInPlace)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: L.editSaveAsFork })).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    const request = onEditUserMessage.mock.calls[0][0]
+    expect(request.rewind).toBeUndefined()
+    expect(request.forkFromTurnId).toBe("turn-1")
+  })
+
+  it("leaves a message the agent hasn't named for the host to look up", async () => {
+    const { onEditUserMessage } = await openEditor("turn-2", {}, HISTORY)
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    expect(onEditUserMessage.mock.calls[0][0].rewind).toEqual({
+      agentMessageId: null,
+    })
+  })
+
+  it("keeps the text after a running turn turned it away, offering nothing else", async () => {
+    // The host told the user to wait for the turn (or stop it).
+    const { field } = await openEditor("turn-2", {
+      onEditUserMessage: () => Promise.resolve(false),
+    })
+    await userEvent.type(field, "!")
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    expect(
+      await screen.findByRole("button", { name: L.editSave })
+    ).toBeEnabled()
+    expect(screen.getByRole("textbox", { name: L.editMessage })).toHaveValue(
+      "second question!"
+    )
+    expect(screen.queryByText(L.editForkOffered)).toBeNull()
+  })
+
+  it("keeps the text after any other refusal, and puts the fork forward", async () => {
+    const results: UserMessageEditResult[] = ["forkOffered", true]
+    const { field, onEditUserMessage } = await openEditor("turn-2", {
+      onEditUserMessage: () => Promise.resolve(results.shift() ?? false),
+    })
+    await userEvent.type(field, " (v2)")
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+
+    expect(await screen.findByText(L.editForkOffered)).toBeInTheDocument()
+    expect(screen.getByRole("textbox", { name: L.editMessage })).toHaveValue(
+      "second question (v2)"
+    )
+    // The same text goes to the fork.
+    await userEvent.click(
+      screen.getByRole("button", { name: L.editSaveAsFork })
+    )
+    expect(onEditUserMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        forkFromTurnId: "turn-1",
+        text: "second question (v2)",
+        keepOriginal: true,
+      })
+    )
+    expect(onEditUserMessage.mock.lastCall?.[0].rewind).toBeUndefined()
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: L.editMessage })).toBeNull()
+    )
+  })
+
+  it("edits a named message no fork can reach, in place only", async () => {
+    // Right after another message that got no answer: nothing to fork at.
+    const { onEditUserMessage } = await openEditor("turn-3", {}, [
+      ...NAMED.slice(0, 2),
+      userTurn("turn-2", "unanswered", { agent_message_id: "uuid-2" }),
+      userTurn("turn-3", "follow-up", { agent_message_id: "uuid-3" }),
+      replyTurn("turn-4", "late answer"),
+    ])
+    expect(screen.queryByRole("button", { name: L.editSaveAsFork })).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    expect(onEditUserMessage.mock.calls[0][0]).toMatchObject({
+      forkFromTurnId: null,
+      rewind: { agentMessageId: "uuid-3" },
+    })
   })
 })

@@ -706,7 +706,8 @@ describe("ConversationDetailPanel send-path hardening", () => {
     // The fork re-points THIS conversation's row, so the edit hands the new
     // session to the runtime session the tab already shows and opens nothing:
     // no new tab, no switch. Whether the original is kept is read when the
-    // edit is saved, and the failure message says which it was.
+    // edit is saved — kept anyway for "Save as a fork" beside an in-place
+    // edit — and the failure message says which it was.
     const editStart = source.indexOf(
       "const handleEditUserMessage = useCallback("
     )
@@ -719,8 +720,8 @@ describe("ConversationDetailPanel send-path hardening", () => {
     )
     const forkAt = editHandler.indexOf("await forkConversationForEdit(")
     const afterFork = editHandler.slice(forkAt)
-    expect(editHandler.slice(0, forkAt)).toContain(
-      "const keptOriginal = loadKeepOriginalOnEdit()"
+    expect(editHandler.slice(0, forkAt)).toMatch(
+      /const keptOriginal =\s+request\.keepOriginal === true \|\| loadKeepOriginalOnEdit\(\)/
     )
     expect(afterFork).toContain("keepOriginal: keptOriginal")
     expect(afterFork).toContain(
@@ -729,6 +730,59 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(afterFork).not.toContain("openNewConversationTab(")
     expect(afterFork).not.toContain("openTab(")
     expect(afterFork).toContain('t("editMessageHistoryFailedInPlace")')
+  })
+
+  it("edits in place through its own send, never the queue's durable one", () => {
+    // An in-place edit rides on one request that cuts the agent's session and
+    // admits the edited prompt. The queue's durable send would resend a
+    // failed one later as an ordinary prompt — appended, not replacing the
+    // message — so the editor keeps the text instead.
+    const start = source.indexOf(
+      "const handleRewindEditUserMessage = useCallback("
+    )
+    expect(start).toBeGreaterThan(-1)
+    const handler = source.slice(
+      start,
+      source.indexOf("const handleEditUserMessage = useCallback(", start)
+    )
+    expect(handler).toContain("if (!conn.supportsRewind)")
+    const holdAt = handler.indexOf("editInFlightRef.current = true")
+    const sendAt = handler.indexOf("await sendRewindEdit(")
+    expect(holdAt).toBeGreaterThan(-1)
+    expect(holdAt).toBeLessThan(sendAt)
+    expect(handler).toContain("finally {")
+    expect(handler).toContain("setEditInFlight(false)")
+    expect(handler).toMatch(/rewind: \{\s+agentMessageId,/)
+    expect(handler).not.toContain("mqTrackSend(")
+    expect(handler).not.toContain("handleSendRef.current(")
+    // An unnamed message is looked up in a fresh read first.
+    expect(handler.indexOf("await resolveRewindMessageId(")).toBeLessThan(
+      sendAt
+    )
+
+    // The fork handler hands an in-place edit over before anything else.
+    const editStart = source.indexOf(
+      "const handleEditUserMessage = useCallback("
+    )
+    const editHandler = source.slice(
+      editStart,
+      source.indexOf(
+        "// Receiving end of the prompts parked for THIS tab",
+        editStart
+      )
+    )
+    const rewindAt = editHandler.indexOf("if (request.rewind) {")
+    expect(rewindAt).toBeGreaterThan(-1)
+    expect(rewindAt).toBeLessThan(
+      editHandler.indexOf("if (request.forkFromTurnId === null) {")
+    )
+
+    // Offered where the agent rewinds, as well as where its fork can edit.
+    expect(source).toMatch(
+      /actionsOffered && \(forkEditsOffered \|\| capabilities\.supportsRewind\)/
+    )
+    expect(source).toContain("rewindEdits={capabilities.supportsRewind}")
+    expect(source).toContain("forkEdits={forkEditsOffered}")
   })
 
   it("holds the welcome composer's sends while connected-but-not-ready", () => {

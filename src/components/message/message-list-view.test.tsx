@@ -1324,6 +1324,116 @@ describe("computeUserEditTargets", () => {
   })
 })
 
+describe("computeUserEditTargets for an agent that rewinds", () => {
+  const REWIND = { fork: true, rewind: true }
+  const reply = (id: string) => {
+    const item = assistantItem(id)
+    if (item.kind === "turn") item.sourceTurns = [turn(id)]
+    return item
+  }
+  /** A user message, named by the agent (`agent_message_id`) or not yet. */
+  const user = (id: string, agentId: string | null = `uuid-${id}`) => {
+    const item = makeUserItem(id, 0)
+    if (item.kind === "turn") {
+      item.sourceTurns = singletonSourceTurns({
+        id,
+        role: "user",
+        blocks: [{ type: "text", text: "hi" }],
+        timestamp: "",
+        ...(agentId ? { agent_message_id: agentId } : {}),
+      })
+    }
+    return item
+  }
+  const compaction: ThreadItem = {
+    key: "persisted-compact",
+    kind: "compaction",
+    meta: { contextCompaction: true },
+  }
+
+  it("edits in place, with the fork at the reply before as the second choice", () => {
+    const items = [user("u0"), reply("a1"), user("u2")]
+    const target = computeUserEditTargets(items, false, REWIND).get(
+      items[2].key
+    )
+    expect(target).toMatchObject({
+      kind: "rewind",
+      agentMessageId: "uuid-u2",
+      fork: { ready: true },
+    })
+    expect(target?.kind === "rewind" && target.fork?.forkPoint.id).toBe("a1")
+  })
+
+  it("still opens a new conversation for the first message, which no rewind reaches", () => {
+    const items = [user("u0"), reply("a1"), user("u2")]
+    expect(
+      computeUserEditTargets(items, false, REWIND).get(items[0].key)
+    ).toEqual({ kind: "first" })
+  })
+
+  it("leaves the conversation's first message alone when something precedes it", () => {
+    const items = [compaction, user("u0"), reply("a1")]
+    expect(computeUserEditTargets(items, false, REWIND).has(items[1].key)).toBe(
+      false
+    )
+  })
+
+  it("takes a message the agent hasn't named yet when a reply precedes it", () => {
+    // The host finds its id in a fresh read on save.
+    const items = [user("u0"), reply("a1"), user("u2", null)]
+    expect(
+      computeUserEditTargets(items, false, REWIND).get(items[2].key)
+    ).toMatchObject({ kind: "rewind", agentMessageId: null })
+  })
+
+  it("reaches messages no fork can, once the agent named them", () => {
+    // After a compaction, after an unanswered message, or the first loaded
+    // one with older history above it: nothing to fork at, but a rewind
+    // point all the same.
+    const afterCompaction = [user("u0"), reply("a1"), compaction, user("u3")]
+    expect(
+      computeUserEditTargets(afterCompaction, false, REWIND).get(
+        afterCompaction[3].key
+      )
+    ).toEqual({ kind: "rewind", agentMessageId: "uuid-u3", fork: null })
+
+    const unanswered = [user("u0"), reply("a1"), user("u2"), user("u3")]
+    expect(
+      computeUserEditTargets(unanswered, false, REWIND).get(unanswered[3].key)
+    ).toEqual({ kind: "rewind", agentMessageId: "uuid-u3", fork: null })
+
+    const paged = [user("u9"), reply("a10")]
+    expect(
+      computeUserEditTargets(paged, true, REWIND).get(paged[0].key)
+    ).toEqual({ kind: "rewind", agentMessageId: "uuid-u9", fork: null })
+  })
+
+  it("offers nothing for a message with neither a name nor a reply before it", () => {
+    const items = [user("u0"), reply("a1"), compaction, user("u3", null)]
+    expect(computeUserEditTargets(items, false, REWIND).has(items[3].key)).toBe(
+      false
+    )
+  })
+
+  it("offers no fork beside it for an agent whose fork can't take an edit", () => {
+    const items = [user("u0"), reply("a1"), user("u2")]
+    expect(
+      computeUserEditTargets(items, false, { fork: false, rewind: true }).get(
+        items[2].key
+      )
+    ).toEqual({ kind: "rewind", agentMessageId: "uuid-u2", fork: null })
+  })
+
+  it("forks as before for an agent without rewind", () => {
+    const items = [user("u0"), reply("a1"), user("u2")]
+    expect(
+      computeUserEditTargets(items, false, { fork: true, rewind: false }).get(
+        items[2].key
+      )
+    ).toMatchObject({ kind: "fork", ready: true })
+  })
+})
+
 describe("hoistedCompaction", () => {
   const compacted = (id: string): ResolvedMessageGroup => ({
     id,

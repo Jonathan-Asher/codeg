@@ -371,6 +371,9 @@ What it changed for the fork:
   only Edit in the UI. Upstream's rewind (`_session/rewind`) is in the backend and API and its parsers hide rewound
   Claude branches, but it needs claude-agent-acp 0.112+ / codex-acp 2.12+ and has no button. A Codex user turn's
   `agent_message_id` is now upstream's rewind point; a steered message is a user turn without one.
+  Since `feat/rewind-edit`: where the session offers rewind, Edit rewrites the conversation in place (the fork's own
+  editor, `lib/rewind-edit`), and "Save as a fork" beside it is the fork-based edit with the original kept in the
+  sidebar; the first message and agents without rewind keep the fork-based Edit.
 - **Ask about a selection.** Upstream's linked ask conversation (drawer, nested in the sidebar) replaces the fork's
   inline ask box. `lib/ask-selection-handoff.ts` stays for editing the first message and Continue in another agent.
 - **Attention.** The fork's needs-you marks stay everywhere; upstream's "waiting on you" badges are not drawn. The tray

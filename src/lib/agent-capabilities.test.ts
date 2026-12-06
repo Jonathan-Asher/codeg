@@ -14,15 +14,19 @@ async function load() {
   return import("./agent-capabilities")
 }
 
+// Claude Code's built-in expectation: every fork capability, and no rewind
+// until a session of an adapter that offers it says so.
 const FULL = {
   supportsFork: true,
   forkStrictPoint: true,
   forkWhileRunning: true,
+  supportsRewind: false,
 }
 const NONE = {
   supportsFork: false,
   forkStrictPoint: false,
   forkWhileRunning: false,
+  supportsRewind: false,
 }
 
 describe("agent capability cache: seed", () => {
@@ -33,6 +37,7 @@ describe("agent capability cache: seed", () => {
       supportsFork: true,
       forkStrictPoint: true,
       forkWhileRunning: false,
+      supportsRewind: false,
     })
     // An agent codeg knows nothing about waits for its connection.
     expect(caps.expectedCapabilities("pi")).toEqual(NONE)
@@ -82,6 +87,37 @@ describe("agent capability cache: persist", () => {
     expect(caps.getRememberedCapabilities("claude_code")).toEqual(NONE)
   })
 
+  it("reads an entry stored before rewind was known as no rewind", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        claude_code: {
+          supportsFork: true,
+          forkStrictPoint: true,
+          forkWhileRunning: true,
+        },
+        codex: { ...NONE, supportsRewind: "yes" },
+      })
+    )
+    const caps = await load()
+    expect(caps.getRememberedCapabilities("claude_code")).toEqual(FULL)
+    // A rewind field that isn't a boolean makes the entry unreadable.
+    expect(caps.getRememberedCapabilities("codex")).toBeNull()
+  })
+
+  it("remembers that an agent rewinds, across a reload", async () => {
+    const first = await load()
+    const rewinds = { ...FULL, supportsRewind: true }
+    expect(first.rememberCapabilities("claude_code", rewinds)).toBe(true)
+    // Rewind alone changing is a change worth recording.
+    expect(first.rememberCapabilities("claude_code", FULL)).toBe(true)
+    expect(first.rememberCapabilities("claude_code", rewinds)).toBe(true)
+
+    vi.resetModules()
+    const reloaded = await load()
+    expect(reloaded.expectedCapabilities("claude_code")).toEqual(rewinds)
+  })
+
   it("survives unreadable storage", async () => {
     localStorage.setItem(STORAGE_KEY, "{not json")
     const caps = await load()
@@ -120,6 +156,7 @@ describe("agent capability cache: reconcile", () => {
       supportsFork: true,
       forkStrictPoint: true,
       forkWhileRunning: false,
+      supportsRewind: false,
     })
     expect(caps.expectedCapabilities("opencode")).toEqual(NONE)
   })

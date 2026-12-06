@@ -13,9 +13,18 @@ import type {
  * "Edit message": rewrite a past user message and continue the conversation
  * from there with the new text.
  *
- * Built on "Fork from here". The reply right BEFORE the message is the fork
- * point, so the forked session ends exactly where the message was, and the
- * edited text is then sent there as an ordinary prompt. The conversation's row
+ * In place, where the agent can: an adapter that offers `_session/rewind`
+ * (claude-agent-acp 0.112.0, codex-acp 2.12.0; see `acp::rewind`) cuts its own
+ * session back to just before the message, and the edited text is sent there
+ * in the same step — same session, same row, and the message and every turn
+ * after it are gone from it (see `lib/rewind-edit`). The fork below stays the
+ * second choice beside it ("Save as a fork", which keeps the original in the
+ * sidebar), and the only one for an agent without rewind.
+ *
+ * By forking, it is built on "Fork from here". The reply right BEFORE the
+ * message is the fork point, so the forked session ends exactly where the
+ * message was, and the edited text is then sent there as an ordinary prompt.
+ * The conversation's row
  * moves to the forked session — same row, id, tab and title — and the edit
  * continues it in place: the original branch is kept on a hidden row (see
  * {@link editForkMode}), or, with "keep the original as a separate
@@ -61,6 +70,10 @@ export interface UserMessageEditRequest {
    * `null` when the message opens the conversation, in which case the edit
    * starts a new conversation instead.
    *
+   * With {@link rewind} it is only where a fork would take the edit instead
+   * (the offer made when the rewind is declined), and `null` when no fork
+   * could.
+   *
    * The parser's id where the reply has one. A reply streamed in this session
    * may still carry only its `live-…` id — see {@link resolveEditForkTurnId},
    * which the host runs to find the parser's id before forking.
@@ -70,6 +83,36 @@ export interface UserMessageEditRequest {
   text: string
   /** The message being edited, for the attachments it sends again. */
   sourceTurn: MessageTurn
+  /**
+   * Edit in place rather than by forking: the agent cuts its session back to
+   * just before the message (`_session/rewind`) and the edited text is sent
+   * there. `agentMessageId` is the agent's id for the message where the turn
+   * on screen carries it; `null` has the host look it up in a fresh read (see
+   * {@link resolveRewindMessageId}).
+   */
+  rewind?: { agentMessageId: string | null }
+  /**
+   * The fork keeps the original conversation as a row of its own whatever the
+   * "keep the original" setting says: "Save as a fork" beside an in-place
+   * edit, whose whole point is the original staying in view.
+   */
+  keepOriginal?: boolean
+}
+
+/**
+ * What became of a saved edit:
+ * - `true` — it went out (or waits at the head of the queue);
+ * - `false` — it did not, the host said why, and the editor keeps the text;
+ * - `"forkOffered"` — the in-place edit was declined and a fork can still
+ *   take it: the editor keeps the text and offers "Save as a fork".
+ */
+export type UserMessageEditResult = boolean | "forkOffered"
+
+/** Whether saving `request` opens a new conversation (the first message). */
+export function editStartsNewConversation(
+  request: UserMessageEditRequest
+): boolean {
+  return !request.rewind && request.forkFromTurnId === null
 }
 
 type ImageBlock = Extract<ContentBlock, { type: "image" }>
@@ -187,6 +230,49 @@ export async function resolveEditForkTurnId({
 }
 
 /**
+ * The agent's id for the message an in-place edit rewinds to — the user
+ * record's uuid for Claude Code, the turn id for Codex, which the parser puts
+ * on the user turn (`agent_message_id`).
+ *
+ * The turn on screen has it once a parse named it: always for history that
+ * was loaded, and for a message this session sent once the post-turn reparse
+ * matched it up (`computeTurnMetadataPatches`), which a quick follow-up can
+ * leave undone. Then the id comes from a fresh read of the transcript, found
+ * by the message's place among the user turns — the same rule
+ * {@link resolveEditForkPointInTranscript} applies — with its text checked so
+ * a shifted count never names another message. `null` when it can't be found
+ * (or the agent named none); a failed read rejects.
+ */
+export async function resolveRewindMessageId({
+  message,
+  thread,
+  readTranscript,
+}: {
+  message: MessageTurn
+  /** The settled turns on screen, in order. */
+  thread: MessageTurn[]
+  /** A fresh parse starting at the same turn `thread` does. */
+  readTranscript: () => Promise<MessageTurn[]>
+}): Promise<string | null> {
+  const own = message.agent_message_id?.trim()
+  if (own) return own
+  const userOrdinal = thread
+    .filter((turn) => turn.role === "user")
+    .findIndex((turn) => turn.id === message.id)
+  if (userOrdinal < 0) return null
+  const parsed = (await readTranscript()).filter((turn) => turn.role === "user")
+  const match = parsed[userOrdinal]
+  if (
+    !match ||
+    comparableText(editableUserMessageText(match)) !==
+      comparableText(editableUserMessageText(message))
+  ) {
+    return null
+  }
+  return match.agent_message_id?.trim() || null
+}
+
+/**
  * The draft an edit sends: the edited text, then the original message's
  * images, in the order the composer builds a draft in (`buildDraft`). Each
  * image goes back out the way the composer would encode it for this agent — a
@@ -232,8 +318,8 @@ export function buildEditedMessageDraft(
 /**
  * The fork an edit asks the backend for (Rust `ForkMode`).
  *
- * No agent can rewind a session in place over ACP, so an edit always forks
- * and the agent session id always changes. What the user sees is up to this:
+ * A forked edit always changes the agent session id (an in-place edit, on an
+ * agent that rewinds, keeps it). What the user sees is up to this:
  * `"edit_in_place"` (the default) keeps showing ONE conversation — the one
  * being edited — and hides the row that holds the original branch; `"edit"`
  * leaves that row in the sidebar as "… (before edit)".

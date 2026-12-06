@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   buildEditedMessageDraft,
+  editStartsNewConversation,
   editableUserMessageText,
   resolveEditForkPointInTranscript,
   resolveEditForkTurnId,
+  resolveRewindMessageId,
   supportsMessageEdit,
 } from "./edit-message"
 import type { MessageTurn } from "@/lib/types"
@@ -268,5 +270,108 @@ describe("resolveEditForkTurnId", () => {
         readTranscript: () => Promise.reject(new Error("offline")),
       })
     ).rejects.toThrow("offline")
+  })
+})
+
+describe("resolveRewindMessageId", () => {
+  // msg1 → reply1 → msg2 sent this session, its reparse never landed: the
+  // message on screen carries no agent id, the parse names it.
+  const ON_SCREEN = [
+    { ...said("turn-0", "user", "what is 2+2?"), agent_message_id: "uuid-0" },
+    said("turn-1", "assistant", "4"),
+    said("optimistic-b", "user", "and times 2?"),
+    said("live-7-lm-2", "assistant", "8"),
+  ]
+  const PARSED = [
+    { ...said("turn-0", "user", "what is 2+2?"), agent_message_id: "uuid-0" },
+    said("turn-1", "assistant", "4"),
+    { ...said("turn-2", "user", "and  times 2? "), agent_message_id: "uuid-2" },
+    said("turn-3", "assistant", "8"),
+  ]
+
+  it("takes the agent's id from the message itself, without reading anything", async () => {
+    const readTranscript = vi.fn(() => Promise.resolve(PARSED))
+    await expect(
+      resolveRewindMessageId({
+        message: ON_SCREEN[0],
+        thread: ON_SCREEN,
+        readTranscript,
+      })
+    ).resolves.toBe("uuid-0")
+    expect(readTranscript).not.toHaveBeenCalled()
+  })
+
+  it("finds an unnamed message's id in a fresh read, by its place and text", async () => {
+    await expect(
+      resolveRewindMessageId({
+        message: ON_SCREEN[2],
+        thread: ON_SCREEN,
+        readTranscript: () => Promise.resolve(PARSED),
+      })
+    ).resolves.toBe("uuid-2")
+  })
+
+  it("resolves nothing when the message at that place is another one", async () => {
+    const shifted = [PARSED[0], PARSED[1], PARSED[0]]
+    await expect(
+      resolveRewindMessageId({
+        message: ON_SCREEN[2],
+        thread: ON_SCREEN,
+        readTranscript: () => Promise.resolve(shifted),
+      })
+    ).resolves.toBeNull()
+  })
+
+  it("resolves nothing when the parse names no rewind point either", async () => {
+    // A Codex message sent mid-turn: its turn carries no id at all.
+    const unnamed = [
+      PARSED[0],
+      PARSED[1],
+      said("turn-2", "user", "and times 2?"),
+    ]
+    await expect(
+      resolveRewindMessageId({
+        message: ON_SCREEN[2],
+        thread: ON_SCREEN,
+        readTranscript: () => Promise.resolve(unnamed),
+      })
+    ).resolves.toBeNull()
+  })
+
+  it("resolves nothing for a message that isn't on screen", async () => {
+    const readTranscript = vi.fn(() => Promise.resolve(PARSED))
+    await expect(
+      resolveRewindMessageId({
+        message: said("optimistic-z", "user", "gone"),
+        thread: ON_SCREEN,
+        readTranscript,
+      })
+    ).resolves.toBeNull()
+    expect(readTranscript).not.toHaveBeenCalled()
+  })
+})
+
+describe("editStartsNewConversation", () => {
+  const sourceTurn = said("turn-0", "user", "first question")
+  it("is the first message's fork-less edit only", () => {
+    expect(
+      editStartsNewConversation({ forkFromTurnId: null, text: "x", sourceTurn })
+    ).toBe(true)
+    expect(
+      editStartsNewConversation({
+        forkFromTurnId: "turn-1",
+        text: "x",
+        sourceTurn,
+      })
+    ).toBe(false)
+    // An in-place edit with no fork to fall back to is not a new conversation.
+    expect(
+      editStartsNewConversation({
+        forkFromTurnId: null,
+        text: "x",
+        sourceTurn,
+        rewind: { agentMessageId: "uuid-3" },
+      })
+    ).toBe(false)
   })
 })

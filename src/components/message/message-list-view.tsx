@@ -142,6 +142,7 @@ import {
 import {
   editableUserMessageText,
   type UserMessageEditRequest,
+  type UserMessageEditResult,
 } from "@/lib/edit-message"
 import { isRetryNudge } from "@/lib/retry-nudge"
 import { editActionTarget, RETRY_ACTION_TARGET } from "@/lib/pending-actions"
@@ -354,18 +355,34 @@ interface MessageListViewProps {
   forkWhileRunning?: boolean
   /**
    * Edit a past user message and continue from there (see `lib/edit-message`).
-   * The host forks at the reply before the message — or, for the first
-   * message, opens a new conversation — and sends the edited text. Resolves
-   * `true` once the edit went out, which closes the editor, and `false` when it
-   * did not: the host has reported why, and the editor stays open with the
-   * text. Undefined hides the affordance everywhere — pass it only where an
-   * edit can run (a live connection, an agent whose fork lands exactly on the
-   * named reply). MUST be referentially stable.
+   * The host rewinds the session in place (`rewindEdits`), forks at the reply
+   * before the message, or — for the first message — opens a new
+   * conversation, and sends the edited text. Resolves `true` once the edit
+   * went out, which closes the editor, and otherwise leaves it open with the
+   * text: `false` when the host has reported why, `"forkOffered"` when it
+   * also offers the fork instead. Undefined hides the affordance everywhere —
+   * pass it only where an edit can run (a live connection, an agent that
+   * rewinds or whose fork lands exactly on the named reply). MUST be
+   * referentially stable.
    *
    * Like forking, a turn in flight greys the buttons out rather than taking
    * them away.
    */
-  onEditUserMessage?: (request: UserMessageEditRequest) => Promise<boolean>
+  onEditUserMessage?: (
+    request: UserMessageEditRequest
+  ) => Promise<UserMessageEditResult>
+  /**
+   * The agent rewrites a conversation in place (`_session/rewind`): a message
+   * other than the first is edited in place, with "Save as a fork" as the
+   * second choice where a fork can take it.
+   */
+  rewindEdits?: boolean
+  /**
+   * The agent's fork lands exactly on the reply before a message, so an edit
+   * can fork there (`supportsMessageEdit`). On by default: the hosts that pass
+   * `onEditUserMessage` for an agent that only rewinds say otherwise.
+   */
+  forkEdits?: boolean
   /**
    * An editor opened on a user message (`true`), or the last one closed
    * (`false`, also when the list unmounts with one open). What is typed there
@@ -1524,6 +1541,12 @@ export function isForkPointUnnamed(
   return forkPoint.source_turn_id == null && isLiveTurnId(forkPoint.id)
 }
 
+/** An edit that forks at the reply right before the message. */
+export interface UserEditForkPoint {
+  forkPoint: MessageTurn
+  ready: boolean
+}
+
 /**
  * Where editing a user message takes the conversation (see `lib/edit-message`).
  *
@@ -1535,43 +1558,125 @@ export function isForkPointUnnamed(
  *   read of the transcript (`resolveEditForkTurnId`).
  * - `first` — nothing precedes the message, so the edit opens a new
  *   conversation instead.
+ * - `rewind` — the agent cuts its session back to just before the message
+ *   and the edit goes on in place. `agentMessageId` is the agent's id for the
+ *   message, `null` until a parse named it (the host then finds it on save,
+ *   `resolveRewindMessageId`); `fork` is where "Save as a fork" forks
+ *   instead, `null` when no fork can.
  */
 export type UserEditTarget =
-  | { kind: "fork"; forkPoint: MessageTurn; ready: boolean }
+  | ({ kind: "fork" } & UserEditForkPoint)
   | { kind: "first" }
+  | {
+      kind: "rewind"
+      agentMessageId: string | null
+      fork: UserEditForkPoint | null
+    }
+
+/** Which edits the agent can run (see `MessageListViewProps.rewindEdits`). */
+export interface UserEditModes {
+  fork: boolean
+  rewind: boolean
+}
+
+const FORK_EDITS_ONLY: UserEditModes = { fork: true, rewind: false }
 
 /**
  * The edit target of each user message in the thread, keyed by item key.
  *
- * A message with no entry can't be edited here. That is the case whenever
- * what precedes it is not a reply — another message (the one before got no
- * answer, or this one was sent mid-turn), a compaction, a system note: forking
- * at the reply further up would silently drop those from the history the edit
- * continues from. So is the first LOADED message while older history sits
- * unloaded above it: the reply before it is not in hand.
+ * A message with no entry can't be edited here. For a fork, that is the case
+ * whenever what precedes it is not a reply — another message (the one before
+ * got no answer, or this one was sent mid-turn), a compaction, a system note:
+ * forking at the reply further up would silently drop those from the history
+ * the edit continues from. So is the first LOADED message while older history
+ * sits unloaded above it: the reply before it is not in hand.
  *
  * Never the message's own id, whatever precedes it: a fork keeps its point, so
- * forking AT the message would keep the very text the edit replaces. Exported
- * for tests.
+ * forking AT the message would keep the very text the edit replaces.
+ *
+ * An agent that rewinds (`modes.rewind`) is pointed at the message itself, so
+ * it takes any message the agent has named (`agent_message_id`) or that has a
+ * reply before it to find it by — except the conversation's first, which no
+ * rewind can reach (both adapters refuse it): that one still opens a new
+ * conversation. Exported for tests.
  */
 export function computeUserEditTargets(
   items: ThreadRenderItem[],
-  hasOlderTurns: boolean
+  hasOlderTurns: boolean,
+  modes: UserEditModes = FORK_EDITS_ONLY
 ): Map<string, UserEditTarget> {
   const targets = new Map<string, UserEditTarget>()
   let previous: ThreadRenderItem | null = null
+  let seenUser = false
   for (const item of items) {
     // Neither takes a place in the thread: the typing dots only ever trail it,
     // and an empty turn renders nothing.
     if (item.kind === "typing") continue
     if (item.kind === "turn" && isEmptyTurnItem(item)) continue
     if (item.kind === "turn" && item.group.role === "user") {
-      const target = userEditTargetAfter(previous, hasOlderTurns)
+      const target = userEditTargetFor(
+        item.sourceTurns[0],
+        userEditTargetAfter(previous, hasOlderTurns),
+        // The conversation's first message: the first one here, with nothing
+        // older left to load above it.
+        !seenUser && !hasOlderTurns,
+        modes
+      )
       if (target) targets.set(item.key, target)
+      seenUser = true
     }
     previous = item
   }
   return targets
+}
+
+function userEditTargetFor(
+  message: MessageTurn | undefined,
+  after: UserEditTarget | null,
+  conversationStart: boolean,
+  modes: UserEditModes
+): UserEditTarget | null {
+  if (after?.kind === "first") return after
+  const fork =
+    modes.fork && after?.kind === "fork"
+      ? { forkPoint: after.forkPoint, ready: after.ready }
+      : null
+  if (!modes.rewind || conversationStart) {
+    return fork ? { kind: "fork", ...fork } : null
+  }
+  const agentMessageId = message?.agent_message_id?.trim() || null
+  // Neither named by a parse nor after a reply to find it by: nothing the
+  // agent could be pointed at.
+  if (agentMessageId === null && after?.kind !== "fork") return null
+  return { kind: "rewind", agentMessageId, fork }
+}
+
+/** The fork point a request names: the parser's id for the reply where it has
+ *  one, as "fork from here" sends it. A reply still named only `live-…` goes
+ *  as is: the host looks its parser name up in a fresh read before forking. */
+function forkPointRequestId({ forkPoint }: UserEditForkPoint): string {
+  return forkPoint.source_turn_id ?? forkPoint.id
+}
+
+/** What saving `text` in the editor of a message with `target` asks for. */
+function userEditRequest(
+  target: UserEditTarget,
+  text: string,
+  sourceTurn: MessageTurn
+): UserMessageEditRequest {
+  switch (target.kind) {
+    case "first":
+      return { forkFromTurnId: null, text, sourceTurn }
+    case "fork":
+      return { forkFromTurnId: forkPointRequestId(target), text, sourceTurn }
+    case "rewind":
+      return {
+        forkFromTurnId: target.fork ? forkPointRequestId(target.fork) : null,
+        text,
+        sourceTurn,
+        rewind: { agentMessageId: target.agentMessageId },
+      }
+  }
 }
 
 function userEditTargetAfter(
@@ -1927,6 +2032,8 @@ export function MessageListView({
   onForkFromTurn,
   forkWhileRunning = false,
   onEditUserMessage,
+  rewindEdits = false,
+  forkEdits = true,
   onEditingChange,
   hasQueuedMessages = false,
   liveRuns = null,
@@ -2509,6 +2616,8 @@ export function MessageListView({
   const [editing, setEditing] = useState<{
     key: string
     saving: boolean
+    /** The in-place edit was declined and the fork is offered instead. */
+    forkOffered?: boolean
   } | null>(null)
   // Told to the host while an editor is open, and again once none is (or the
   // list goes with one open): its text exists nowhere else.
@@ -2544,9 +2653,12 @@ export function MessageListView({
   const editTargets = useMemo(
     () =>
       onEditUserMessage
-        ? computeUserEditTargets(threadItems, hasOlderTurns)
+        ? computeUserEditTargets(threadItems, hasOlderTurns, {
+            fork: forkEdits,
+            rewind: rewindEdits,
+          })
         : EMPTY_EDIT_TARGETS,
-    [onEditUserMessage, threadItems, hasOlderTurns]
+    [onEditUserMessage, threadItems, hasOlderTurns, forkEdits, rewindEdits]
   )
 
   const handleStartEdit = useCallback((key: string) => {
@@ -2579,10 +2691,14 @@ export function MessageListView({
     async (key: string, request: UserMessageEditRequest) => {
       if (!onEditUserMessage || editSavingRef.current) return
       editSavingRef.current = true
-      setEditing({ key, saving: true })
-      let sent = false
+      setEditing((prev) => ({
+        key,
+        saving: true,
+        forkOffered: prev?.key === key && prev.forkOffered === true,
+      }))
+      let result: UserMessageEditResult = false
       try {
-        sent = await onEditUserMessage(request)
+        result = await onEditUserMessage(request)
       } catch (err) {
         // The host reports its own failures; this only keeps a throw from
         // stranding the editor in its saving state.
@@ -2590,10 +2706,12 @@ export function MessageListView({
       } finally {
         editSavingRef.current = false
       }
+      const sent = result === true
       // Sent: the message this editor stood on has usually left the thread
-      // already (the forked history ends before it). Not sent: the host said
-      // why, and the text stays for another try — unless Cancel took back a
-      // save that was waiting for the session, which closes the editor.
+      // already (the history now ends before it). Not sent: the host said
+      // why, and the text stays for another try — or for the fork it offers
+      // instead of an in-place edit that was declined — unless Cancel took
+      // back a save that was waiting for the session, which closes the editor.
       const closing = !sent && closeAfterCancelRef.current === key
       if (closeAfterCancelRef.current === key)
         closeAfterCancelRef.current = null
@@ -2603,7 +2721,12 @@ export function MessageListView({
           ? prev
           : sent || closing
             ? null
-            : { key, saving: false }
+            : {
+                key,
+                saving: false,
+                forkOffered:
+                  result === "forkOffered" || prev.forkOffered === true,
+              }
       )
     },
     [onEditUserMessage]
@@ -2683,6 +2806,10 @@ export function MessageListView({
                 : editTarget.kind === "fork" && !editTarget.ready
                   ? "notReady"
                   : null
+          // "Save as a fork" beside an in-place edit, where a fork can take
+          // it.
+          const editForkInstead =
+            editTarget?.kind === "rewind" ? editTarget.fork : null
           const isEditing =
             editTarget !== undefined && editing?.key === item.key
           // This editor's save was taken before the session was ready and
@@ -2794,6 +2921,23 @@ export function MessageListView({
                   takeFocus={takeEditFocus}
                   images={item.group.images}
                   startsNewConversation={editTarget.kind === "first"}
+                  inPlace={editTarget.kind === "rewind"}
+                  onSaveAsFork={
+                    editForkInstead
+                      ? (text) => {
+                          void handleSaveEdit(item.key, {
+                            forkFromTurnId: forkPointRequestId(editForkInstead),
+                            text,
+                            sourceTurn: item.sourceTurns[0],
+                            keepOriginal: true,
+                          })
+                        }
+                      : undefined
+                  }
+                  forkBlocked={
+                    editForkInstead !== null && !editForkInstead.ready
+                  }
+                  forkOffered={editing?.forkOffered === true}
                   saving={editing?.saving ?? false}
                   waiting={editWaiting}
                   onCancelWaiting={
@@ -2811,19 +2955,10 @@ export function MessageListView({
                     )
                   }
                   onSave={(text) => {
-                    void handleSaveEdit(item.key, {
-                      // The parser's name for the reply where it has one, as
-                      // "fork from here" sends it. A reply still named only
-                      // `live-…` goes as is: the host looks its parser name up
-                      // in a fresh read before forking.
-                      forkFromTurnId:
-                        editTarget.kind === "fork"
-                          ? (editTarget.forkPoint.source_turn_id ??
-                            editTarget.forkPoint.id)
-                          : null,
-                      text,
-                      sourceTurn: item.sourceTurns[0],
-                    })
+                    void handleSaveEdit(
+                      item.key,
+                      userEditRequest(editTarget, text, item.sourceTurns[0])
+                    )
                   }}
                 />
               ) : (

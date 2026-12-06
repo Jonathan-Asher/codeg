@@ -5,8 +5,9 @@
  * a conversation can offer its actions before its own connection is up.
  *
  * Fork from here and Edit message both hang on the adapter's answer to
- * `initialize` (`fork_supported`, see `acp::fork::fork_capabilities`), and a
- * fresh connection starts out knowing nothing — so opening a session used to
+ * `initialize` (`fork_supported`, see `acp::fork::fork_capabilities`, and
+ * `rewind_supported`, see `acp::rewind`), and a fresh connection starts out
+ * knowing nothing — so opening a session used to
  * show neither until the agent had spawned and resumed it, two or three
  * seconds later. The last answer any session of the agent gave is almost
  * always the next one's, so the transcript shows the buttons from the first
@@ -40,6 +41,9 @@ export interface AgentCapabilities {
   forkStrictPoint: boolean
   /** It forks into a new conversation while a turn runs. */
   forkWhileRunning: boolean
+  /** It cuts its own session back to before a message (`_session/rewind`):
+   *  Edit message rewrites the conversation in place. */
+  supportsRewind: boolean
 }
 
 /** Nothing known: no fork, no edit. */
@@ -47,6 +51,7 @@ export const NO_CAPABILITIES: AgentCapabilities = Object.freeze({
   supportsFork: false,
   forkStrictPoint: false,
   forkWhileRunning: false,
+  supportsRewind: false,
 })
 
 /**
@@ -54,7 +59,9 @@ export const NO_CAPABILITIES: AgentCapabilities = Object.freeze({
  * adapters codeg ships against for these agents all implement `session/fork`.
  * Mirrors `ForkCapabilities::built_in` in `acp/fork.rs` for the strict point
  * and the fork while running; an agent not listed waits for its connection, as
- * it always has.
+ * it always has. Rewind is never assumed: only an adapter release that offers
+ * it says so (claude-agent-acp 0.112.0, codex-acp 2.12.0), and the first
+ * session that does is remembered.
  */
 const BUILT_IN: ReadonlyMap<string, AgentCapabilities> = new Map<
   string,
@@ -62,15 +69,30 @@ const BUILT_IN: ReadonlyMap<string, AgentCapabilities> = new Map<
 >([
   [
     "claude_code",
-    { supportsFork: true, forkStrictPoint: true, forkWhileRunning: true },
+    {
+      supportsFork: true,
+      forkStrictPoint: true,
+      forkWhileRunning: true,
+      supportsRewind: false,
+    },
   ],
   [
     "codex",
-    { supportsFork: true, forkStrictPoint: true, forkWhileRunning: false },
+    {
+      supportsFork: true,
+      forkStrictPoint: true,
+      forkWhileRunning: false,
+      supportsRewind: false,
+    },
   ],
   [
     "deepseek",
-    { supportsFork: true, forkStrictPoint: true, forkWhileRunning: false },
+    {
+      supportsFork: true,
+      forkStrictPoint: true,
+      forkWhileRunning: false,
+      supportsRewind: false,
+    },
   ],
 ])
 
@@ -82,13 +104,22 @@ export function builtInCapabilities(agentType: AgentType): AgentCapabilities {
 let remembered: Map<string, AgentCapabilities> | null = null
 const listeners = new Set<() => void>()
 
-function isCapabilities(value: unknown): value is AgentCapabilities {
+/** A stored entry: the three fork fields always, `supportsRewind` from the
+ *  release that added it (an entry written before reads as no rewind). */
+function isCapabilities(value: unknown): value is Omit<
+  AgentCapabilities,
+  "supportsRewind"
+> & {
+  supportsRewind?: boolean
+} {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
   return (
     typeof record.supportsFork === "boolean" &&
     typeof record.forkStrictPoint === "boolean" &&
-    typeof record.forkWhileRunning === "boolean"
+    typeof record.forkWhileRunning === "boolean" &&
+    (record.supportsRewind === undefined ||
+      typeof record.supportsRewind === "boolean")
   )
 }
 
@@ -107,6 +138,7 @@ function normalize(raw: unknown): Map<string, AgentCapabilities> {
         supportsFork: value.supportsFork,
         forkStrictPoint: value.forkStrictPoint,
         forkWhileRunning: value.forkWhileRunning,
+        supportsRewind: value.supportsRewind === true,
       })
     )
   }
@@ -149,7 +181,8 @@ export function sameCapabilities(
   return (
     a.supportsFork === b.supportsFork &&
     a.forkStrictPoint === b.forkStrictPoint &&
-    a.forkWhileRunning === b.forkWhileRunning
+    a.forkWhileRunning === b.forkWhileRunning &&
+    a.supportsRewind === b.supportsRewind
   )
 }
 
@@ -188,6 +221,7 @@ export function rememberCapabilities(
       supportsFork: capabilities.supportsFork,
       forkStrictPoint: capabilities.forkStrictPoint,
       forkWhileRunning: capabilities.forkWhileRunning,
+      supportsRewind: capabilities.supportsRewind,
     })
   )
   persist(next)

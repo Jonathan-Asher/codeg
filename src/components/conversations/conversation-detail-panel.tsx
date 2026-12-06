@@ -277,11 +277,20 @@ import {
 import { userPromptHistory } from "@/lib/composer-history"
 import {
   buildEditedMessageDraft,
+  editStartsNewConversation,
+  editableUserMessageText,
   forkConversationForEdit,
   resolveEditForkTurnId,
+  resolveRewindMessageId,
   supportsMessageEdit,
   type UserMessageEditRequest,
+  type UserMessageEditResult,
 } from "@/lib/edit-message"
+import {
+  rewindEditReport,
+  sendRewindEdit,
+  type RewindEditReport,
+} from "@/lib/rewind-edit"
 import { loadKeepOriginalOnEdit } from "@/lib/edit-message-prefs"
 import { buildUserTurnFromMessageBlocks } from "@/lib/user-message-blocks"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -1429,6 +1438,7 @@ const ConversationTabView = memo(function ConversationTabView({
   const liveSupportsFork = conn.supportsFork
   const liveForkStrictPoint = conn.forkStrictPoint
   const liveForkWhileRunning = conn.forkWhileRunning
+  const liveSupportsRewind = conn.supportsRewind
   const confirmedCapabilities = useMemo<AgentCapabilities | null>(
     () =>
       capabilitiesConfirmed
@@ -1436,6 +1446,7 @@ const ConversationTabView = memo(function ConversationTabView({
             supportsFork: liveSupportsFork,
             forkStrictPoint: liveForkStrictPoint,
             forkWhileRunning: liveForkWhileRunning,
+            supportsRewind: liveSupportsRewind,
           }
         : null,
     [
@@ -1443,6 +1454,7 @@ const ConversationTabView = memo(function ConversationTabView({
       liveSupportsFork,
       liveForkStrictPoint,
       liveForkWhileRunning,
+      liveSupportsRewind,
     ]
   )
   useEffect(() => {
@@ -1451,6 +1463,11 @@ const ConversationTabView = memo(function ConversationTabView({
     }
   }, [confirmedCapabilities, selectedAgent])
   const capabilities = confirmedCapabilities ?? expectedAgentCapabilities
+  // An edit can fork at the reply before a message: the fork's gate, plus an
+  // agent whose fork lands exactly there (see `supportsMessageEdit`).
+  const forkEditsOffered =
+    capabilities.supportsFork &&
+    supportsMessageEdit(selectedAgent, capabilities.forkStrictPoint)
   // The session can take an action now: connected (or mid-turn) to this tab's
   // agent and working directory, and set up — what the queue's flush waits
   // for, a running turn included: an action decides for itself whether the
@@ -1667,7 +1684,7 @@ const ConversationTabView = memo(function ConversationTabView({
     (
       request: UserMessageEditRequest,
       opts?: { queued?: boolean }
-    ) => Promise<boolean>
+    ) => Promise<UserMessageEditResult>
   >(async () => false)
   const msgQueueRef = useRef(msgQueue)
   useEffect(() => {
@@ -3213,6 +3230,149 @@ const ConversationTabView = memo(function ConversationTabView({
   )
 
   /**
+   * An in-place edit (see `lib/rewind-edit`): the agent cuts its session back
+   * to just before the message and the edited text goes out there, in one
+   * request. The conversation keeps its session; the message and everything
+   * after it leave the view as they left the session.
+   *
+   * Resolves `true` once it went out. Otherwise the editor keeps the text:
+   * `false` after a running turn (wait for it, or stop it, and save again),
+   * `"forkOffered"` after any other refusal or failure where a fork can take
+   * the edit instead ("Save as a fork"), which the notice says too.
+   *
+   * Never through the message queue's durable send: a failed send there is
+   * resent later as an ordinary prompt, which would append the edit instead
+   * of replacing the message.
+   */
+  const handleRewindEditUserMessage = useCallback(
+    async (
+      request: UserMessageEditRequest,
+      draft: PromptDraft,
+      opts?: { queued?: boolean }
+    ): Promise<UserMessageEditResult> => {
+      const connectionId = conn.connectionId
+      if (!connectionId || editInFlightRef.current) return false
+      // Where "Save as a fork" can take the edit instead (the transcript sets
+      // it only for an agent whose fork lands on the reply before it).
+      const canFork = request.forkFromTurnId !== null
+      const report = (
+        outcome: Parameters<typeof rewindEditReport>[0]
+      ): UserMessageEditResult => {
+        const { level, title, offerFork }: RewindEditReport = rewindEditReport(
+          outcome,
+          canFork,
+          toErrorMessage
+        )
+        // A tab closed mid-edit has nobody left to tell.
+        if (!mountedRef.current) return false
+        notify({
+          level,
+          key: `edit-failed:${connectionId}`,
+          title:
+            title.key === "editMessageRefused"
+              ? t("editMessageRefused", title.values)
+              : title.key === "editMessageFailed"
+                ? t("editMessageFailed", title.values)
+                : t(title.key),
+          description: offerFork ? t("editMessageForkInstead") : null,
+        })
+        return offerFork ? "forkOffered" : false
+      }
+      // The adapter said at connect that it can't (an older build behind the
+      // same agent): what was remembered for it offered this edit.
+      if (!conn.supportsRewind) return report({ kind: "unsupported" })
+      // Re-checked here, not left to the greyed-out button: both can change
+      // while the editor is open. A send still on its way to becoming a turn
+      // is busy too: the backend would turn the edit away behind it.
+      if (
+        connStatusRef.current !== "connected" ||
+        !connectionReadyRef.current ||
+        dbConvIdRef.current == null ||
+        getRuntimeSession(effectiveConversationId)?.syncState ===
+          "awaiting_persist"
+      ) {
+        return report({ kind: "busy" })
+      }
+      // A queued message would go out on the cut history ahead of the
+      // edited one, so the order it was typed in would not survive the edit.
+      if (!opts?.queued && mqGetQueueLength() > 0) {
+        notify({
+          level: "error",
+          key: `edit-failed:${connectionId}`,
+          title: t("editMessageQueued"),
+        })
+        return false
+      }
+
+      editInFlightRef.current = true
+      setEditInFlight(true)
+      try {
+        const agentMessageId =
+          request.rewind?.agentMessageId ??
+          (await resolveRewindMessageId({
+            message: request.sourceTurn,
+            thread: getTimelineTurns(effectiveConversationId)
+              .filter((entry) => entry.phase === "persisted")
+              .map((entry) => entry.turn),
+            readTranscript: () => readTranscriptForEdit(),
+          }))
+        if (agentMessageId === null) return report({ kind: "unresolved" })
+
+        const clientMessageId = newClientMessageId()
+        const edited = buildOptimisticUserTurnFromDraft(
+          draft,
+          sharedT("attachedResources"),
+          clientMessageId
+        )
+        const conversationId = dbConvIdRef.current
+        const outcome = await sendRewindEdit({
+          conversationId: effectiveConversationId,
+          message: request.sourceTurn,
+          agentMessageId,
+          edited,
+          send: (callbacks) =>
+            lifecycleSend(draft, selectedModeIdRef.current, {
+              folderId,
+              conversationId,
+              clientMessageId,
+              rewind: {
+                agentMessageId,
+                // What the user saw, checked against a fresh parse.
+                text: editableUserMessageText(request.sourceTurn),
+              },
+              ...callbacks,
+            }),
+        })
+        if (outcome.kind !== "sent") return report(outcome)
+        setHasSentMessage(true)
+        if (ownTab && !ownTab.isPinned) pinTab(tabId)
+        // Now the edited message is where the conversation goes on.
+        setSendSignal((prev) => prev + 1)
+        return true
+      } catch (err) {
+        return report({ kind: "failed", error: err })
+      } finally {
+        editInFlightRef.current = false
+        setEditInFlight(false)
+      }
+    },
+    [
+      conn.connectionId,
+      conn.supportsRewind,
+      effectiveConversationId,
+      folderId,
+      lifecycleSend,
+      mqGetQueueLength,
+      ownTab,
+      pinTab,
+      readTranscriptForEdit,
+      sharedT,
+      t,
+      tabId,
+    ]
+  )
+
+  /**
    * "Edit message" (see `lib/edit-message`): continue this conversation from a
    * past user message, with new text.
    *
@@ -3225,7 +3385,8 @@ const ConversationTabView = memo(function ConversationTabView({
    *
    * Resolves `true` once the edit is out (sent, or queued at the head when the
    * connection isn't ready this instant) and `false` after reporting why it is
-   * not, which keeps the transcript's editor open with the text.
+   * not, which keeps the transcript's editor open with the text. An in-place
+   * edit (`request.rewind`) goes to `handleRewindEditUserMessage` instead.
    */
   const handleEditUserMessage = useCallback(
     async (
@@ -3233,7 +3394,7 @@ const ConversationTabView = memo(function ConversationTabView({
       // Run from the action queue: messages typed while it waited are queued
       // BEHIND it (the queue's flush holds for it), so they don't block it.
       opts?: { queued?: boolean }
-    ): Promise<boolean> => {
+    ): Promise<UserMessageEditResult> => {
       const draft = buildEditedMessageDraft(
         request.text,
         request.sourceTurn,
@@ -3250,6 +3411,10 @@ const ConversationTabView = memo(function ConversationTabView({
           title: tMessageList("editSideQuestion"),
         })
         return false
+      }
+
+      if (request.rewind) {
+        return handleRewindEditUserMessage(request, draft, opts)
       }
 
       // The first message has no reply before it to fork at. The edit starts a
@@ -3339,8 +3504,10 @@ const ConversationTabView = memo(function ConversationTabView({
             return false
           }
           // Read at save time, not captured: the setting lives in another
-          // window and can change while the editor is open.
-          const keptOriginal = loadKeepOriginalOnEdit()
+          // window and can change while the editor is open. "Save as a fork"
+          // beside an in-place edit keeps it whatever the setting says.
+          const keptOriginal =
+            request.keepOriginal === true || loadKeepOriginalOnEdit()
           // The edit continues THIS conversation: same row, same runtime
           // session, same tab. Only the agent session under it moves.
           const forkedSessionId = await forkConversationForEdit({
@@ -3418,6 +3585,7 @@ const ConversationTabView = memo(function ConversationTabView({
       effectiveConversationId,
       folderId,
       groupId,
+      handleRewindEditUserMessage,
       mqGetQueueLength,
       mqRequeueFront,
       openNewConversationTab,
@@ -3443,8 +3611,8 @@ const ConversationTabView = memo(function ConversationTabView({
   // and `false` — the text stays in the editor — when it was taken back or
   // dropped. A first message needs no session: it opens a new conversation.
   const handleEditRequest = useCallback(
-    async (request: UserMessageEditRequest): Promise<boolean> => {
-      if (request.forkFromTurnId === null || actionsDirectRef.current) {
+    async (request: UserMessageEditRequest): Promise<UserMessageEditResult> => {
+      if (editStartsNewConversation(request) || actionsDirectRef.current) {
         return handleEditUserMessage(request)
       }
       const outcome = await enqueuePendingAction(
@@ -3453,7 +3621,10 @@ const ConversationTabView = memo(function ConversationTabView({
         { kind: "edit", request },
         msgQueueRef.current.map((item) => item.id)
       )
-      return outcome.status === "ran" && outcome.result === true
+      if (outcome.status !== "ran") return false
+      return outcome.result === true || outcome.result === "forkOffered"
+        ? outcome.result
+        : false
     },
     [enqueuePendingAction, handleEditUserMessage]
   )
@@ -4149,17 +4320,19 @@ const ConversationTabView = memo(function ConversationTabView({
             selectedAgent,
             capabilities.forkWhileRunning
           )}
-          // Editing is a fork too, so it takes the fork's gate — plus an agent
-          // whose fork lands exactly on the named reply or refuses (see
-          // `supportsMessageEdit`). A turn in flight and a non-empty queue grey
-          // the buttons out in the view instead of taking them away.
+          // Editing rewinds the session in place where the agent can
+          // (`_session/rewind`), and forks otherwise — and beside it — which
+          // takes the fork's gate plus an agent whose fork lands exactly on
+          // the named reply or refuses (see `supportsMessageEdit`). A turn in
+          // flight and a non-empty queue grey the buttons out in the view
+          // instead of taking them away.
           onEditUserMessage={
-            actionsOffered &&
-            capabilities.supportsFork &&
-            supportsMessageEdit(selectedAgent, capabilities.forkStrictPoint)
+            actionsOffered && (forkEditsOffered || capabilities.supportsRewind)
               ? handleEditRequest
               : undefined
           }
+          rewindEdits={capabilities.supportsRewind}
+          forkEdits={forkEditsOffered}
           onEditingChange={handleEditingChange}
           hasQueuedMessages={msgQueue.length > 0}
           threadHeader={continuationHeader}

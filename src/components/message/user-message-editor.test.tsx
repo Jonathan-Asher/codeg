@@ -314,3 +314,91 @@ describe("UserMessageEditor while its save waits for the session", () => {
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("UserMessageEditor: in place, with a fork beside it", () => {
+  function renderInPlace(props: Partial<UserMessageEditorProps> = {}) {
+    const onSaveAsFork = vi.fn()
+    const view = renderEditor({ inPlace: true, onSaveAsFork, ...props })
+    return { ...view, onSaveAsFork }
+  }
+
+  it("says the conversation is rewritten from here", () => {
+    renderInPlace()
+    expect(screen.getByText(L.editHintRewind)).toBeInTheDocument()
+    expect(screen.queryByText(L.editHintInPlace)).toBeNull()
+  })
+
+  it("saves in place on ⌘↵ and as a fork only from its own button", async () => {
+    const { field, onSave, onSaveAsFork } = renderInPlace()
+    fireEvent.keyDown(field, { key: "Enter", metaKey: true })
+    expect(onSave).toHaveBeenCalledWith("original text")
+    expect(onSaveAsFork).not.toHaveBeenCalled()
+    await userEvent.click(
+      screen.getByRole("button", { name: L.editSaveAsFork })
+    )
+    expect(onSaveAsFork).toHaveBeenCalledWith("original text")
+  })
+
+  it("greys the fork out while the reply before it is still written", () => {
+    renderInPlace({ forkBlocked: true })
+    expect(
+      screen.getByRole("button", { name: L.editSaveAsFork })
+    ).toBeDisabled()
+    expect(screen.getByRole("button", { name: L.editSave })).toBeEnabled()
+  })
+
+  it("names what is running on the button it came from", async () => {
+    const { rerender } = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <UserMessageEditor
+          draftKey="k"
+          initialText="original text"
+          recallDraft={() => undefined}
+          rememberDraft={() => {}}
+          images={[]}
+          startsNewConversation={false}
+          inPlace
+          onSaveAsFork={() => {}}
+          saving={false}
+          blocked={null}
+          onCancel={() => {}}
+          onSave={() => {}}
+        />
+      </NextIntlClientProvider>
+    )
+    await userEvent.click(
+      screen.getByRole("button", { name: L.editSaveAsFork })
+    )
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <UserMessageEditor
+          draftKey="k"
+          initialText="original text"
+          recallDraft={() => undefined}
+          rememberDraft={() => {}}
+          images={[]}
+          startsNewConversation={false}
+          inPlace
+          onSaveAsFork={() => {}}
+          saving
+          blocked={null}
+          onCancel={() => {}}
+          onSave={() => {}}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByRole("button", { name: L.editSaving })).toBeDisabled()
+    expect(screen.getByRole("button", { name: L.editSave })).toBeDisabled()
+    expect(screen.queryByText(L.editSavingRewind)).toBeNull()
+  })
+
+  it("puts the fork forward once the in-place edit was declined", () => {
+    renderInPlace({ forkOffered: true })
+    expect(screen.getByRole("status")).toHaveTextContent(L.editForkOffered)
+  })
+
+  it("has no fork button where no fork can take the edit", () => {
+    renderEditor({ inPlace: true })
+    expect(screen.queryByRole("button", { name: L.editSaveAsFork })).toBeNull()
+  })
+})

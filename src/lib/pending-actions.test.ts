@@ -14,11 +14,13 @@ const FULL: AgentCapabilities = {
   supportsFork: true,
   forkStrictPoint: true,
   forkWhileRunning: true,
+  supportsRewind: true,
 }
 const NO_FORK: AgentCapabilities = {
   supportsFork: false,
   forkStrictPoint: false,
   forkWhileRunning: false,
+  supportsRewind: false,
 }
 
 const READY: ActionGateInputs = {
@@ -52,7 +54,11 @@ describe("actionSupported", () => {
     expect(actionSupported("fork", "pi", FULL)).toBe(true)
     expect(actionSupported("fork", "pi", NO_FORK)).toBe(false)
     expect(
-      actionSupported("edit", "pi", { ...FULL, forkStrictPoint: false })
+      actionSupported("edit", "pi", {
+        ...FULL,
+        forkStrictPoint: false,
+        supportsRewind: false,
+      })
     ).toBe(false)
     // These agents' adapters fork strictly on every version codeg runs.
     expect(
@@ -62,6 +68,22 @@ describe("actionSupported", () => {
       })
     ).toBe(true)
     expect(actionSupported("edit", "claude_code", NO_FORK)).toBe(false)
+  })
+
+  it("takes an agent that rewinds in place for an edit, fork or not", () => {
+    expect(
+      actionSupported("edit", "pi", {
+        ...NO_FORK,
+        supportsRewind: true,
+      })
+    ).toBe(true)
+    expect(
+      actionSupported("edit", "pi", {
+        ...FULL,
+        forkStrictPoint: false,
+        supportsRewind: true,
+      })
+    ).toBe(true)
   })
 
   it("asks nothing of the agent for Continue and Retry", () => {
@@ -92,7 +114,11 @@ describe("actionGate", () => {
     expect(
       gate("edit", {
         agentType: "pi",
-        capabilities: { ...FULL, forkStrictPoint: false },
+        capabilities: {
+          ...FULL,
+          forkStrictPoint: false,
+          supportsRewind: false,
+        },
       })
     ).toBe("unsupported")
     // Unsupported is final even while the session is busy: nothing will make

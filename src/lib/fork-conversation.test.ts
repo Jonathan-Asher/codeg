@@ -119,6 +119,7 @@ describe("conversationForkBlock", () => {
         supportsFork: true,
         forkStrictPoint: true,
         forkWhileRunning: true,
+        supportsRewind: false,
       })
     ).toBeNull()
   })

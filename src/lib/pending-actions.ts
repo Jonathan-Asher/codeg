@@ -72,9 +72,11 @@ export function actionSupported(
     case "fork":
       return capabilities.supportsFork
     case "edit":
+      // In place (`_session/rewind`), or by forking at the reply before it.
       return (
-        capabilities.supportsFork &&
-        supportsMessageEdit(agentType, capabilities.forkStrictPoint)
+        capabilities.supportsRewind ||
+        (capabilities.supportsFork &&
+          supportsMessageEdit(agentType, capabilities.forkStrictPoint))
       )
     case "continue":
     case "retry":

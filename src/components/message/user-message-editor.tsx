@@ -41,6 +41,20 @@ export interface UserMessageEditorProps {
   /** The message opens the conversation, so saving starts a new one instead
    *  of a branch of this one. Only the wording changes. */
   startsNewConversation: boolean
+  /** Saving rewrites this conversation in place (the agent rewinds its
+   *  session): the wording says so. */
+  inPlace?: boolean
+  /**
+   * "Save as a fork": the second choice beside an in-place edit, which forks
+   * at the reply before the message and keeps the original conversation in
+   * the sidebar. Absent, there is no such button.
+   */
+  onSaveAsFork?: (text: string) => void
+  /** The fork can't run yet (the reply before the message is still being
+   *  written): its button greys out. */
+  forkBlocked?: boolean
+  /** The in-place edit was declined: say so, and put the fork forward. */
+  forkOffered?: boolean
   /** The save is under way: the text locks and the button says so. */
   saving: boolean
   /**
@@ -77,6 +91,10 @@ export function UserMessageEditor({
   takeFocus,
   images,
   startsNewConversation,
+  inPlace = false,
+  onSaveAsFork,
+  forkBlocked = false,
+  forkOffered = false,
   saving,
   waiting = false,
   onCancelWaiting,
@@ -94,6 +112,8 @@ export function UserMessageEditor({
   )
   const ime = useImeGuard()
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
+  // Which button the save under way came from, for its label.
+  const [savingAsFork, setSavingAsFork] = useState(false)
 
   // Open with the caret at the end, the way the message was left. Both
   // dependencies hold still for a mount, so this is the mount itself.
@@ -114,14 +134,33 @@ export function UserMessageEditor({
       ? USER_EDIT_BLOCKED_LABEL[blocked]
       : null
   const canSave = !saving && blocked === null && !isSideQuestion && hasContent
+  const canSaveAsFork = canSave && !forkBlocked
   const isWaiting = saving && waiting
   const save = () => {
     if (isWaiting) {
       onCancelWaiting?.()
       return
     }
-    if (canSave) onSave(text)
+    if (!canSave) return
+    setSavingAsFork(false)
+    onSave(text)
   }
+  const saveAsFork = () => {
+    if (!onSaveAsFork || !canSaveAsFork) return
+    setSavingAsFork(true)
+    onSaveAsFork(text)
+  }
+  // The save under way shows on the button it came from; the other one only
+  // greys out.
+  const forkSaving = saving && savingAsFork && onSaveAsFork !== undefined
+  const primarySaving = saving && !forkSaving
+  const savingLabel = startsNewConversation
+    ? t("editSavingNewConversation")
+    : inPlace
+      ? t("editSavingRewind")
+      : keepOriginal
+        ? t("editSaving")
+        : t("editSavingInPlace")
 
   return (
     <div
@@ -194,10 +233,21 @@ export function UserMessageEditor({
       <p className="text-xs text-muted-foreground">
         {startsNewConversation
           ? t("editHintNewConversation")
-          : keepOriginal
-            ? t("editHint")
-            : t("editHintInPlace")}
+          : inPlace
+            ? t("editHintRewind")
+            : keepOriginal
+              ? t("editHint")
+              : t("editHintInPlace")}
       </p>
+      {forkOffered && onSaveAsFork && (
+        <p
+          role="status"
+          data-edit-fork-offered=""
+          className="text-xs text-amber-700 dark:text-amber-400"
+        >
+          {t("editForkOffered")}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {blockedLabel !== null && !saving && (
           <span className="me-auto text-xs text-muted-foreground">
@@ -213,26 +263,54 @@ export function UserMessageEditor({
         >
           {t("editCancel")}
         </Button>
+        {onSaveAsFork && (
+          <Button
+            type="button"
+            // Put forward once the in-place edit was declined.
+            variant={forkOffered ? "default" : "outline"}
+            size="sm"
+            onClick={forkSaving ? save : saveAsFork}
+            disabled={forkSaving ? !isWaiting : !canSaveAsFork}
+            aria-busy={forkSaving || undefined}
+            title={
+              forkSaving && isWaiting
+                ? t("waitingForConnection")
+                : t("editSaveAsForkHint")
+            }
+            data-edit-save-as-fork=""
+            data-waiting={forkSaving && isWaiting ? "true" : undefined}
+          >
+            {forkSaving && (
+              <Loader2 aria-hidden="true" className="animate-spin" />
+            )}
+            {forkSaving
+              ? isWaiting
+                ? t("editWaiting")
+                : t("editSaving")
+              : t("editSaveAsFork")}
+          </Button>
+        )}
         <Button
           type="button"
+          variant={forkOffered && onSaveAsFork ? "outline" : "default"}
           size="sm"
           onClick={save}
-          disabled={!canSave && !isWaiting}
-          aria-busy={saving || undefined}
+          disabled={primarySaving ? !isWaiting : !canSave}
+          aria-busy={primarySaving || undefined}
           aria-keyshortcuts="Meta+Enter Control+Enter"
-          title={isWaiting ? t("waitingForConnection") : undefined}
-          data-waiting={isWaiting ? "true" : undefined}
+          title={
+            primarySaving && isWaiting ? t("waitingForConnection") : undefined
+          }
+          data-waiting={primarySaving && isWaiting ? "true" : undefined}
         >
-          {saving && <Loader2 aria-hidden="true" className="animate-spin" />}
-          {isWaiting
-            ? t("editWaiting")
-            : saving
-              ? startsNewConversation
-                ? t("editSavingNewConversation")
-                : keepOriginal
-                  ? t("editSaving")
-                  : t("editSavingInPlace")
-              : t("editSave")}
+          {primarySaving && (
+            <Loader2 aria-hidden="true" className="animate-spin" />
+          )}
+          {primarySaving
+            ? isWaiting
+              ? t("editWaiting")
+              : savingLabel
+            : t("editSave")}
           {!saving && (
             <kbd
               aria-hidden="true"
