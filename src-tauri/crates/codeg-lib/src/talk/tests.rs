@@ -432,6 +432,7 @@ fn answer_steer(
                 blocks,
                 talk_frame,
                 reply,
+                ..
             }) => {
                 let _ = reply.send(Ok(outcome));
                 (rx, blocks, talk_frame)

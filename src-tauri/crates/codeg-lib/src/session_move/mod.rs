@@ -363,8 +363,14 @@ pub async fn move_conversation_with(
     match root.kind {
         ConversationKind::Regular => {}
         ConversationKind::Chat => return Err(MoveRefusal::ChatConversation.into()),
-        ConversationKind::Delegate => return Err(MoveRefusal::Subsession.into()),
-        ConversationKind::Loop => return Err(MoveRefusal::UnsupportedConversation.into()),
+        // An ask or a check hangs under the conversation it is about; it
+        // moves with that one, or once converted to a conversation of its own.
+        ConversationKind::Delegate | ConversationKind::Ask | ConversationKind::Check => {
+            return Err(MoveRefusal::Subsession.into())
+        }
+        ConversationKind::Loop | ConversationKind::Personal => {
+            return Err(MoveRefusal::UnsupportedConversation.into())
+        }
     }
     if root.parent_id.is_some() {
         return Err(MoveRefusal::Subsession.into());

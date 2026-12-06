@@ -4057,6 +4057,7 @@ mod tests {
         s.apply_event(&question_request("q-1"));
         assert_eq!(s.attention_kind(), Some(AttentionKind::Question));
         s.apply_event(&AcpEvent::QuestionResolved {
+            resolution: None,
             question_id: "q-1".into(),
         });
         assert_eq!(s.attention_kind(), None);
@@ -4064,6 +4065,7 @@ mod tests {
         s.apply_event(&plan_request("a-1"));
         assert_eq!(s.attention_kind(), Some(AttentionKind::PlanApproval));
         s.apply_event(&AcpEvent::PlanApprovalResolved {
+            resolution: None,
             approval_id: "a-1".into(),
         });
         assert_eq!(s.attention_kind(), None);
@@ -4990,6 +4992,7 @@ mod tests {
 
         s.apply_event(&AcpEvent::AwaitingBackground { awaiting: true, native_steering: true });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "sid".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),
@@ -6925,6 +6928,7 @@ mod tests {
             status: ConnectionStatus::Prompting,
         });
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "max_tokens".into(),
             agent_type: "pi".into(),
@@ -6946,6 +6950,7 @@ mod tests {
             .is_none());
 
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "pi".into(),

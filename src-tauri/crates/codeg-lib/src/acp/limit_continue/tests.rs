@@ -26,6 +26,7 @@ fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
 
 fn record(category: &str, severity: &str, title: &str) -> SessionFailureRecord {
     SessionFailureRecord {
+        echoed_in_reply: false,
         id: "turn-1:error".into(),
         revision: 1,
         category: category.into(),

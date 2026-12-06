@@ -580,6 +580,7 @@ mod tests {
 
     fn delegation_started(parent_tool_use_id: &str) -> AcpEvent {
         AcpEvent::DelegationStarted {
+            bot_uid: None,
             parent_connection_id: "conn".into(),
             parent_tool_use_id: parent_tool_use_id.into(),
             child_connection_id: "child-conn".into(),
@@ -670,6 +671,7 @@ mod tests {
         assert_eq!(item.conversation_id, Some(77));
 
         s.apply_event(&AcpEvent::DelegationCompleted {
+            bot_uid: None,
             parent_connection_id: "conn".into(),
             parent_tool_use_id: "toolu_deleg".into(),
             child_connection_id: "child-conn".into(),
@@ -796,6 +798,7 @@ mod tests {
         assert!(bg.held_open);
         assert_eq!(bg.task_count, 0);
         s.apply_event(&AcpEvent::TurnComplete {
+            origin: Default::default(),
             session_id: "sess".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),

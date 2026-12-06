@@ -1562,9 +1562,14 @@ impl Default for AntigravityParser {
 }
 
 impl AgentParser for AntigravityParser {
-    /// `<id>.db` in the sessions directory, what `get_conversation` checks.
+    /// `<id>.db` in one of the session directories, what `get_conversation`
+    /// checks (`resolve_db`).
     fn transcript_presence(&self, id: &str) -> crate::parsers::TranscriptPresence {
-        crate::parsers::presence_of_file(&self.base_dir, id, &self.db_path(id))
+        let path = crate::parsers::is_safe_subagent_id(id)
+            .then(|| self.resolve_db(id))
+            .flatten()
+            .unwrap_or_else(|| self.base_dir.join(format!("{id}.db")));
+        crate::parsers::presence_of_file(&self.base_dir, id, &path)
     }
 
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {

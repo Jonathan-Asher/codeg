@@ -237,6 +237,7 @@ mod tests {
 
     fn turn(id: &str, role: TurnRole, text: &str, agent_message_id: Option<&str>) -> MessageTurn {
         MessageTurn {
+            spoken: false,
             id: id.to_string(),
             role,
             blocks: vec![ContentBlock::Text {

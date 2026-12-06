@@ -1632,6 +1632,7 @@ mod tests {
 
     fn sample_summary(id: i32) -> DbConversationSummary {
         DbConversationSummary {
+            bot_uid: None,
             id,
             folder_id: 1,
             title: None,

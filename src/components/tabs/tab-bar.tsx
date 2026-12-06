@@ -513,25 +513,27 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         : undefined
     // Another group's strip under the pointer: where its tabs are, read once
     // when it becomes the target, so the insert marker costs nothing a frame.
-    let measured: {
-      el: Element
-      mids: number[]
-      edges: number[]
-      top: number
-      height: number
-    } | null = null
+    const stripCache: {
+      measured: {
+        el: Element
+        mids: number[]
+        edges: number[]
+        top: number
+        height: number
+      } | null
+    } = { measured: null }
     const marker = (target: ExternalTarget | null, x: number) => {
       if (!target || target.kind !== "group" || !target.strip) {
-        measured = null
+        stripCache.measured = null
         tabInsertMarker.hide()
         return
       }
-      if (measured?.el !== target.el) {
+      if (stripCache.measured?.el !== target.el) {
         const strip = target.el.getBoundingClientRect()
         const rects = Array.from(target.el.querySelectorAll("[data-tab-id]"))
           .map((tabEl) => tabEl.getBoundingClientRect())
           .filter((rect) => rect.width > 0)
-        measured = {
+        stripCache.measured = {
           el: target.el,
           mids: rects.map((rect) => rect.left + rect.width / 2),
           // The gap before each tab, and after the last.
@@ -542,11 +544,13 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
           height: Math.max(12, (rects[0]?.height ?? strip.height) - 8),
         }
       }
-      const at = dropIndexFromMidpoints(x, measured.mids)
+      const at = dropIndexFromMidpoints(x, stripCache.measured.mids)
       tabInsertMarker.show({
-        x: measured.edges[Math.min(at, measured.edges.length - 1)],
-        top: measured.top,
-        height: measured.height,
+        x: stripCache.measured.edges[
+          Math.min(at, stripCache.measured.edges.length - 1)
+        ],
+        top: stripCache.measured.top,
+        height: stripCache.measured.height,
       })
     }
     return {
@@ -606,7 +610,7 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
         moveTabToGroup(tab.id, target.gid, { index })
       },
       end: () => {
-        measured = null
+        stripCache.measured = null
         tabInsertMarker.hide()
         endTabDrag()
       },

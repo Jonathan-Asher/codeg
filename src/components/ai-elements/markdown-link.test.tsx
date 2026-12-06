@@ -199,13 +199,18 @@ describe("MarkdownLink", () => {
       fireEvent.click(button)
       expect(open).toHaveBeenCalledWith(88)
       unmount()
-      // A legacy id names no conversation of codeg's: the badge stays inert.
+      // A non-numeric ref is not the page's to open: it goes the fork's way
+      // (`SessionReferenceLink`, resolved here or on the server it names).
       render(
         <SessionLinkOpenerContext.Provider value={open}>
           <MarkdownLink href="codeg://session/codex_abc">Old</MarkdownLink>
         </SessionLinkOpenerContext.Provider>
       )
-      expect(screen.queryByRole("button")).toBeNull()
+      expect(screen.getByRole("button")).toHaveAttribute(
+        "data-session-link",
+        ""
+      )
+      expect(open).toHaveBeenCalledTimes(1)
     })
 
     it("leaves a non-reference codeg uri as a normal link", () => {

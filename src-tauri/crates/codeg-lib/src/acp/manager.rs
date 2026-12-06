@@ -2043,7 +2043,10 @@ impl ConnectionManager {
     ) -> usize {
         let now = chrono::Utc::now();
         let warm_ids = self.warm_set(warm).await;
-        let to_disconnect: Vec<String> = {
+        // Each victim with the inactivity deadline it was picked by (its own
+        // allowance: warm connections get the longer one), rechecked when it is
+        // released.
+        let to_disconnect: Vec<(String, chrono::DateTime<chrono::Utc>)> = {
             let connections = self.connections.lock().await;
             let mut victims = Vec::new();
             for (id, conn) in connections.iter() {
@@ -2079,14 +2082,14 @@ impl ConnectionManager {
                 };
                 let elapsed = now.signed_duration_since(state.last_activity_at);
                 if elapsed >= timeout {
-                    victims.push(id.clone());
+                    victims.push((id.clone(), now - timeout));
                 }
             }
             victims
         };
         let mut disconnected = 0;
-        for id in to_disconnect {
-            if matches!(self.release_idle(&id, now - timeout).await, Ok(true)) {
+        for (id, deadline) in to_disconnect {
+            if matches!(self.release_idle(&id, deadline).await, Ok(true)) {
                 tracing::info!("[ACP] idle sweep disconnected connection={}", id);
                 disconnected += 1;
             }
@@ -6120,6 +6123,7 @@ impl ConnectionManager {
             // came from.
             assistant_id: Set(None),
             assistant_snapshot: Set(None),
+            bot_uid: Set(None),
             source: Set(source.source.clone()),
             continued_from_id: Set(None),
         };

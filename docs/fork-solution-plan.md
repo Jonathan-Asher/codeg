@@ -1,9 +1,9 @@
 # Fork solution plan — codeg pains (Jonathan's fork)
 
 **Fork:** https://github.com/Jonathan-Asher/codeg (upstream `xintaofei/codeg`, Apache-2.0; forked at v0.30.9)
-**Current base:** upstream **v0.46.0** (`b457eca0b`), merged into `fork/solution-plan` on 2026-11-19 by a real merge
-(previous bases v0.45.0, `4991406e6`, and v0.32.2, `2774a7e02`). Fork builds are stamped `0.46.1-fork.<run>` (patch + 1
-over the base).
+**Current base:** upstream **v0.52.0** (`08ad3e96f`), merged into `fork/solution-plan` in December 2026 by a real
+merge (previous bases v0.47.0, `21c02cc8d`; v0.46.0, `b457eca0b`; v0.45.0, `4991406e6`; v0.32.2, `2774a7e02`). Fork
+builds are stamped `0.52.1-fork.<run>` (patch + 1 over the base).
 **Local clone:** `~/Work/codeg` · **Date:** 2026-09-17
 **Priority order agreed:** ① Search index ② Session tree UI ③ Resume/deep-link fork bug ④ Battery.
 Destructive-action safety nets: **not a priority**.
@@ -352,6 +352,38 @@ A real merge of v0.46.0 (b457eca0b, 34 upstream commits over v0.45.0) into `fork
 - **Lint.** eslint-config-next 16.4 (react-hooks 7.1.1): the fork's latest-value refs sync in layout effects; render-time
   caches and fetch-on-mount effects carry a reasoned disable.
 - **Database.** One new migration, `m20261116_000001_srn_web`, listed in name order between the fork's (79 in all).
+
+## Upstream v0.52.0 merge (2026-12-06)
+
+A real merge of v0.52.0 (08ad3e96f, 530 upstream commits over v0.47.0) into the fork (branch `merge/upstream-0.52`).
+What it changed for the fork:
+
+- **Layout.** Upstream's new `personal_agent/`, `harness/plugins/`, `process_tree.rs`, `text_generation.rs` and
+  `work_task/{engine,pr_text}/` moved into `crates/codeg-lib`; the harness fixtures into `crates/codeg-lib/tests/`.
+  `genui/` stays at `src-tauri/genui`. Upstream's `clippy.toml` (no direct `kill_tree` calls) applies to the fork's
+  code too.
+- **Selector state.** Both sides had added `conversation.selector_state` with the same JSON. Upstream's persister
+  (`acp::selection`) is now the one writer and `resolve_connect_selection` the one reader; the fork's rules live on in
+  it (a value the agent stops offering is kept, environment-pinned options and an unpicked Grok permission mode are left
+  out, the row's model follows the selector). Upstream's `m20261123_000001_conversation_selector_state` does nothing
+  when the column exists. A pick in an existing conversation no longer becomes the default for new chats.
+- **Editing a sent message.** The fork's Edit (a fork at the reply before the message, the old branch kept) stays the
+  only Edit in the UI. Upstream's rewind (`_session/rewind`) is in the backend and API and its parsers hide rewound
+  Claude branches, but it needs claude-agent-acp 0.112+ / codex-acp 2.12+ and has no button. A Codex user turn's
+  `agent_message_id` is now upstream's rewind point; a steered message is a user turn without one.
+- **Ask about a selection.** Upstream's linked ask conversation (drawer, nested in the sidebar) replaces the fork's
+  inline ask box. `lib/ask-selection-handoff.ts` stays for editing the first message and Continue in another agent.
+- **Attention.** The fork's needs-you marks stay everywhere; upstream's "waiting on you" badges are not drawn. The tray
+  and Dock show the waiting-session count first, the personal assistants' unread count when nothing waits.
+- **Sidebar.** Upstream's Recent time groups (with a flat toggle) sit on the fork's recency order; a running turn
+  (`turn_state`) goes to the top group.
+- **Delegation.** Target parsing moved into `codeg-mcp-protocol::delegation_target` so the companion and codeg share
+  it; `features::PERSONAL_AGENT` joins the companion's tool groups. The tool list stays inside Antigravity's 56 KB budget.
+- **Adapters.** Upstream's bumps are taken (codex-acp 2.13.0, Grok 1.0.104, OpenCode 2.4.5, Kimi Code 2.9.0, and
+  others). claude-agent-acp stays pinned at 0.81.1 and pi-acp at 0.0.33 (upstream: 0.115.0 and 0.0.35); the machines
+  run the fork's own builds from the PATH.
+- **Database.** Eight new upstream migrations (personal agent, model provider protocols, selector state no-op), listed
+  in name order between the fork's (92 in all). Nothing applied was renamed or removed.
 
 ## Working agreements for the fork
 

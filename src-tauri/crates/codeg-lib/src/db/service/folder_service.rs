@@ -398,6 +398,7 @@ pub async fn ensure_personal_folder(
     let now = Utc::now();
     let next_order = next_sort_order(conn).await?;
     let active = folder::ActiveModel {
+        archived: Set(false),
         id: NotSet,
         name: Set("Personal agent".to_string()),
         path: Set(path.to_string()),

@@ -477,6 +477,9 @@ impl Reader {
         self.last_emit = now;
         self.last_tasks.clone_from(&tasks);
         Ok(Some(AcpEvent::BackgroundActivity {
+            tasks: Vec::new(),
+            out_of_turn: false,
+            activity_at: None,
             session_id: self.session.clone(),
             outstanding: tasks.len() as u32,
             outstanding_tasks: tasks,

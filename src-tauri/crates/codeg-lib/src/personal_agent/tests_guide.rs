@@ -31,6 +31,7 @@ async fn running_round(
         let mut s = st.write().await;
         s.turn_in_flight = true;
         s.pending_user_message = Some(PendingUserMessage {
+            spoken: false,
             message_id: round.clone(),
             blocks: Vec::new(),
         });
@@ -150,6 +151,7 @@ async fn running_work_takes_guidance_into_its_turn_when_its_agent_can() {
                     blocks,
                     expect_turns_completed,
                     reply,
+                    ..
                 }) => {
                     let _ = reply.send(Ok(SteerOutcome::Injected));
                     return (blocks, expect_turns_completed, rx);
@@ -256,6 +258,7 @@ async fn a_turn_the_owner_started_is_never_stopped_for_guidance() {
     let (engine, tmp) = configured().await;
     let (id, mut rx, st, _) = running_round(&engine, &tmp, "g-6").await;
     st.write().await.pending_user_message = Some(PendingUserMessage {
+        spoken: false,
         message_id: "optimistic-owner".into(),
         blocks: Vec::new(),
     });

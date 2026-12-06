@@ -123,11 +123,10 @@ describe("MessageResponse", () => {
     // the quote's start side, which follows the direction of its text.
     render(<MessageResponse>{"> quoted"}</MessageResponse>)
 
-    // Logical, so a right-to-left quote draws its rule on the right; the
-    // end-side zeros clear Streamdown's physical left rule and indent there.
+    // Logical, so a right-to-left quote draws its rule on the right (since
+    // Streamdown 2.8 its own rule is logical too, so no end-side zeros).
     expect(screen.getByTestId("streamdown-root")).toHaveClass(
       "[&_blockquote]:border-s-2",
-      "[&_blockquote]:border-e-0",
       "[&_blockquote]:border-border",
       "[&_blockquote]:ps-4",
       "[&_blockquote]:not-italic"

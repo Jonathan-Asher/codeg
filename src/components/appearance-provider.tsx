@@ -1035,6 +1035,7 @@ export function AppearanceProvider({
   useEffect(() => {
     if (!workspaceBgEnabled) return
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loads the image from disk when the background turns on
     void reloadWorkspaceBackgroundImage()
   }, [workspaceBgEnabled, reloadWorkspaceBackgroundImage])
 

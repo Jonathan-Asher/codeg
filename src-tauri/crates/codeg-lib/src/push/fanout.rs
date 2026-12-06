@@ -440,6 +440,7 @@ mod tests {
     fn the_desktop_triggers_map_to_pushes() {
         assert_eq!(
             trigger_for(&AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -448,6 +449,7 @@ mod tests {
         );
         assert_eq!(
             trigger_for(&AcpEvent::TurnComplete {
+                origin: Default::default(),
                 session_id: "s".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "claude_code".into(),

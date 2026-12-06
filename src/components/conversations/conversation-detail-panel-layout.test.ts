@@ -644,7 +644,10 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(editStart).toBeGreaterThan(-1)
     const editHandler = source.slice(
       editStart,
-      source.indexOf("// Receiving end of the hand-off above", editStart)
+      source.indexOf(
+        "// Receiving end of the prompts parked for THIS tab",
+        editStart
+      )
     )
     // Held from before the fork until after the send, released in a finally.
     expect(editHandler.indexOf("editInFlightRef.current = true")).toBeLessThan(
@@ -665,7 +668,10 @@ describe("ConversationDetailPanel send-path hardening", () => {
     )
     const editHandler = source.slice(
       editStart,
-      source.indexOf("// Receiving end of the hand-off above", editStart)
+      source.indexOf(
+        "// Receiving end of the prompts parked for THIS tab",
+        editStart
+      )
     )
     const resolveAt = editHandler.indexOf("await resolveEditForkTurnId(")
     const forkAt = editHandler.indexOf("await forkConversationForEdit(")
@@ -706,7 +712,10 @@ describe("ConversationDetailPanel send-path hardening", () => {
     )
     const editHandler = source.slice(
       editStart,
-      source.indexOf("// Receiving end of the hand-off above", editStart)
+      source.indexOf(
+        "// Receiving end of the prompts parked for THIS tab",
+        editStart
+      )
     )
     const forkAt = editHandler.indexOf("await forkConversationForEdit(")
     const afterFork = editHandler.slice(forkAt)

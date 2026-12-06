@@ -135,6 +135,7 @@ impl GrokLaunchMode {
 
 fn row(value: &str, name: &str, description: &str) -> SessionConfigSelectOptionInfo {
     SessionConfigSelectOptionInfo {
+        reasoning_efforts: None,
         value: value.to_string(),
         name: name.to_string(),
         description: Some(description.to_string()),
