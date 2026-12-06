@@ -4210,6 +4210,8 @@
           "turnFailedMaxTurnRequests": "{agent}이(가) 이번 턴에서 허용된 최대 요청 수에 도달했습니다.",
           "turnFailedUnknown": "{agent}이(가) 알 수 없는 중지 사유로 턴을 종료했습니다.",
           "turnFailedAuthRequired": "{agent}이(가) 이번 턴을 실행하려면 다시 로그인해야 합니다. 설정에서 로그인한 뒤 메시지를 다시 보내세요.",
+          "turnFailedSafeguardRefusal": "{agent}의 안전 필터가 이 요청을 거부했습니다. 로그인에는 문제가 없습니다. 요청을 바꿔 쓰거나 나누어 보내거나, 다른 모델로 계속하세요.",
+          "turnFailedSafeguardRefusalCategory": "{agent}의 안전 필터가 이 요청을 거부했습니다({category}). 로그인에는 문제가 없습니다. 요청을 바꿔 쓰거나 나누어 보내거나, 다른 모델로 계속하세요.",
           "agentAuthRequired": "{agent}이(가) 세션을 시작하지 못했습니다. 사용할 수 있는 자격 증명이 없습니다. 설정 → 에이전트 → {agent}에서 다시 로그인한 뒤 이 대화를 다시 열어 주세요.",
           "agentRuntimeOutdated": "{agent}이(가) 이 Codeg 버전에 비해 너무 오래되었습니다. 업데이트한 뒤 이 대화를 다시 열어 주세요.",
           "grokModelSwitchIncompatibleAgent": "{agent}은(는) 기존 대화에서는 해당 모델로 전환할 수 없습니다. 새 세션을 시작하여 사용하세요.",

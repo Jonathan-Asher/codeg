@@ -4210,6 +4210,8 @@
           "turnFailedMaxTurnRequests": "{agent} a atteint le nombre maximal de requêtes autorisées pour ce tour.",
           "turnFailedUnknown": "{agent} a terminé le tour avec une raison d'arrêt inconnue.",
           "turnFailedAuthRequired": "{agent} a besoin que vous vous reconnectiez avant de pouvoir exécuter ce tour. Connectez-vous depuis les Paramètres, puis renvoyez le message.",
+          "turnFailedSafeguardRefusal": "Le filtre de sécurité de {agent} a refusé cette requête. Votre connexion n'est pas en cause. Reformulez ou scindez la requête, ou continuez avec un autre modèle.",
+          "turnFailedSafeguardRefusalCategory": "Le filtre de sécurité de {agent} a refusé cette requête ({category}). Votre connexion n'est pas en cause. Reformulez ou scindez la requête, ou continuez avec un autre modèle.",
           "agentAuthRequired": "{agent} n'a pas pu démarrer de session : aucun identifiant utilisable. Reconnecte-toi depuis Paramètres → Agents → {agent}, puis rouvre cette conversation.",
           "agentRuntimeOutdated": "{agent} est trop ancien pour cette version de Codeg. Mets-le à jour, puis rouvre cette conversation.",
           "grokModelSwitchIncompatibleAgent": "{agent} ne peut pas basculer vers ce modèle dans une conversation existante. Démarrez une nouvelle session pour l'utiliser.",

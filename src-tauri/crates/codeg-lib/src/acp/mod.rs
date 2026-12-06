@@ -71,6 +71,7 @@ pub mod registry;
 pub mod remote_registry;
 pub(crate) mod reported_usage;
 pub mod result_tool;
+pub(crate) mod safeguard_refusal;
 pub mod scratch_dir;
 pub mod service_error;
 pub mod session_info;

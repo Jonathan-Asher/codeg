@@ -4210,6 +4210,8 @@
           "turnFailedMaxTurnRequests": "{agent} alcanzó el número máximo de solicitudes permitidas para este turno.",
           "turnFailedUnknown": "{agent} finalizó el turno con un motivo de parada no reconocido.",
           "turnFailedAuthRequired": "{agent} necesita que inicies sesión de nuevo antes de ejecutar este turno. Inicia sesión desde Ajustes y vuelve a enviar el mensaje.",
+          "turnFailedSafeguardRefusal": "El filtro de seguridad de {agent} rechazó esta solicitud. Tu inicio de sesión está bien. Reformula o divide la solicitud, o continúa con otro modelo.",
+          "turnFailedSafeguardRefusalCategory": "El filtro de seguridad de {agent} rechazó esta solicitud ({category}). Tu inicio de sesión está bien. Reformula o divide la solicitud, o continúa con otro modelo.",
           "agentAuthRequired": "{agent} no ha podido iniciar una sesión: no tiene ninguna credencial utilizable. Vuelve a iniciar sesión en Ajustes → Agentes → {agent} y reabre esta conversación.",
           "agentRuntimeOutdated": "{agent} es demasiado antiguo para esta versión de Codeg. Actualízalo y vuelve a abrir esta conversación.",
           "grokModelSwitchIncompatibleAgent": "{agent} no puede cambiar a ese modelo en una conversación existente. Inicia una nueva sesión para usarlo.",

@@ -131,6 +131,7 @@ import {
   isTurnFailureCode,
   rejectedPromptText,
   routeAcpError,
+  safeguardRefusalCategory,
   type AcpErrorLevel,
 } from "@/lib/acp-error-presentation"
 import {
@@ -5889,6 +5890,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           return t("backendErrors.turnFailedAuthRequired", {
             agent: agentLabel,
           })
+        // The same `authRequired` rejection, but the provider's safety
+        // classifier refused the request's content (behind a pool it comes
+        // back as a 403, which Claude Code files as a failed sign-in). The
+        // account is fine, so there is no Sign in button: the user rephrases
+        // or switches model, or sends it again.
+        case "turn_failed_safeguard_refusal": {
+          const category = safeguardRefusalCategory(message)
+          return category
+            ? t("backendErrors.turnFailedSafeguardRefusalCategory", {
+                agent: agentLabel,
+                category,
+              })
+            : t("backendErrors.turnFailedSafeguardRefusal", {
+                agent: agentLabel,
+              })
+        }
         case "turn_failed_empty":
           return t("backendErrors.turnFailedEmpty", {
             agent: agentLabel,

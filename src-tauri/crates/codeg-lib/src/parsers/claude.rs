@@ -1196,7 +1196,9 @@ pub(crate) fn is_synthetic_assistant(value: &serde_json::Value) -> bool {
 /// its retries along the way are `system`/`api_error` records, not this.
 /// claude-agent-acp titles the live failure record with that same text
 /// (`assistantMessageText`), so the line a reload draws from it is the line the
-/// turn showed live.
+/// turn showed live. A content refusal loses the "Failed to authenticate." the
+/// CLI puts before every 403 (see `acp::safeguard_refusal`): the account is
+/// fine, and the rest of the text says what happened.
 ///
 /// `pub(crate)`: Qoder writes its failed turns the same way (see
 /// `parsers::qoder::is_non_conversational_assistant`).
@@ -1217,7 +1219,8 @@ pub(crate) fn api_error_text(value: &serde_json::Value) -> Option<String> {
             .collect(),
         _ => return None,
     };
-    (!text.trim().is_empty()).then_some(text)
+    (!text.trim().is_empty())
+        .then(|| crate::acp::safeguard_refusal::without_sign_in_lead(&text).to_string())
 }
 
 /// Context window to display for a *file-parsed* Claude Code session, which
@@ -9341,6 +9344,35 @@ mod tests {
             "{:?}",
             turns[1].blocks
         );
+    }
+
+    /// A content refusal the CLI filed under "Failed to authenticate." (every
+    /// 403 is) is told without that lead-in; a real sign-in failure keeps its
+    /// words.
+    #[test]
+    fn a_refused_request_is_not_told_as_a_sign_in_failure() {
+        let record = |text: &str| {
+            json!({
+                "type": "assistant",
+                "uuid": "e1",
+                "message": {
+                    "model": "<synthetic>",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": text}]
+                },
+                "error": "authentication_failed",
+                "isApiErrorMessage": true,
+                "apiErrorStatus": 403
+            })
+        };
+        let refused = "API Error: 403 Anthropic's safeguards flagged this message (cyber \
+                       category). Adjust or split the content and try again.";
+        assert_eq!(
+            api_error_text(&record(&format!("Failed to authenticate. {refused}"))).as_deref(),
+            Some(refused)
+        );
+        let expired = "Failed to authenticate. API Error: 401 OAuth token has expired.";
+        assert_eq!(api_error_text(&record(expired)).as_deref(), Some(expired));
     }
 
     /// A command whose request FAILED drove a model request all the same, so

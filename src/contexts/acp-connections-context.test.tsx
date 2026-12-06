@@ -1879,6 +1879,26 @@ describe("AcpConnectionsProvider failed-turn line", () => {
     ])
   })
 
+  it("closes a refused turn on codeg's verdict, not a sign-in request", async () => {
+    const handlers = await promptingOwner()
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "error",
+      message:
+        "Claude Code's safety filter refused this request (cyber). Your sign-in is fine. Rephrase or split the request, or continue with another model.",
+      agent_type: "claude_code",
+      code: "turn_failed_safeguard_refusal",
+    })
+    expect(lineOf()).toEqual([
+      {
+        type: "turn_error",
+        message: "backendErrors.turnFailedSafeguardRefusalCategory",
+        fromAgent: false,
+      },
+    ])
+  })
+
   // codex-acp 2.7.0 (#767) tells a hook that blocked the prompt as a warning
   // notice, and the turn then ends with no reply. codeg's verdict restates
   // that notice (`turn_failed_empty_hook`, its text as the message): the
@@ -6238,6 +6258,43 @@ describe("empty-turn error diagnostics", () => {
     )
   })
 
+  // A content refusal of the provider's safety classifier comes back as the
+  // same `authRequired` rejection; the backend tells it apart and names the
+  // classifier's category in its line. Not a sign-in: its own wording.
+  it("localizes a safety refusal with the category its line names", async () => {
+    const handlers = await connectOwner()
+
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "error",
+      message:
+        "Claude Code's safety filter refused this request (cyber). Your sign-in is fine. Rephrase or split the request, or continue with another model.",
+      agent_type: "claude_code",
+      code: "turn_failed_safeguard_refusal",
+    })
+    expect(h.store!.getConnection(TAB)!.error).toBe(
+      "backendErrors.turnFailedSafeguardRefusalCategory"
+    )
+    expect(h.tCalls).toContainEqual([
+      "backendErrors.turnFailedSafeguardRefusalCategory",
+      { agent: "Claude Code", category: "cyber" },
+    ])
+
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "error",
+      message:
+        "Claude Code's safety filter refused this request. Your sign-in is fine. Rephrase or split the request, or continue with another model.",
+      agent_type: "claude_code",
+      code: "turn_failed_safeguard_refusal",
+    })
+    expect(h.store!.getConnection(TAB)!.error).toBe(
+      "backendErrors.turnFailedSafeguardRefusal"
+    )
+  })
+
   it("keeps evidence for the alert list — out of conn.error, the toast and the OS notification", async () => {
     const handlers = await connectOwner()
     h.notifyDesktop.mockClear()
@@ -10330,6 +10387,27 @@ describe("AIR session failures are told as notifications", () => {
     expect(
       alert.actions.map((action: { label: string }) => action.label)
     ).toEqual(["action.login"])
+  })
+
+  it("gives a safety refusal no Sign in button: the account is fine", async () => {
+    const handlers = await connectOwner()
+    startTurn(handlers)
+    emit(handlers, {
+      type: "error",
+      message:
+        "Claude Code's safety filter refused this request (cyber). Your sign-in is fine. Rephrase or split the request, or continue with another model.",
+      agent_type: "claude_code",
+      code: "turn_failed_safeguard_refusal",
+      details: null,
+    })
+
+    expect(h.toastError).toHaveBeenCalledTimes(1)
+    expect(h.toastError.mock.calls[0][0]).toBe(
+      "backendErrors.turnFailedSafeguardRefusalCategory"
+    )
+    expect(toastOptions(h.toastError.mock.calls[0]).action).toBeUndefined()
+    expect(h.recordAlert.mock.calls[0][0].actions ?? []).toEqual([])
+    expect(h.openSettingsWindow).not.toHaveBeenCalled()
   })
 
   it("gives no Sign in button to a verdict that is not about credentials", async () => {

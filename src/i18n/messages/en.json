@@ -4210,6 +4210,8 @@
           "turnFailedMaxTurnRequests": "{agent} reached the maximum number of allowed requests for this turn.",
           "turnFailedUnknown": "{agent} ended the turn with an unrecognized stop reason.",
           "turnFailedAuthRequired": "{agent} needs you to sign in again before it can run this turn. Sign in from Settings, then send the message again.",
+          "turnFailedSafeguardRefusal": "{agent}'s safety filter refused this request. Your sign-in is fine. Rephrase or split the request, or continue with another model.",
+          "turnFailedSafeguardRefusalCategory": "{agent}'s safety filter refused this request ({category}). Your sign-in is fine. Rephrase or split the request, or continue with another model.",
           "agentAuthRequired": "{agent} could not start a session: it has no usable credential. Sign in again from Settings → Agents → {agent}, then reopen this conversation.",
           "agentRuntimeOutdated": "{agent} is too old for this version of Codeg. Update it, then reopen this conversation.",
           "grokModelSwitchIncompatibleAgent": "{agent} can't switch to that model in an existing conversation. Start a new session to use it.",

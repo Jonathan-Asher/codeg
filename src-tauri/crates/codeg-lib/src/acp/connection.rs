@@ -17102,6 +17102,56 @@ async fn claude_auth_wants_respawn(state: &Arc<RwLock<SessionState>>, agent_type
     }
 }
 
+/// How a turn ends whose prompt the agent rejected without losing the session
+/// (see `prompt_rejection_is_terminal` for the rejections that do).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PromptRejection {
+    /// ACP's `authRequired`: the user has to sign in. Claude Code first gets
+    /// one more try on a fresh process (`claude_auth`).
+    AuthRequired,
+    /// `authRequired` over a content refusal of the provider's safety
+    /// classifier (see `safeguard_refusal`): neither a sign-in nor a fresh
+    /// process gets past it, so it is told as what it is.
+    SafeguardRefusal(crate::acp::safeguard_refusal::SafeguardRefusal),
+    /// Anything else: reported in the agent's own words.
+    Rejected,
+}
+
+impl PromptRejection {
+    /// `seen_refusal`: what the turn's raw SDK stream reported as its latest
+    /// error (`CodeBuddyLiveState::claude_safeguard_refusal`).
+    fn of(
+        e: &agent_client_protocol::Error,
+        seen_refusal: Option<crate::acp::safeguard_refusal::SafeguardRefusal>,
+    ) -> Self {
+        if !matches!(
+            e.code,
+            agent_client_protocol::schema::v1::ErrorCode::AuthRequired
+        ) {
+            return Self::Rejected;
+        }
+        match seen_refusal.or_else(|| crate::acp::safeguard_refusal::in_rejection(e)) {
+            Some(refusal) => Self::SafeguardRefusal(refusal),
+            None => Self::AuthRequired,
+        }
+    }
+
+    /// The turn's stop reason, synthesized like `empty`: no `StopReason` ever
+    /// arrives for a rejected prompt.
+    fn stop_reason(&self) -> &'static str {
+        match self {
+            Self::AuthRequired => "auth_required",
+            Self::SafeguardRefusal(_) => crate::acp::safeguard_refusal::STOP_REASON,
+            Self::Rejected => "rejected",
+        }
+    }
+
+    /// Whether Claude Code's sign-in retry on a fresh process may answer it.
+    fn may_retry_sign_in(&self) -> bool {
+        matches!(self, Self::AuthRequired)
+    }
+}
+
 /// Build an `AcpEvent::Error` for a non-success stop reason so the user gets a
 /// toast instead of a silent transition to `PendingReview`. Returns `None` for
 /// `end_turn` (success) and `cancelled` (already user-driven).
@@ -17470,6 +17520,7 @@ async fn run_conversation_loop(
                     retry
                 });
                 cb_state.held_auth_failures = auth_retry_blocks.as_ref().map(|_| Vec::new());
+                cb_state.claude_safeguard_refusal = None;
                 // Establishment is over the moment the user speaks: from here a
                 // config push is attributable to the prompt (`/model` typed in
                 // chat is one), so codeg stops arbitrating and the agent owns
@@ -17983,11 +18034,15 @@ async fn run_conversation_loop(
                                     response
                                 }
                                 Err(e) if !prompt_rejection_is_terminal(&e) => {
-                                    let auth_required = matches!(
-                                        e.code,
-                                        agent_client_protocol::schema::v1::ErrorCode::AuthRequired
+                                    // A content refusal of the provider's safety
+                                    // classifier arrives as `authRequired` too
+                                    // (see `safeguard_refusal`): it gets no
+                                    // sign-in retry and no sign-in prompt.
+                                    let rejection = PromptRejection::of(
+                                        &e,
+                                        cb_state.claude_safeguard_refusal.take(),
                                     );
-                                    if auth_required {
+                                    if rejection.may_retry_sign_in() {
                                         if let Some(blocks) = auth_retry_blocks.take() {
                                             if claude_auth_wants_respawn(state, agent_type).await {
                                                 tracing::info!(
@@ -18012,15 +18067,19 @@ async fn run_conversation_loop(
                                             );
                                         }
                                     }
+                                    if let PromptRejection::SafeguardRefusal(refusal) = &rejection {
+                                        tracing::info!(
+                                            category = refusal.category.as_deref().unwrap_or("none"),
+                                            "[ACP] the prompt was refused as signed out, but the provider's \
+                                             safety classifier refused its content: no sign-in retry"
+                                        );
+                                        // A sign-in record an older adapter held
+                                        // for this turn would put a Sign in
+                                        // button on a refusal.
+                                        cb_state.held_auth_failures = None;
+                                    }
                                     flush_held_auth_failures(state, emitter, &mut cb_state).await;
-                                    // Synthesized like `empty`: no `StopReason`
-                                    // ever arrives for a rejected prompt, so the
-                                    // turn needs a reason of its own.
-                                    let reason_str = if auth_required {
-                                        "auth_required"
-                                    } else {
-                                        "rejected"
-                                    };
+                                    let reason_str = rejection.stop_reason();
                                     tracing::warn!(
                                         "[ACP] session/prompt rejected ({e}); ending the turn \
                                          as {reason_str} and keeping the session"
@@ -18041,14 +18100,18 @@ async fn run_conversation_loop(
                                     // the record's, which carries the Sign in
                                     // button; this Error is the only report for
                                     // agents with no AIR.
-                                    let err_event = if auth_required {
-                                        turn_failure_error_event(
+                                    let err_event = match &rejection {
+                                        PromptRejection::AuthRequired => turn_failure_error_event(
                                             reason_str,
                                             agent_type,
                                             None,
-                                        )
-                                    } else {
-                                        Some(AcpEvent::Error {
+                                        ),
+                                        PromptRejection::SafeguardRefusal(refusal) => Some(
+                                            crate::acp::safeguard_refusal::error_event(
+                                                agent_type, refusal,
+                                            ),
+                                        ),
+                                        PromptRejection::Rejected => Some(AcpEvent::Error {
                                             // Through `AcpError::protocol` for
                                             // its sanitizer: an agent's rejection
                                             // can quote a local path, and this
@@ -18066,7 +18129,7 @@ async fn run_conversation_loop(
                                             // The whole point: the connection
                                             // outlives this turn.
                                             terminal: false,
-                                        })
+                                        }),
                                     };
                                     if let Some(err_event) = err_event {
                                         emit_with_state(state, emitter, err_event).await;
@@ -23517,6 +23580,11 @@ struct CodeBuddyLiveState {
     /// failure was the stale process's, not the account's; any other ending
     /// publishes them as they would have been.
     held_auth_failures: Option<Vec<SessionFailureRecord>>,
+    /// The content refusal Claude Code's raw SDK stream reported as the turn's
+    /// latest error, if that error was one (see `safeguard_refusal`). Read
+    /// when the prompt comes back rejected as `authRequired`, which is how
+    /// such a refusal arrives; cleared at each prompt.
+    claude_safeguard_refusal: Option<crate::acp::safeguard_refusal::SafeguardRefusal>,
     /// Pi's live structured channel (`acp::pi_meta`): the run Pi started by
     /// itself showing as a turn, its sub-agent and job cards, compaction.
     /// Inert until `initialize` showed the channel.
@@ -27598,6 +27666,10 @@ async fn maybe_emit_ext_notification(
     let turn_active = state.read().await.status == ConnectionStatus::Prompting;
     if agent_type == AgentType::ClaudeCode && notification.method() == CLAUDE_SDK_EXT_METHOD {
         stash_claude_viewed_results(notification.params(), cb_state);
+        crate::acp::safeguard_refusal::note_claude_sdk_message(
+            notification.params(),
+            &mut cb_state.claude_safeguard_refusal,
+        );
         // Gated like `settle_codex_subagent_launch`: once the turn is over the
         // card is not live, and an update would materialize it from nothing.
         for event in take_claude_fork_results(notification.params(), cb_state) {
@@ -57899,6 +57971,290 @@ mod claude_auth_retry_tests {
         state.write().await.turn_in_flight = true;
         end_stranded_auth_retry(&state, &EventEmitter::Noop, AgentType::ClaudeCode).await;
         assert!(state.read().await.turn_in_flight);
+    }
+
+    // ── A content refusal behind `authRequired` (`safeguard_refusal`) ──────
+
+    /// The pool's pass-through of a refusal, as Claude Code words it.
+    const POOL_REFUSAL: &str = "Failed to authenticate. API Error: 403 Anthropic's safeguards \
+        flagged this message (cyber category). This is not a usage limit and no account is at \
+        fault \u{2014} the request content was refused. Adjust or split the content and try again.";
+
+    fn cyber() -> crate::acp::safeguard_refusal::SafeguardRefusal {
+        crate::acp::safeguard_refusal::SafeguardRefusal {
+            category: Some("cyber".to_string()),
+        }
+    }
+
+    #[test]
+    fn a_refusal_behind_auth_required_is_no_sign_in() {
+        // What the raw SDK stream reported decides…
+        let rejection = PromptRejection::of(
+            &agent_client_protocol::Error::auth_required(),
+            Some(cyber()),
+        );
+        assert_eq!(rejection, PromptRejection::SafeguardRefusal(cyber()));
+        assert!(
+            !rejection.may_retry_sign_in(),
+            "no fresh process gets past it"
+        );
+        assert_eq!(rejection.stop_reason(), "refusal");
+        // …and so do the rejection's own words (the adapter's v2 core).
+        let mut worded = agent_client_protocol::Error::auth_required();
+        worded.message = POOL_REFUSAL.to_string();
+        assert_eq!(
+            PromptRejection::of(&worded, None),
+            PromptRejection::SafeguardRefusal(cyber())
+        );
+    }
+
+    #[test]
+    fn a_real_sign_in_failure_keeps_its_retry_and_its_reason() {
+        for e in [
+            agent_client_protocol::Error::auth_required(),
+            agent_client_protocol::Error::auth_required().data("Please sign in"),
+            agent_client_protocol::Error::auth_required()
+                .data("Failed to authenticate. API Error: 401 OAuth token has expired."),
+        ] {
+            let rejection = PromptRejection::of(&e, None);
+            assert_eq!(rejection, PromptRejection::AuthRequired, "{e}");
+            assert!(rejection.may_retry_sign_in());
+            assert_eq!(rejection.stop_reason(), "auth_required");
+        }
+        // Any other rejection is the agent's own, refusal seen or not.
+        let other = agent_client_protocol::Error::invalid_params().data("unknown model");
+        assert_eq!(
+            PromptRejection::of(&other, Some(cyber())),
+            PromptRejection::Rejected
+        );
+        assert_eq!(PromptRejection::of(&other, None).stop_reason(), "rejected");
+    }
+
+    /// The raw SDK frame Claude Code's refused request leaves (claude-agent-acp
+    /// mirrors it as `_claude/sdkMessage` before it rejects the prompt).
+    #[cfg(unix)]
+    fn refused_request_frame() -> serde_json::Value {
+        serde_json::json!({
+            "type": "assistant",
+            "parent_tool_use_id": null,
+            "error": "authentication_failed",
+            "uuid": "6c224001",
+            "session_id": "s1",
+            "message": {
+                "model": "<synthetic>",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": POOL_REFUSAL }],
+            },
+        })
+    }
+
+    /// One Claude Code turn over the real conversation loop whose prompt the
+    /// mock agent rejects with a bare `authRequired`, as claude-agent-acp does,
+    /// after mirroring `frame` on the raw SDK stream if there is one. The CLI
+    /// reports a valid sign-in, so a sign-in failure WOULD be retried on a
+    /// fresh process. Returns the events the turn published and whether a
+    /// restart was asked for.
+    #[cfg(unix)]
+    async fn refused_prompt(frame: Option<serde_json::Value>) -> (Vec<AcpEvent>, bool) {
+        use agent_client_protocol::schema::v1::PromptResponse;
+        use std::time::Duration;
+
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let agent = tokio::spawn(
+            Agent
+                .builder()
+                .on_receive_request(
+                    async move |_req: PromptRequest,
+                                responder: Responder<PromptResponse>,
+                                cx: ConnectionTo<Client>| {
+                        if let Some(frame) = frame.clone() {
+                            cx.send_notification(UntypedMessage::new(
+                                CLAUDE_SDK_EXT_METHOD,
+                                serde_json::json!({ "sessionId": "s1", "message": frame }),
+                            )?)?;
+                        }
+                        responder.respond_with_error(agent_client_protocol::Error::auth_required())
+                    },
+                    on_receive_request!(),
+                )
+                .connect_to(agent_end),
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = claude_state();
+        state.write().await.claude_cli =
+            Some(Arc::new(crate::acp::claude_auth::ClaudeCli::direct(
+                crate::pty_flow::tests::script(
+                    dir.path(),
+                    "claude",
+                    r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"#,
+                ),
+                Vec::new(),
+            )));
+        let mut events = state.read().await.event_stream().subscribe();
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<ConnectionCommand>(8);
+
+        // The test's side, in a task of its own: the loop runs on this thread.
+        let driver = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move {
+                cmd_tx
+                    .send(ConnectionCommand::Prompt {
+                        blocks: vec![PromptInputBlock::Text {
+                            text: "review this exploit write-up".into(),
+                        }],
+                        user_message: None,
+                        talk: PromptTalk::default(),
+                        internal_suffix: Vec::new(),
+                    })
+                    .await
+                    .expect("the loop takes the prompt");
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let mut seen = Vec::new();
+                loop {
+                    if state.read().await.claude_auth_respawn.is_some() {
+                        break;
+                    }
+                    match tokio::time::timeout(Duration::from_millis(20), events.recv()).await {
+                        Ok(Ok(envelope)) => {
+                            let ended = matches!(envelope.payload, AcpEvent::TurnComplete { .. });
+                            seen.push(envelope.payload.clone());
+                            if ended {
+                                break;
+                            }
+                        }
+                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                        Ok(Err(_)) => break,
+                        Err(_) => {}
+                    }
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the turn neither ended nor asked for a restart: {seen:?}"
+                    );
+                }
+                // After a turn end this ends the loop; a restart request has
+                // ended it already.
+                let _ = cmd_tx.send(ConnectionCommand::Disconnect).await;
+                seen
+            }
+        });
+
+        let loop_state = Arc::clone(&state);
+        let plain_exit = tokio::time::timeout(
+            Duration::from_secs(30),
+            Client
+                .builder()
+                .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+                    let mut session =
+                        AgentSession::attach(&cx, NewSessionResponse::new(SessionId::new("s1")))?;
+                    let perms = PendingPermissions::default();
+                    let ledger = background_watch::PromptLedger::shared();
+                    let stderr_tail = Arc::new(StderrTail::new());
+                    let terminal_runtime =
+                        Arc::new(TerminalRuntime::with_base_env(BTreeMap::new()));
+                    let exit = run_conversation_loop(
+                        &mut session,
+                        "conn-1",
+                        &EventEmitter::Noop,
+                        &loop_state,
+                        AgentType::ClaudeCode,
+                        &perms,
+                        &mut cmd_rx,
+                        terminal_runtime,
+                        "/tmp",
+                        false,
+                        &[],
+                        &ledger,
+                        None,
+                        &stderr_tail,
+                    )
+                    .await?;
+                    Ok(exit.is_none())
+                }),
+        )
+        .await
+        .expect("the loop ended")
+        .expect("client connection");
+        let seen = driver.await.expect("the driver's assertions held");
+        agent.abort();
+        assert!(plain_exit, "no fork");
+        let respawn = state.read().await.claude_auth_respawn.is_some();
+        (seen, respawn)
+    }
+
+    /// On a thread with the connection's stack (see
+    /// `ACP_CONNECTION_STACK_SIZE`): the loop's debug poll frame does not fit a
+    /// test thread's default stack.
+    #[cfg(unix)]
+    fn on_connection_stack<F, Fut>(scenario: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()>,
+    {
+        std::thread::Builder::new()
+            .name("refused-prompt".into())
+            .stack_size(ACP_CONNECTION_STACK_SIZE)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(scenario())
+            })
+            .expect("thread")
+            .join()
+            .expect("the scenario passed");
+    }
+
+    /// The 2026-12-06 report: a refused request told as "needs you to sign in
+    /// again", after a restart of the agent that was refused the same way.
+    /// Now the turn ends at once, as a refusal, with no restart and no sign-in.
+    #[cfg(unix)]
+    #[test]
+    fn a_safety_refusal_ends_the_turn_without_a_sign_in_retry() {
+        on_connection_stack(|| async {
+            let (seen, respawn) = refused_prompt(Some(refused_request_frame())).await;
+            assert!(!respawn, "a refusal is never sent again on a fresh process");
+            let verdicts: Vec<(Option<String>, String)> = seen
+                .iter()
+                .filter_map(|event| match event {
+                    AcpEvent::Error { code, message, .. } => Some((code.clone(), message.clone())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(verdicts.len(), 1, "{seen:?}");
+            let (code, message) = &verdicts[0];
+            assert_eq!(
+                code.as_deref(),
+                Some(crate::acp::safeguard_refusal::ERROR_CODE)
+            );
+            assert!(message.contains("(cyber)"), "{message}");
+            assert!(message.contains("sign-in is fine"), "{message}");
+            assert!(
+                matches!(
+                    seen.last(),
+                    Some(AcpEvent::TurnComplete { stop_reason, .. }) if stop_reason == "refusal"
+                ),
+                "{seen:?}"
+            );
+        });
+    }
+
+    /// The same rejection with no refusal on the stream is a sign-in failure,
+    /// and still gets its one retry on a fresh process.
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_failure_still_restarts_the_agent() {
+        on_connection_stack(|| async {
+            let (seen, respawn) = refused_prompt(None).await;
+            assert!(respawn, "{seen:?}");
+            assert!(
+                !seen
+                    .iter()
+                    .any(|event| matches!(event, AcpEvent::TurnComplete { .. })),
+                "the turn goes on in the next process: {seen:?}"
+            );
+        });
     }
 }
 
