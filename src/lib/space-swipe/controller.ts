@@ -447,6 +447,16 @@ function start(
     animations: [],
   }
   current = t
+  if (labelTimer) {
+    clearTimeout(labelTimer)
+    labelTimer = null
+  }
+  // The names of the last transition may be fading: they show again.
+  for (const anim of document
+    .querySelector<HTMLElement>("[data-space-swipe-labels]")
+    ?.getAnimations?.() ?? []) {
+    anim.cancel()
+  }
   for (const layer of layersOf("wash")) layer.el.style.willChange = "opacity"
   for (const el of stripElements()) el.style.willChange = "transform, opacity"
   useSpaceSwipeView.setState({
@@ -466,6 +476,24 @@ const TAB_WAIT_MS = 1200
 const LABEL_HOLD_MS = 650
 
 let labelTimer: ReturnType<typeof setTimeout> | null = null
+
+/** The names fade, then go (unless a new transition took them over). */
+async function hideLabels() {
+  if (current) return
+  const labels = document.querySelector<HTMLElement>(
+    "[data-space-swipe-labels]"
+  )
+  if (labels && typeof labels.animate === "function") {
+    await labels
+      .animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: 180,
+        easing: "ease-out",
+        fill: "forwards",
+      })
+      .finished.catch(() => {})
+  }
+  if (!current) useSpaceSwipeView.setState({ labels: false })
+}
 
 async function land(t: Transition, direction: SwipeDirection) {
   t.phase = "landing"
@@ -542,16 +570,19 @@ async function finish(t: Transition, landed: boolean) {
     active: false,
     preview: null,
     previewBackground: null,
-    labels: landed,
   })
+  // The names stay a moment on the space arrived at; back where it was they
+  // just fade.
   if (labelTimer) clearTimeout(labelTimer)
-  labelTimer = landed
-    ? setTimeout(() => {
-        labelTimer = null
-        if (!current) useSpaceSwipeView.setState({ labels: false })
-      }, LABEL_HOLD_MS)
-    : null
-  if (!landed) useSpaceSwipeView.setState({ labels: false })
+  labelTimer = null
+  if (landed) {
+    labelTimer = setTimeout(() => {
+      labelTimer = null
+      void hideLabels()
+    }, LABEL_HOLD_MS)
+  } else {
+    void hideLabels()
+  }
   const next = queuedSteps.shift()
   if (next) requestSpaceStep(next.delta, { wrap: next.wrap })
   else if (landed) schedulePreviewPrefetch()
