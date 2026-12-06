@@ -7,6 +7,7 @@ import type {
   AvailableCommandInfo,
   ConfigStaleKind,
   ConnectionStatus,
+  FeedbackItem,
   LiveContentBlock as WireLiveContentBlock,
   LiveMessage as WireLiveMessage,
   LiveSessionSnapshot,
@@ -26,6 +27,7 @@ import type {
 
 import { routeAcpError, type AcpErrorLevel } from "@/lib/acp-error-presentation"
 import { replaceLiveToolRawOutput } from "@/lib/live-tool-output"
+import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import type {
   LiveContentBlock as LocalLiveContentBlock,
   LiveMessage as LocalLiveMessage,
@@ -185,7 +187,7 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
       ? { session_url: wire.remote_control.session_url ?? null }
       : null,
     liveMessage: wire.live_message
-      ? denormalizeLiveMessage(wire.live_message, toolMap)
+      ? denormalizeLiveMessage(wire.live_message, toolMap, wire.feedback)
       : null,
     pendingPermission: wire.pending_permission
       ? {
@@ -255,17 +257,72 @@ function normalizeSnapshotLastError(
 
 function denormalizeLiveMessage(
   wire: WireLiveMessage,
-  toolMap: Map<string, ToolCallState>
+  toolMap: Map<string, ToolCallState>,
+  feedback: readonly FeedbackItem[] | undefined
 ): LocalLiveMessage {
   const startedAtMs = Date.parse(wire.started_at)
+  // The messages the user sent into the turn, each put back after the blocks
+  // it followed — what a client that streamed the turn shows as `steering`
+  // blocks. Placed against the WIRE indices, before a block this side drops
+  // (a tool call missing from the table) can shift them.
+  const steers = steeringBlocksOf(wire, feedback)
+  const content: LocalLiveContentBlock[] = []
+  let next = 0
+  wire.content.forEach((block, index) => {
+    while (next < steers.length && steers[next].after <= index) {
+      content.push(steers[next++].block)
+    }
+    const local = denormalizeBlock(block, toolMap)
+    if (local) content.push(local)
+  })
+  while (next < steers.length) content.push(steers[next++].block)
   return {
     id: wire.id,
     role: wire.role === "tool" ? "tool" : "assistant",
-    content: wire.content
-      .map((block) => denormalizeBlock(block, toolMap))
-      .filter((b): b is LocalLiveContentBlock => b !== null),
+    content,
     startedAt: Number.isNaN(startedAtMs) ? Date.now() : startedAtMs,
   }
+}
+
+/**
+ * The snapshot's mid-turn messages as the `steering` blocks the live reducer
+ * would hold for them (`STEERING_MESSAGE` / `STEERING_READ`), in place order.
+ *
+ * The position is the live message's (`steers`), the message itself the
+ * matching note in the snapshot's `feedback`; a position whose note is gone
+ * has nothing to show and is skipped. A message the agent has (native, or a
+ * pull note it read) is in the same state the stream leaves it in: native
+ * `waiting`, which `steerStateOf` reads as answered once the reply moves on
+ * past it, a read note none at all.
+ */
+function steeringBlocksOf(
+  wire: WireLiveMessage,
+  feedback: readonly FeedbackItem[] | undefined
+): { after: number; block: LocalLiveContentBlock }[] {
+  if (!wire.steers?.length || !feedback?.length) return []
+  const notes = new Map(feedback.map((note) => [note.id, note]))
+  const placed: { after: number; block: LocalLiveContentBlock }[] = []
+  for (const steer of wire.steers) {
+    const note = notes.get(steer.id)
+    if (!note) continue
+    const pull = steer.pull === true
+    placed.push({
+      after: steer.after,
+      block: {
+        type: "steering",
+        id: note.id,
+        text: note.text,
+        createdAt: note.created_at,
+        blocks: note.blocks ? contentBlocksFromUserMessage(note.blocks) : null,
+        state: pull && note.status === "delivered" ? null : "waiting",
+        channel: pull ? "pull" : "native",
+        ...(note.spoken ? { spoken: true } : {}),
+      },
+    })
+  }
+  // Stable: the server keeps them in order, and two at one point stay in
+  // the order they were sent.
+  return placed.sort((a, b) => a.after - b.after)
 }
 
 function denormalizeBlock(

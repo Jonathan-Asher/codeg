@@ -34,6 +34,57 @@ pub struct LiveMessage {
     pub role: MessageRole,
     pub content: Vec<LiveContentBlock>,
     pub started_at: DateTime<Utc>,
+    /// Where the messages the user sent into this turn sit in `content`, in
+    /// order (see [`LiveSteer`]). The text of each is the note in
+    /// `SessionState.feedback` with the same id.
+    ///
+    /// Without it a client that builds its view of a running turn from a
+    /// snapshot (a reload, a second window, a re-attach) has the reply but not
+    /// the messages that interrupted it: they drop out of the thread and come
+    /// back as delivered notes above the composer. A turn ends that in
+    /// minutes; one held open for background work can stay open for hours,
+    /// taking message after message, and the list above the composer grows
+    /// for all of that time.
+    ///
+    /// A list beside `content` rather than a block in it, so `content` stays
+    /// exactly what every existing reader expects (the iPhone app reads
+    /// `content` only). Omitted from the wire while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steers: Vec<LiveSteer>,
+}
+
+/// One message the user sent into a running turn (`FeedbackSubmitted` while
+/// `Prompting`, a turn held open for background work included): it follows the
+/// first `after` blocks of the live message's `content`. The frontend reducer
+/// keeps the same message as a `steering` block at that point, so a snapshot
+/// rebuilds what a client that streamed the turn shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSteer {
+    /// The note's id (`FeedbackItem::id`).
+    pub id: String,
+    /// How many `content` blocks came before it.
+    pub after: usize,
+    /// A note the agent reads with its `check_user_feedback` tool rather than
+    /// one pushed into the turn: it is recorded as that tool's result, not as
+    /// a message, and moves to where the agent read it (`FeedbackConsumed`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pull: bool,
+    /// A pull note already moved to where the agent read it, so a repeated
+    /// `FeedbackConsumed` cannot move it again. Bookkeeping only: a snapshot
+    /// reads "read" off the note's own status.
+    #[serde(skip)]
+    pub read: bool,
+}
+
+impl LiveMessage {
+    /// Whether a message the user sent sits right after the last block: new
+    /// prose then opens a block of its own instead of running on into the
+    /// text before the message, as it does in the frontend reducer, where the
+    /// `steering` block is what ends the run.
+    fn steer_at_end(&self) -> bool {
+        let len = self.content.len();
+        self.steers.iter().any(|steer| steer.after == len)
+    }
 }
 
 /// 流式 turn 的内容块。事件按到达顺序追加。
@@ -2134,6 +2185,15 @@ impl SessionState {
                 // `serde_json::Value` because the wire-side `Plan` variant
                 // stores it opaquely (frontend casts back to PlanEntryInfo[]).
                 let live = self.ensure_live_message();
+                // A message the user sent stays after the blocks it followed:
+                // one the dropped plan block came before moves up with them.
+                for steer in &mut live.steers {
+                    let plans_before = live.content[..steer.after.min(live.content.len())]
+                        .iter()
+                        .filter(|b| matches!(b, LiveContentBlock::Plan { .. }))
+                        .count();
+                    steer.after -= plans_before;
+                }
                 live.content
                     .retain(|b| !matches!(b, LiveContentBlock::Plan { .. }));
                 live.content.push(LiveContentBlock::Plan {
@@ -2265,7 +2325,28 @@ impl SessionState {
                             item.blocks = None;
                         }
                     }
+                    let id = item.id.clone();
+                    // Delivered from birth is the native push: the agent has
+                    // it as a message now. A pending note waits for the tool.
+                    let pull = item.status == FeedbackStatus::Pending;
                     self.feedback.push(item);
+                    // Where it fell in the running reply, for a client that
+                    // rebuilds the turn from a snapshot (see
+                    // `LiveMessage::steers`). Only inside a turn, as the
+                    // frontend reducer only adopts one then: a note that lands
+                    // out of turn has no reply to sit in.
+                    if self.status == ConnectionStatus::Prompting {
+                        let live = self.ensure_live_message();
+                        if !live.steers.iter().any(|steer| steer.id == id) {
+                            let after = live.content.len();
+                            live.steers.push(LiveSteer {
+                                id,
+                                after,
+                                pull,
+                                read: false,
+                            });
+                        }
+                    }
                 }
             }
             AcpEvent::FeedbackConsumed { ids, delivered_at } => {
@@ -2278,6 +2359,21 @@ impl SessionState {
                         f.status = FeedbackStatus::Delivered;
                         f.delivered_at = Some(*delivered_at);
                     }
+                }
+                // The agent read these here: they move to the end of the reply,
+                // as the frontend reducer moves them (`STEERING_READ`). Once.
+                if let Some(live) = self.live_message.as_mut() {
+                    let len = live.content.len();
+                    let just_read =
+                        |steer: &LiveSteer| steer.pull && !steer.read && ids.contains(&steer.id);
+                    let (read, mut steers): (Vec<_>, Vec<_>) =
+                        std::mem::take(&mut live.steers).into_iter().partition(just_read);
+                    steers.extend(read.into_iter().map(|steer| LiveSteer {
+                        after: len,
+                        read: true,
+                        ..steer
+                    }));
+                    live.steers = steers;
                 }
             }
             AcpEvent::BackgroundActivity {
@@ -2755,6 +2851,7 @@ impl SessionState {
                 role: MessageRole::Assistant,
                 content: Vec::new(),
                 started_at: Utc::now(),
+                steers: Vec::new(),
             });
         }
         self.live_message
@@ -2799,15 +2896,17 @@ impl SessionState {
         let live = self.ensure_live_message();
         // Merge only into a trailing block of the same kind AND the same
         // subagent attribution — main text → subagent text → main text must
-        // produce three blocks, never one. The frontend reducer applies the
-        // identical predicate over the same seq-ordered stream, so a client
-        // hydrated from a snapshot converges on the same block boundaries as
-        // one that streamed live.
+        // produce three blocks, never one — and never across a message the
+        // user sent (`LiveMessage::steer_at_end`). The frontend reducer applies
+        // the identical predicate over the same seq-ordered stream, so a
+        // client hydrated from a snapshot converges on the same block
+        // boundaries as one that streamed live.
+        let steer_at_end = live.steer_at_end();
         match live.content.last_mut() {
             Some(LiveContentBlock::Text {
                 text: existing,
                 parent_tool_use_id: p,
-            }) if p.as_deref() == parent_tool_use_id => existing.push_str(text),
+            }) if !steer_at_end && p.as_deref() == parent_tool_use_id => existing.push_str(text),
             _ => live.content.push(LiveContentBlock::Text {
                 text: text.to_string(),
                 parent_tool_use_id: parent_tool_use_id.map(str::to_owned),
@@ -2817,11 +2916,12 @@ impl SessionState {
 
     fn append_thinking_delta(&mut self, text: &str, parent_tool_use_id: Option<&str>) {
         let live = self.ensure_live_message();
+        let steer_at_end = live.steer_at_end();
         match live.content.last_mut() {
             Some(LiveContentBlock::Thinking {
                 text: existing,
                 parent_tool_use_id: p,
-            }) if p.as_deref() == parent_tool_use_id => existing.push_str(text),
+            }) if !steer_at_end && p.as_deref() == parent_tool_use_id => existing.push_str(text),
             _ => live.content.push(LiveContentBlock::Thinking {
                 text: text.to_string(),
                 parent_tool_use_id: parent_tool_use_id.map(str::to_owned),
@@ -6151,6 +6251,7 @@ mod tests {
                 },
             ],
             started_at: Utc::now(),
+            steers: Vec::new(),
         });
         s.apply_event(&AcpEvent::TurnComplete {
             session_id: "ext".into(),
@@ -6178,6 +6279,7 @@ mod tests {
                 },
             ],
             started_at: Utc::now(),
+            steers: Vec::new(),
         });
         s.apply_event(&AcpEvent::TurnComplete {
             session_id: "ext".into(),
@@ -6205,6 +6307,7 @@ mod tests {
                 },
             ],
             started_at: Utc::now(),
+            steers: Vec::new(),
         });
         s.apply_event(&AcpEvent::TurnComplete {
             session_id: "ext".into(),
@@ -6240,6 +6343,7 @@ mod tests {
                 },
             ],
             started_at: Utc::now(),
+            steers: Vec::new(),
         });
         s.apply_event(&AcpEvent::TurnComplete {
             session_id: "ext".into(),
@@ -6268,6 +6372,7 @@ mod tests {
                 },
             ],
             started_at: Utc::now(),
+            steers: Vec::new(),
         });
         s.apply_event(&AcpEvent::TurnComplete {
             session_id: "ext".into(),
@@ -6291,6 +6396,7 @@ mod tests {
                 parent_tool_use_id: None,
             }],
             started_at: Utc::now(),
+            steers: Vec::new(),
         });
         let complete = AcpEvent::TurnComplete {
             session_id: "ext".into(),
@@ -6345,6 +6451,7 @@ mod tests {
                 parent_tool_use_id: None,
             }],
             started_at: Utc::now(),
+            steers: Vec::new(),
         });
         let complete = AcpEvent::TurnComplete {
             session_id: "ext".into(),
@@ -7361,6 +7468,222 @@ mod tests {
             !empty.contains("\"feedback\":"),
             "no-feedback snapshot must omit the notes array"
         );
+    }
+
+    // --- messages sent into a running turn: where they sit -----------------
+
+    fn delivered_note(id: &str, text: &str) -> FeedbackItem {
+        FeedbackItem::new_delivered(id.into(), text.into(), Utc::now(), None)
+    }
+
+    fn text_delta(text: &str) -> AcpEvent {
+        AcpEvent::ContentDelta {
+            text: text.into(),
+            parent_tool_use_id: None,
+        }
+    }
+
+    fn steers_of(s: &SessionState) -> Vec<(String, usize, bool)> {
+        s.live_message
+            .as_ref()
+            .map(|live| {
+                live.steers
+                    .iter()
+                    .map(|steer| (steer.id.clone(), steer.after, steer.pull))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The held-turn case: the agent answered, the turn is held open for
+    /// background work, and each message the user sends wakes it. A snapshot
+    /// must say where every message sat, or a client that rebuilds the turn
+    /// from it shows the answers without the questions.
+    #[test]
+    fn a_message_sent_into_a_held_turn_is_placed_after_the_reply_before_it() {
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.apply_event(&text_delta("Building now."));
+        s.apply_event(&AcpEvent::AwaitingBackground {
+            awaiting: true,
+            native_steering: true,
+        });
+        s.apply_event(&AcpEvent::FeedbackSubmitted {
+            item: delivered_note("n1", "M4 max plugged in now"),
+        });
+        s.apply_event(&AcpEvent::AwaitingBackground {
+            awaiting: false,
+            native_steering: true,
+        });
+        s.apply_event(&text_delta("The checks started."));
+        s.apply_event(&AcpEvent::FeedbackSubmitted {
+            item: delivered_note("n2", "continue"),
+        });
+        s.apply_event(&text_delta("Still running."));
+
+        assert_eq!(
+            steers_of(&s),
+            vec![("n1".into(), 1, false), ("n2".into(), 2, false)]
+        );
+        // The reply to each message is a run of its own, never glued onto the
+        // text the message interrupted.
+        assert_eq!(
+            live_block_summary(&s),
+            vec![
+                ("text", "Building now.".to_string()),
+                ("text", "The checks started.".to_string()),
+                ("text", "Still running.".to_string()),
+            ]
+        );
+
+        // Carried on the snapshot, and the notes with them.
+        let json = serde_json::to_value(s.to_snapshot()).unwrap();
+        assert_eq!(
+            json["live_message"]["steers"],
+            serde_json::json!([{"id": "n1", "after": 1}, {"id": "n2", "after": 2}])
+        );
+        assert_eq!(json["feedback"].as_array().map(Vec::len), Some(2));
+        let back: LiveSessionSnapshot = serde_json::from_value(json).unwrap();
+        assert_eq!(back.live_message.unwrap().steers.len(), 2);
+    }
+
+    #[test]
+    fn a_thinking_run_does_not_cross_a_message_either() {
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.apply_event(&AcpEvent::Thinking {
+            text: "first".into(),
+            parent_tool_use_id: None,
+        });
+        s.apply_event(&AcpEvent::FeedbackSubmitted {
+            item: delivered_note("n1", "stop"),
+        });
+        s.apply_event(&AcpEvent::Thinking {
+            text: "second".into(),
+            parent_tool_use_id: None,
+        });
+        assert_eq!(
+            live_block_summary(&s),
+            vec![
+                ("thinking", "first".to_string()),
+                ("thinking", "second".to_string()),
+            ]
+        );
+        assert_eq!(steers_of(&s), vec![("n1".into(), 1, false)]);
+    }
+
+    #[test]
+    fn a_message_outside_a_turn_has_no_place_in_a_reply() {
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Connected,
+        });
+        s.apply_event(&AcpEvent::FeedbackSubmitted {
+            item: delivered_note("n1", "late"),
+        });
+        assert!(s.live_message.is_none(), "no reply opened for it");
+        assert_eq!(s.feedback.len(), 1, "the note itself is still kept");
+    }
+
+    #[test]
+    fn a_replayed_message_is_placed_once() {
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.apply_event(&text_delta("A"));
+        let note = delivered_note("n1", "once");
+        s.apply_event(&AcpEvent::FeedbackSubmitted { item: note.clone() });
+        s.apply_event(&text_delta("B"));
+        s.apply_event(&AcpEvent::FeedbackSubmitted { item: note });
+        assert_eq!(steers_of(&s), vec![("n1".into(), 1, false)]);
+    }
+
+    #[test]
+    fn a_pull_note_moves_to_where_the_agent_read_it_once() {
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.apply_event(&text_delta("A"));
+        s.apply_event(&AcpEvent::FeedbackSubmitted {
+            item: feedback_note("p1", "use the cache"),
+        });
+        assert_eq!(steers_of(&s), vec![("p1".into(), 1, true)]);
+        s.apply_event(&text_delta("B"));
+        s.apply_event(&AcpEvent::ToolCall {
+            tool_call_id: "tc-1".into(),
+            title: "check_user_feedback".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            content: None,
+            raw_input: None,
+            raw_output: None,
+            locations: None,
+            meta: None,
+            images: None,
+        });
+        s.apply_event(&AcpEvent::FeedbackConsumed {
+            ids: vec!["p1".into()],
+            delivered_at: Utc::now(),
+        });
+        assert_eq!(steers_of(&s), vec![("p1".into(), 3, true)]);
+        // A repeated consumption does not move it again.
+        s.apply_event(&text_delta("C"));
+        s.apply_event(&AcpEvent::FeedbackConsumed {
+            ids: vec!["p1".into()],
+            delivered_at: Utc::now(),
+        });
+        assert_eq!(steers_of(&s), vec![("p1".into(), 3, true)]);
+        let json = serde_json::to_value(s.to_snapshot()).unwrap();
+        assert_eq!(
+            json["live_message"]["steers"],
+            serde_json::json!([{"id": "p1", "after": 3, "pull": true}]),
+            "the bookkeeping flag stays off the wire"
+        );
+    }
+
+    #[test]
+    fn a_plan_moving_to_the_end_keeps_a_message_after_what_it_followed() {
+        use crate::acp::types::PlanEntryInfo;
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        let plan = |content: &str| AcpEvent::PlanUpdate {
+            entries: vec![PlanEntryInfo {
+                content: content.into(),
+                priority: "high".into(),
+                status: "pending".into(),
+            }],
+        };
+        s.apply_event(&text_delta("A"));
+        s.apply_event(&plan("v1"));
+        s.apply_event(&AcpEvent::FeedbackSubmitted {
+            item: delivered_note("n1", "go"),
+        });
+        assert_eq!(steers_of(&s), vec![("n1".into(), 2, false)]);
+        s.apply_event(&text_delta("B"));
+        s.apply_event(&plan("v2"));
+        // text A, text B, plan v2: the message still follows A (and the plan
+        // that has since moved on), and still precedes B.
+        assert_eq!(steers_of(&s), vec![("n1".into(), 1, false)]);
+        assert_eq!(live_block_summary(&s)[1], ("text", "B".to_string()));
+    }
+
+    #[test]
+    fn a_reply_without_messages_keeps_its_wire_shape() {
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.apply_event(&text_delta("A"));
+        let json = serde_json::to_value(s.to_snapshot()).unwrap();
+        assert!(json["live_message"].get("steers").is_none());
     }
 
     fn prediction(id: u64, text: &str) -> AcpEvent {

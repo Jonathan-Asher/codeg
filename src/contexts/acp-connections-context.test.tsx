@@ -9543,6 +9543,196 @@ describe("AcpConnectionsProvider mid-turn steering messages", () => {
     ])
     expect(conn().steeredMessageIds).toEqual(["n1"])
   })
+
+  /** The live message as the thread reads it: prose, and the user's
+   *  messages between it. */
+  function thread() {
+    return (conn().liveMessage?.content ?? []).map((b) =>
+      b.type === "steering"
+        ? `user:${b.text}`
+        : b.type === "text"
+          ? b.text
+          : b.type
+    )
+  }
+
+  function delta(seq: number, text: string): EventEnvelope {
+    return {
+      seq,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text,
+    } as unknown as EventEnvelope
+  }
+
+  function held(seq: number, awaiting: boolean): EventEnvelope {
+    return {
+      seq,
+      connection_id: "spawned-conn",
+      type: "awaiting_background",
+      awaiting,
+      native_steering: true,
+    } as unknown as EventEnvelope
+  }
+
+  it("takes a message sent into a turn held open for background work into the reply", async () => {
+    // The agent answered and is idle; its background tasks hold the turn
+    // open. A message sent now wakes it, and the thread shows the message
+    // where it was sent with the answer to it after it.
+    const handlers = await connectOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, delta(2, "Building now."))
+    emitAcpEvent(handlers, held(3, true))
+    expect(conn().awaitingBackground).toBe(true)
+
+    emitAcpEvent(
+      handlers,
+      submitted(4, "n1", "M4 max plugged in now", "delivered")
+    )
+    emitAcpEvent(handlers, held(5, false))
+    emitAcpEvent(handlers, delta(6, "The checks started."))
+    emitAcpEvent(handlers, held(7, true))
+    emitAcpEvent(handlers, submitted(8, "n2", "continue", "delivered"))
+
+    expect(thread()).toEqual([
+      "Building now.",
+      "user:M4 max plugged in now",
+      "The checks started.",
+      "user:continue",
+    ])
+    // Shown in the thread, so not above the composer as well.
+    expect(conn().steeredMessageIds).toEqual(["n1", "n2"])
+  })
+
+  it("shows the messages already sent into a held turn to a client that opens it from a snapshot", async () => {
+    // A reload, a second window, or a tab reopened while the turn is held
+    // open: this client never saw the messages arrive. The snapshot says
+    // where each one sat, so they are in the thread, each before its answer,
+    // and none is left over as a note above the composer.
+    const { denormalizeSnapshot } = await vi.importActual<
+      typeof import("@/lib/snapshot-denormalize")
+    >("@/lib/snapshot-denormalize")
+    h.denormalizeSnapshot.mockImplementation(denormalizeSnapshot)
+    const handlers = await connectOwner()
+    const note = (id: string, text: string) => ({
+      id,
+      text,
+      created_at: STEER_AT,
+      status: "delivered" as const,
+      delivered_at: STEER_AT,
+    })
+    hydrateSnapshot(handlers, {
+      connection_id: "spawned-conn",
+      conversation_id: 42,
+      folder_id: null,
+      status: "prompting",
+      external_id: "sess-1",
+      live_message: {
+        id: "live-server",
+        role: "assistant",
+        started_at: STEER_AT,
+        content: [
+          { kind: "text", text: "Building now." },
+          { kind: "text", text: "The checks started." },
+          { kind: "text", text: "Still running." },
+        ],
+        steers: [
+          { id: "n1", after: 1 },
+          { id: "n2", after: 2 },
+        ],
+      },
+      feedback: [note("n1", "M4 max plugged in now"), note("n2", "continue")],
+      awaiting_background: true,
+      native_steering_available: true,
+      active_tool_calls: [],
+      pending_permission: null,
+      modes: null,
+      current_mode: null,
+      config_options: null,
+      prompt_capabilities: null,
+      usage: null,
+      fork_supported: false,
+      available_commands: [],
+      selectors_ready: true,
+      event_seq: 40,
+    } as unknown as LiveSessionSnapshot)
+
+    expect(conn().status).toBe("prompting")
+    expect(conn().awaitingBackground).toBe(true)
+    expect(thread()).toEqual([
+      "Building now.",
+      "user:M4 max plugged in now",
+      "The checks started.",
+      "user:continue",
+      "Still running.",
+    ])
+    expect(conn().steeredMessageIds).toEqual(["n1", "n2"])
+  })
+
+  it("keeps a message it is still sending when a snapshot that places the others lands", async () => {
+    const handlers = await connectOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, delta(2, "half one"))
+    emitAcpEvent(handlers, submitted(3, "n1", "first", "delivered"))
+    emitAcpEvent(handlers, delta(4, "half two"))
+    // Lands the coalesced prose, as a user's send comes long after it.
+    emitAcpEvent(handlers, held(5, false))
+    // Sent from here; the server has not answered for it yet.
+    act(() => {
+      h.actions!.showSteering(TAB, {
+        id: "n2",
+        text: "second",
+        channel: "native",
+      })
+    })
+
+    h.denormalizeSnapshot.mockReturnValue({
+      ...snapshotBase(),
+      status: "prompting",
+      liveMessage: {
+        id: "lm-server",
+        role: "assistant",
+        content: [
+          { type: "text", text: "half one" },
+          {
+            type: "steering",
+            id: "n1",
+            text: "first",
+            createdAt: STEER_AT,
+            blocks: null,
+            state: "waiting",
+            channel: "native",
+          },
+          { type: "text", text: "half two" },
+        ],
+        startedAt: 0,
+      },
+      eventSeq: 9,
+    })
+    hydrateSnapshot(handlers, {
+      event_seq: 9,
+    } as unknown as LiveSessionSnapshot)
+
+    // The server's copy of the first, once; the one still in flight after
+    // what it followed here.
+    expect(thread()).toEqual([
+      "half one",
+      "user:first",
+      "half two",
+      "user:second",
+    ])
+    expect(conn().steeredMessageIds).toEqual(["n1", "n2"])
+  })
 })
 
 describe("connect() is observable while it is still in flight", () => {
