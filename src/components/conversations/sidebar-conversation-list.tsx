@@ -16,6 +16,7 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Virtualizer, type VirtualizerHandle } from "virtua"
+import { SpaceSwipeWash } from "@/components/spaces/space-swipe-layers"
 import {
   Archive,
   ArchiveRestore,
@@ -4410,7 +4411,9 @@ export function SidebarConversationList({
                 `grip:false` — reordering is driven from the in-list header,
                 whose geometry the custom drag gesture relies on. `bg-sidebar`
                 is what occludes the rows scrolling beneath it — plain app-theme
-                sidebar, exactly the colour those rows are painted on.
+                sidebar, exactly the colour those rows are painted on. A space
+                transition washes it like the sidebar under it (its own wash:
+                it stays opaque over the rows).
               */}
               {stickyFolderId !== null && (
                 <div
@@ -4421,7 +4424,8 @@ export function SidebarConversationList({
                   )}
                   style={{ willChange: "transform" }}
                 >
-                  <div className="pointer-events-auto bg-sidebar">
+                  <div className="pointer-events-auto relative isolate bg-sidebar">
+                    <SpaceSwipeWash surface="sidebar" />
                     {/* eslint-disable-next-line react-hooks/refs -- handleOverlayToggle only reads rowsRef inside a rAF after a click; folderHeaderElement just forwards it as onToggle */}
                     {folderHeaderElement(stickyFolderId, {
                       dragging: false,

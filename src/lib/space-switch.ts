@@ -19,10 +19,12 @@ import {
 } from "@/stores/tab-store"
 import { folderScope, useFolderTabsStore } from "@/stores/folder-tabs-store"
 import {
+  spaceOfTabSet,
   tabSetOfSpace,
   useSpacesStore,
   wasSpaceListed,
 } from "@/stores/spaces-store"
+import { setWindowSpaceColor } from "@/lib/window-theme"
 import { appendSpaceTabs, saveSpaceTabs, type Space } from "@/lib/spaces-api"
 import {
   forgetSpaceRecords,
@@ -197,10 +199,21 @@ async function doSwitch(
   // one arriving (see `reloadTabSet`).
   if (flush) await flushTabSet({ wait: false })
   if (!reloadTabSet(target, { remember: flush })) return { kind: "same" }
+  // The window's color in the same step as its tabs, so both reach the screen
+  // in the frame that renders the switch (`SpacesBridge` follows with the
+  // same color, a no-op by then).
+  setWindowSpaceColor(colorOfTabSet(target))
   writeSpaceParam(target)
   followArrivingFolder()
   markSwitchPainted(target, requestedAt)
   return { kind: "switched" }
+}
+
+/** The color the window wears on `ref` (null: none, or no spaces). */
+function colorOfTabSet(ref: TabSetRef): string | null {
+  const { supported, spaces } = useSpacesStore.getState()
+  if (supported !== true) return null
+  return spaceOfTabSet(spaces, ref)?.color ?? null
 }
 
 /** Timing marks of a switch (`localStorage.codeg_perf = "1"`), each with its

@@ -1211,6 +1211,15 @@
 :root[data-space-tint] .space-chrome {
   --muted: var(--space-frame);
 }
+/* While a space transition washes the sidebar in the next space's color
+   (`data-space-washing`, lib/space-swipe/controller.ts), the session rows'
+   own background — the frame color, painted to hide what slides beneath a
+   row — lets the wash through, so the rows turn with the rest of the
+   sidebar instead of keeping a block of the color being left. */
+[data-space-washing] [data-conv-key].ws-transparent-bg {
+  background-color: transparent;
+}
+
 /* Before the composer's inactive-selection rule further down, which must keep
    winning inside its decoration. */
 :root[data-space-tint] ::selection {

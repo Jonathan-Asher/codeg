@@ -65,8 +65,13 @@ import type { FolderDetail, OpenedTab } from "@/lib/types"
 import {
   __resetWorkspaceWindowForTests,
   currentTabSet,
+  subscribeTabSet,
   type TabSetRef,
 } from "@/lib/workspace-window"
+import {
+  __resetWindowThemeForTests,
+  windowHasSpaceTint,
+} from "@/lib/window-theme"
 import {
   manualGroupsKey,
   tabGroupsKey,
@@ -213,6 +218,28 @@ afterEach(() => {
 })
 
 describe("switching a window to a space", () => {
+  it("wears the arriving space's color in the same step as its tabs", async () => {
+    __resetWindowThemeForTests()
+    const colored = spaceRow(3, { color: "#3b82f6;vivid" })
+    useSpacesStore.setState({
+      supported: true,
+      spaces: [spaceRow(1, { isDefault: true }), colored],
+    })
+    await hydrate()
+    const seen: boolean[] = []
+    const off = subscribeTabSet(() =>
+      // The end of the step that moved the window: before anything renders.
+      queueMicrotask(() => seen.push(windowHasSpaceTint()))
+    )
+    await switchWindowToSpace(colored)
+    off()
+    expect(seen[0]).toBe(true)
+    await switchWindowToSpace(spaceRow(1, { isDefault: true }))
+    expect(windowHasSpaceTint()).toBe(false)
+    __resetWindowThemeForTests()
+    document.documentElement.removeAttribute("style")
+  })
+
   it("claims it, shows it in place and names it in the URL", async () => {
     platform.desktop = true
     await hydrate()
