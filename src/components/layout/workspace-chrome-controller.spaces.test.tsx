@@ -20,6 +20,7 @@ import {
 const spies = vi.hoisted(() => ({
   switchTab: vi.fn(),
   toggleTerminal: vi.fn(),
+  navigateTabHistory: vi.fn(() => true),
 }))
 
 vi.mock("@/lib/api", () => ({ openSettingsWindow: vi.fn() }))
@@ -60,18 +61,23 @@ vi.mock("@/contexts/tab-context", () => ({
     closeTab: vi.fn(),
     closeSelectedTabs: () => false,
   }),
-  useTabStore: <T,>(
-    selector: (s: {
-      tabs: { id: string }[]
-      activeTabId: string | null
-      splitTabs: Record<string, never>
-    }) => T
-  ) =>
-    selector({
-      tabs: [{ id: "conv-1" }],
-      activeTabId: "conv-1",
-      splitTabs: {},
-    }),
+  useTabStore: Object.assign(
+    <T,>(
+      selector: (s: {
+        tabs: { id: string }[]
+        activeTabId: string | null
+        splitTabs: Record<string, never>
+      }) => T
+    ) =>
+      selector({
+        tabs: [{ id: "conv-1" }],
+        activeTabId: "conv-1",
+        splitTabs: {},
+      }),
+    {
+      getState: () => ({ navigateTabHistory: spies.navigateTabHistory }),
+    }
+  ),
 }))
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceView: () => ({
@@ -154,6 +160,7 @@ beforeEach(() => {
   localStorage.clear()
   spies.switchTab.mockClear()
   spies.toggleTerminal.mockClear()
+  spies.navigateTabHistory.mockClear()
   handler.mockReset()
   handler.mockReturnValue(true)
   setSpaceIndexSwitchHandler(handler)
@@ -326,17 +333,69 @@ describe("WorkspaceChromeController — next / previous space", () => {
     return event
   }
 
-  it("steps with ⌘] / ⌘[ too (what mouse software sends)", () => {
+  it("leaves ⌘] / ⌘[ to the tab: they are its back and forward now", () => {
     setup(true)
-    expect(pressBracket("]").defaultPrevented).toBe(true)
-    expect(step).toHaveBeenLastCalledWith(1)
-    pressBracket("[", xterm())
-    expect(step).toHaveBeenLastCalledWith(-1)
+    pressBracket("]")
+    pressBracket("[")
+    expect(step).not.toHaveBeenCalled()
+  })
+})
+
+describe("WorkspaceChromeController — back / forward in the tab", () => {
+  function pressBracket(
+    key: "[" | "]",
+    target: Element | Document = document,
+    before?: (event: Event) => void
+  ): Event {
+    const event = createEvent.keyDown(target, {
+      key,
+      code: key === "[" ? "BracketLeft" : "BracketRight",
+      metaKey: true,
+    })
+    before?.(event)
+    act(() => {
+      fireEvent(target, event)
+    })
+    return event
+  }
+
+  it("goes back with ⌘[ and forward with ⌘], over the terminal too", () => {
+    setup(true)
+    expect(pressBracket("[").defaultPrevented).toBe(true)
+    expect(spies.navigateTabHistory).toHaveBeenLastCalledWith("conv-1", -1)
+    pressBracket("]", xterm())
+    expect(spies.navigateTabHistory).toHaveBeenLastCalledWith("conv-1", 1)
+  })
+
+  it("claims the key even with nowhere to go (a browser's own back)", () => {
+    setup(true)
+    spies.navigateTabHistory.mockReturnValueOnce(false)
+    expect(pressBracket("[").defaultPrevented).toBe(true)
   })
 
   it("leaves ⌘[ to whatever focused took it first (the code editor)", () => {
     setup(true)
     pressBracket("[", document, (event) => event.preventDefault())
-    expect(step).not.toHaveBeenCalled()
+    expect(spies.navigateTabHistory).not.toHaveBeenCalled()
+  })
+
+  it("is Alt+← / Alt+→ on Windows and Linux, the shell's in the terminal", () => {
+    setup(false)
+    const press = (target: Element | Document) => {
+      const event = createEvent.keyDown(target, {
+        key: "ArrowLeft",
+        code: "ArrowLeft",
+        altKey: true,
+      })
+      act(() => {
+        fireEvent(target, event)
+      })
+      return event
+    }
+    const inTerminal = press(xterm())
+    expect(spies.navigateTabHistory).not.toHaveBeenCalled()
+    expect(inTerminal.defaultPrevented).toBe(false)
+    expect(press(document).defaultPrevented).toBe(true)
+    expect(spies.navigateTabHistory).toHaveBeenCalledWith("conv-1", -1)
   })
 })

@@ -150,6 +150,20 @@ describe("the tab swipe", () => {
     expect(beginTabSwipe("tab-2", view, host, 1)).toBe(false)
   })
 
+  it("only stretches while a message is open in the tab's editor", async () => {
+    const { setOpenMessageEdit } = await import("@/lib/open-message-edits")
+    setOpenMessageEdit("tab-2", "list", true)
+    try {
+      const { view, host } = viewAndHost()
+      beginTabSwipe("tab-2", view, host, 0)
+      expect(endTabSwipe(slowSwipe(-0.6 * WIDTH))?.commit).toBeNull()
+      await settled()
+      expect(h.navigate).not.toHaveBeenCalled()
+    } finally {
+      setOpenMessageEdit("tab-2", "list", false)
+    }
+  })
+
   it("is nobody's over a tab that is gone", () => {
     const { view, host } = viewAndHost()
     expect(beginTabSwipe("tab-9", view, host, 0)).toBe(false)

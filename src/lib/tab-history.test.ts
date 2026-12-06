@@ -135,7 +135,7 @@ describe("the steps", () => {
     const h = pushTabHistory({ back, forward: [] }, page(999))
     expect(h.back).toHaveLength(TAB_HISTORY_LIMIT)
     expect(h.back[0].conversationId).toBe(1)
-    expect(h.back.at(-1)?.conversationId).toBe(999)
+    expect(h.back[h.back.length - 1].conversationId).toBe(999)
     const both = boundTabHistory(
       { back: [page(1), page(2)], forward: [page(3), page(4), page(5)] },
       3

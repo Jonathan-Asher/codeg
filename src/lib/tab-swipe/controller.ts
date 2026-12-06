@@ -25,6 +25,7 @@ import {
   type SwipeRelease,
 } from "@/lib/space-swipe/gesture"
 import { isSpaceTransitionBusy } from "@/lib/space-swipe/controller"
+import { hasOpenMessageEdit } from "@/lib/open-message-edits"
 import { tabSwipeFrame, type TabSwipeLayerStyle } from "@/lib/tab-swipe/frame"
 import type { TabHistoryEntry } from "@/lib/tab-history"
 import { tabHistoryTarget, useTabStore } from "@/stores/tab-store"
@@ -218,9 +219,12 @@ export function beginTabSwipe(
   const tab = useTabStore.getState().rawTabs.find((t) => t.id === tabId)
   if (!tab) return false
   const width = Math.max(1, view.clientWidth)
+  // A message open in its editor keeps the tab where it is: the rubber band
+  // says so.
+  const locked = hasOpenMessageEdit(tabId)
   const targets: Record<SwipeDirection, TabHistoryEntry | null> = {
-    [-1]: tabHistoryTarget(tabId, -1),
-    1: tabHistoryTarget(tabId, 1),
+    [-1]: locked ? null : tabHistoryTarget(tabId, -1),
+    1: locked ? null : tabHistoryTarget(tabId, 1),
   } as Record<SwipeDirection, TabHistoryEntry | null>
   const gesture = new SwipeGesture(
     { width, canGo: (direction) => targets[direction] != null },
