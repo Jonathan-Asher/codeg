@@ -164,9 +164,16 @@ export function useLinkedConversations(
       )
       if (disposed) dispose()
       else unlisten = dispose
-    })()
+    })().catch(() => {
+      // No transport to subscribe on: the list is read once, not followed.
+    })
     load()
-    const offReconnect = onTransportReconnect(load)
+    let offReconnect: (() => void) | null = null
+    try {
+      offReconnect = onTransportReconnect(load)
+    } catch {
+      // No transport to follow (a test, a page without one).
+    }
 
     return () => {
       disposed = true

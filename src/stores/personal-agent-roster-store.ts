@@ -154,9 +154,12 @@ function start(): () => void {
   let live = true
   const offs: Array<() => void> = []
   const hold = (p: Promise<() => void>) => {
-    void p.then((off) => {
+    p.then((off) => {
       if (live) offs.push(off)
       else off()
+    }).catch(() => {
+      // No transport to subscribe on (a test, a page without one): the
+      // reads below still run, nothing is pushed.
     })
   }
   hold(
