@@ -32,12 +32,20 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function Transcript({ text }: { text: string }) {
+function Transcript({
+  text,
+  enabled = true,
+  matchKeys = KEYS,
+}: {
+  text: string
+  enabled?: boolean
+  matchKeys?: Set<string>
+}) {
   const ref = useRef<HTMLDivElement>(null)
   useFindHighlights(ref, {
-    enabled: true,
-    query: "word",
-    matchKeys: KEYS,
+    enabled,
+    query: enabled ? "word" : "",
+    matchKeys,
     activeKey: "row-1",
     activeOccInRow: 1,
   })
@@ -71,6 +79,26 @@ describe("useFindHighlights", () => {
     expect(registry.get("find-match")?.size).toBe(2)
     rerender(view(true))
     expect(registry.has("find-match")).toBe(false)
+  })
+
+  // The registry is the page's: a transcript whose find is closed — a
+  // background tab re-rendering as it streams — must leave the matches of the
+  // find open in front alone.
+  it("leaves another transcript's matches alone", () => {
+    const view = (keys: Set<string>) => (
+      <>
+        <Transcript text="a word and another word" />
+        <OverlayHostHiddenProvider hidden>
+          <Transcript text="streaming" enabled={false} matchKeys={keys} />
+        </OverlayHostHiddenProvider>
+      </>
+    )
+    const { rerender } = render(view(new Set()))
+    expect(registry.get("find-match")?.size).toBe(2)
+    rerender(view(new Set()))
+    rerender(view(new Set()))
+    expect(registry.get("find-match")?.size).toBe(2)
+    expect(registry.get("find-match-active")?.size).toBe(1)
   })
 
   it("re-walks a changing transcript at most every FIND_REPAINT_MIN_MS", async () => {

@@ -167,14 +167,16 @@ export function useFindHighlights(
   // A find left open in a background tab paints nothing anyone sees, yet the
   // engine re-resolves every registered range on each frame it draws, in any
   // tab. Its ranges go while the tab is hidden and come back when it shows.
-  // (The registry is the page's, shared by every tab: React runs the hidden
-  // tab's cleanup before the shown tab's effect, so the shown tab's ranges
-  // are the ones that stay.)
   const offscreen = useOverlayHostHidden()
 
   useEffect(() => {
     const root = containerRef.current
     const registry = typeof CSS !== "undefined" ? CSS.highlights : undefined
+    // Nothing to paint here. Nothing to clear either: the registry is the
+    // page's, shared by every transcript, and what this one painted went with
+    // its last run's cleanup. (Clearing the names here let any transcript
+    // whose find is closed — a background tab re-rendering as it streams —
+    // wipe the matches of the find open in front.)
     if (
       !root ||
       !registry ||
@@ -182,9 +184,23 @@ export function useFindHighlights(
       offscreen ||
       query.trim().length === 0
     ) {
-      registry?.delete("find-match")
-      registry?.delete("find-match-active")
       return
+    }
+    // The layers this run registered, so it only ever removes its own.
+    let painted: Highlight | null = null
+    let paintedActive: Highlight | null = null
+    const release = () => {
+      if (painted && registry.get("find-match") === painted) {
+        registry.delete("find-match")
+      }
+      if (
+        paintedActive &&
+        registry.get("find-match-active") === paintedActive
+      ) {
+        registry.delete("find-match-active")
+      }
+      painted = null
+      paintedActive = null
     }
     const q = query.toLowerCase()
     let raf = 0
@@ -271,13 +287,14 @@ export function useFindHighlights(
         }
       })
 
-      registry.delete("find-match")
-      registry.delete("find-match-active")
+      release()
       if (ranges.length > 0) {
-        registry.set("find-match", new Highlight(...ranges))
+        painted = new Highlight(...ranges)
+        registry.set("find-match", painted)
       }
       if (activeRange) {
-        registry.set("find-match-active", new Highlight(activeRange))
+        paintedActive = new Highlight(activeRange)
+        registry.set("find-match-active", paintedActive)
       }
     }
 
@@ -316,8 +333,7 @@ export function useFindHighlights(
       observer.disconnect()
       cancelAnimationFrame(raf)
       if (timer !== null) clearTimeout(timer)
-      registry.delete("find-match")
-      registry.delete("find-match-active")
+      release()
     }
   }, [
     containerRef,
