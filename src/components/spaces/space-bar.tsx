@@ -4,13 +4,14 @@
  * The space bar at the foot of the sidebar: one dot per space of the server
  * (its emoji, else its color), a dashed dot for this window's untitled set,
  * and "+". A click shows that space in this window — or brings forward the
- * window that already shows it; a right click edits, deletes or moves it.
- * While a space transition plays (a swipe, a step) its ring slides between the dots and
+ * window that already shows it; a right click edits, deletes or moves it,
+ * and dragging a dot along the bar reorders the spaces. While a space
+ * transition plays (a swipe, a step) its ring slides between the dots and
  * the names cross over above the bar. Hidden against a server without
  * spaces.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
@@ -47,6 +48,7 @@ import {
   SpaceSwipeIndicator,
   SpaceSwipeLabels,
 } from "@/components/spaces/space-swipe-layers"
+import { useSpaceReorder } from "@/components/spaces/use-space-reorder"
 import {
   isSpaceTransitionLanding,
   registerSwipeLayer,
@@ -187,6 +189,17 @@ export function SpaceBar() {
     if (!barEl) return
     return registerSwipeLayer("bar", barEl)
   }, [barEl])
+  const spaceIds = useMemo(() => spaces.map((s) => s.id), [spaces])
+  const reorder = useCallback(
+    (orderedIds: number[]) => {
+      void useSpacesStore
+        .getState()
+        .reorder(orderedIds)
+        .catch(() => toast.error(t("saveFailed")))
+    },
+    [t]
+  )
+  useSpaceReorder(barEl, spaceIds, reorder)
 
   if (supported !== true) return null
   const shown = spaceOfTabSet(spaces, tabSet)
@@ -282,6 +295,7 @@ export function SpaceBar() {
                   }
                   className={cn(
                     DOT,
+                    "data-[space-dragging]:cursor-grabbing",
                     active &&
                       !transition &&
                       "ring-2 ring-primary ring-offset-1 ring-offset-sidebar"
