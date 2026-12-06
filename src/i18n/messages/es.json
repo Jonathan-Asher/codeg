@@ -635,6 +635,14 @@
         "title": "Sesión anterior",
         "description": "Abrir la sesión que está encima de la actual en la barra lateral"
       },
+      "tab_history_back": {
+        "title": "Atrás",
+        "description": "Muestra la sesión que esta pestaña mostraba antes; en una pestaña del navegador, la página anterior"
+      },
+      "tab_history_forward": {
+        "title": "Adelante",
+        "description": "Muestra la sesión desde la que esta pestaña volvió atrás; en una pestaña del navegador, la página siguiente"
+      },
       "switch_tab_1": {
         "title": "Ir a la pestaña 1",
         "description": "Saltar a la pestaña de conversación o archivo 1"
@@ -715,14 +723,6 @@
         "title": "Espacio anterior",
         "description": "Cambiar la ventana al espacio anterior"
       },
-      "next_space_alt": {
-        "title": "Espacio siguiente (segunda tecla)",
-        "description": "También cambia al espacio siguiente. Programas de ratón como Logi Options+ pueden enviarla con el botón de avanzar"
-      },
-      "prev_space_alt": {
-        "title": "Espacio anterior (segunda tecla)",
-        "description": "También cambia al espacio anterior. Programas de ratón como Logi Options+ pueden enviarla con el botón de retroceder"
-      },
       "send_message": {
         "title": "Enviar mensaje",
         "description": "Enviar el mensaje actual en el cuadro de entrada"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "Botones atrás y adelante del ratón",
-      "description": "Los botones laterales del ratón cambian al espacio anterior y al siguiente. Sobre una página del navegador integrado siguen yendo atrás y adelante en su historial."
+      "description": "Lo que hacen los botones laterales del ratón. Sobre una página del navegador integrado siguen yendo atrás y adelante en su historial.",
+      "modes": {
+        "space": "Cambiar de espacio",
+        "tab": "Ir atrás y adelante en la pestaña",
+        "off": "Desactivado"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "¿Cerrar esta ventana?",
       "closeWindowUnsentMessage": "La pestaña nueva tiene un mensaje sin enviar. Esta ventana no vuelve una vez cerrada, así que el mensaje se perderá.",
       "closeWindowUnsentConfirm": "Cerrar ventana",
-      "closeWindowUnsentCancel": "Cancelar"
+      "closeWindowUnsentCancel": "Cancelar",
+      "historyBack": "Atrás",
+      "historyForward": "Adelante"
     },
     "subagentTab": {
       "bar": "Subagente de <link>{parent}</link> · {type} · solo lectura",

@@ -635,6 +635,14 @@
         "title": "Vorherige Sitzung",
         "description": "Die Sitzung über der aktuellen in der Seitenleiste öffnen"
       },
+      "tab_history_back": {
+        "title": "Zurück",
+        "description": "Die Sitzung zeigen, die dieser Tab vorher gezeigt hat; in einem Browser-Tab die vorherige Seite"
+      },
+      "tab_history_forward": {
+        "title": "Vorwärts",
+        "description": "Die Sitzung zeigen, von der dieser Tab zurückgegangen ist; in einem Browser-Tab die nächste Seite"
+      },
       "switch_tab_1": {
         "title": "Zu Tab 1 wechseln",
         "description": "Zum 1. Konversations- oder Datei-Tab springen"
@@ -715,14 +723,6 @@
         "title": "Vorheriger Space",
         "description": "Das Fenster zum vorherigen Space wechseln"
       },
-      "next_space_alt": {
-        "title": "Nächster Space (zweite Taste)",
-        "description": "Wechselt ebenfalls zum nächsten Space. Maus-Software wie Logi Options+ sendet sie unter Umständen für die Vorwärts-Taste"
-      },
-      "prev_space_alt": {
-        "title": "Vorheriger Space (zweite Taste)",
-        "description": "Wechselt ebenfalls zum vorherigen Space. Maus-Software wie Logi Options+ sendet sie unter Umständen für die Zurück-Taste"
-      },
       "send_message": {
         "title": "Nachricht senden",
         "description": "Die aktuelle Nachricht im Eingabefeld senden"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "Zurück- und Vorwärts-Taste der Maus",
-      "description": "Die Seitentasten der Maus wechseln zum vorherigen und nächsten Space. Über einer Seite des integrierten Browsers blättern sie weiter in deren Verlauf."
+      "description": "Was die Seitentasten der Maus tun. Über einer Seite des integrierten Browsers blättern sie weiter in deren Verlauf.",
+      "modes": {
+        "space": "Space wechseln",
+        "tab": "Im Tab zurück und vorwärts",
+        "off": "Aus"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "Dieses Fenster schließen?",
       "closeWindowUnsentMessage": "Der neue Tab enthält eine Nachricht, die du noch nicht gesendet hast. Dieses Fenster kommt nach dem Schließen nicht zurück, die Nachricht geht also verloren.",
       "closeWindowUnsentConfirm": "Fenster schließen",
-      "closeWindowUnsentCancel": "Abbrechen"
+      "closeWindowUnsentCancel": "Abbrechen",
+      "historyBack": "Zurück",
+      "historyForward": "Vorwärts"
     },
     "subagentTab": {
       "bar": "Sub-Agent von <link>{parent}</link> · {type} · schreibgeschützt",

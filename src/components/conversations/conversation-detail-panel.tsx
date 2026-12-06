@@ -319,6 +319,9 @@ import { SubagentTabHeader } from "@/components/subagent-tab/subagent-tab-header
 import { SubagentTabView } from "@/components/subagent-tab/subagent-tab-view"
 import { SessionDetailsDialog } from "./session-details-dialog"
 import { TalkDock } from "@/components/talk-voice/talk-dock"
+import { TabSwipeLayer } from "./tab-swipe-layer"
+import { useTabSwipe } from "./use-tab-swipe"
+import { TAB_VIEW_ATTRIBUTE } from "@/lib/tab-history-step"
 import {
   registerTalkSendAdapter,
   spokenSender,
@@ -5053,6 +5056,8 @@ export function ConversationDetailPanel() {
   // The panel's context menu wraps the transcript, so a touch long-press that
   // selects text would also open it — modal, over the selection's copy bubble.
   const panelMenu = useTouchSelectionMenuGuard(groupContainerRef)
+  // Two fingers sideways over a tab's content: back / forward in that tab.
+  useTabSwipe(groupContainerRef, !hasNoTabs)
 
   // Scroll each TILED group's selected tab into view when the selection (or
   // the group's tiled-ness) changes — the signature string keeps the effect
@@ -5153,6 +5158,7 @@ export function ConversationDetailPanel() {
         // the layout read its observer would otherwise force per mutation.
         data-tile-scroll-item=""
         data-split-pane={paneSlot ?? undefined}
+        {...{ [TAB_VIEW_ATTRIBUTE]: tab.id }}
         style={
           canTileG
             ? { order: indexInGroup }
@@ -5468,6 +5474,7 @@ export function ConversationDetailPanel() {
         </ContextMenu>
       </div>
       <TabDragGhost />
+      <TabSwipeLayer />
       {activeSessionSummary && (
         <SessionDetailsDialog
           open={detailsOpen}

@@ -58,3 +58,25 @@ describe("the mouse's back and forward buttons", () => {
     expect(heard).toBe(2)
   })
 })
+
+describe("what the side buttons do", () => {
+  it("is the spaces by default, the tab or nothing once chosen, kept on this device", async () => {
+    const {
+      readMouseNavButtonsMode,
+      writeMouseNavButtonsMode,
+      readSpaceMouseButtons,
+    } = await import("./mouse-buttons")
+    localStorage.clear()
+    expect(readMouseNavButtonsMode()).toBe("space")
+    writeMouseNavButtonsMode("tab")
+    expect(readMouseNavButtonsMode()).toBe("tab")
+    expect(readSpaceMouseButtons()).toBe(true)
+    writeMouseNavButtonsMode("off")
+    expect(readSpaceMouseButtons()).toBe(false)
+    // What an earlier build stored still reads the same.
+    localStorage.setItem("codeg-space-mouse-buttons", "on")
+    expect(readMouseNavButtonsMode()).toBe("space")
+    writeMouseNavButtonsMode("space")
+    expect(localStorage.getItem("codeg-space-mouse-buttons")).toBeNull()
+  })
+})

@@ -635,6 +635,14 @@
         "title": "上一個會話",
         "description": "開啟側邊欄中目前會話上方的會話"
       },
+      "tab_history_back": {
+        "title": "上一頁",
+        "description": "顯示此分頁先前顯示的工作階段；在瀏覽器分頁中為上一頁"
+      },
+      "tab_history_forward": {
+        "title": "下一頁",
+        "description": "顯示此分頁返回前的工作階段；在瀏覽器分頁中為下一頁"
+      },
       "switch_tab_1": {
         "title": "切換到第 1 個標籤",
         "description": "跳到第 1 個會話或檔案標籤"
@@ -715,14 +723,6 @@
         "title": "上一個空間",
         "description": "將視窗切換到上一個空間"
       },
-      "next_space_alt": {
-        "title": "下一個空間（第二按鍵）",
-        "description": "同樣切換到下一個空間。Logi Options+ 等滑鼠軟體可能會為前進鍵送出此按鍵"
-      },
-      "prev_space_alt": {
-        "title": "上一個空間（第二按鍵）",
-        "description": "同樣切換到上一個空間。Logi Options+ 等滑鼠軟體可能會為返回鍵送出此按鍵"
-      },
       "send_message": {
         "title": "傳送訊息",
         "description": "在輸入框中傳送目前的訊息"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "滑鼠返回與前進鍵",
-      "description": "滑鼠側鍵切換到上一個與下一個空間。在內建瀏覽器頁面上，它們仍會在該頁面的歷史記錄中返回與前進。"
+      "description": "滑鼠側鍵的作用。在內建瀏覽器頁面上，它們仍在該頁面的歷史記錄中上一頁和下一頁。",
+      "modes": {
+        "space": "切換空間",
+        "tab": "在分頁中上一頁和下一頁",
+        "off": "關閉"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "關閉此視窗？",
       "closeWindowUnsentMessage": "新分頁中有尚未傳送的訊息。此視窗關閉後不會再恢復，這則訊息將會遺失。",
       "closeWindowUnsentConfirm": "關閉視窗",
-      "closeWindowUnsentCancel": "取消"
+      "closeWindowUnsentCancel": "取消",
+      "historyBack": "上一頁",
+      "historyForward": "下一頁"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> 的子代理 · {type} · 唯讀",

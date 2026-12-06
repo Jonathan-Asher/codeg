@@ -3,12 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const h = vi.hoisted(() => ({
   step: vi.fn(() => true),
+  tabStep: vi.fn(() => true),
   setNative: vi.fn(async () => false),
   handler: null as null | ((payload: unknown) => void),
 }))
 
 vi.mock("@/lib/space-swipe/controller", () => ({
   requestSpaceStep: h.step,
+}))
+vi.mock("@/lib/tab-history-step", () => ({
+  stepTabHistory: h.tabStep,
 }))
 vi.mock("@/lib/space-swipe/native", () => ({
   SPACE_NAV_BUTTON_EVENT: "space-gesture://button",
@@ -24,11 +28,12 @@ vi.mock("@/lib/space-swipe/native", () => ({
 import { useSpaceMouseButtons } from "./use-space-mouse-buttons"
 import {
   SPACE_NAV_PASSTHROUGH_ATTRIBUTE,
+  writeMouseNavButtonsMode,
   writeSpaceMouseButtons,
 } from "@/lib/space-swipe/mouse-buttons"
 
-function Host() {
-  useSpaceMouseButtons(true)
+function Host({ spaces = true }: { spaces?: boolean }) {
+  useSpaceMouseButtons(spaces)
   return (
     <div>
       <button id="plain">x</button>
@@ -58,6 +63,7 @@ function press(target: Element, button: number) {
 beforeEach(() => {
   localStorage.clear()
   h.step.mockClear()
+  h.tabStep.mockClear()
   h.setNative.mockClear()
 })
 
@@ -123,5 +129,39 @@ describe("the mouse's side buttons", () => {
     expect(down.defaultPrevented).toBe(false)
     h.handler?.({ window: "main", button: 3, x: 1, y: 1 })
     expect(h.step).not.toHaveBeenCalled()
+  })
+})
+
+describe("the side buttons given to the tab", () => {
+  it("go back and forward in the tab under the pointer, not the space", () => {
+    writeMouseNavButtonsMode("tab")
+    render(<Host />)
+    const plain = document.getElementById("plain")!
+    const { down } = press(plain, 3)
+    expect(h.tabStep).toHaveBeenCalledWith(-1, expect.any(Object))
+    expect(h.step).not.toHaveBeenCalled()
+    expect(down.defaultPrevented).toBe(true)
+    document.elementFromPoint = vi.fn(() => plain)
+    h.handler?.({ window: "main", button: 4, x: 7, y: 9 })
+    expect(h.tabStep).toHaveBeenLastCalledWith(1, { x: 7, y: 9 })
+  })
+
+  it("work without spaces, which the space switch needs", () => {
+    render(<Host spaces={false} />)
+    expect(h.setNative).toHaveBeenLastCalledWith(false)
+    const { down } = press(document.getElementById("plain")!, 3)
+    expect(down.defaultPrevented).toBe(false)
+    writeMouseNavButtonsMode("tab")
+    expect(h.setNative).toHaveBeenLastCalledWith(true)
+    press(document.getElementById("plain")!, 3)
+    expect(h.tabStep).toHaveBeenCalledTimes(1)
+    expect(h.step).not.toHaveBeenCalled()
+  })
+
+  it("still leave a browser page its own buttons", () => {
+    writeMouseNavButtonsMode("tab")
+    render(<Host />)
+    press(document.getElementById("page")!, 3)
+    expect(h.tabStep).not.toHaveBeenCalled()
   })
 })

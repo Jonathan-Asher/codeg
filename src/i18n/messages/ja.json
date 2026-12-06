@@ -635,6 +635,14 @@
         "title": "前の会話",
         "description": "サイドバーで現在の会話の上にある会話を開く"
       },
+      "tab_history_back": {
+        "title": "戻る",
+        "description": "このタブが前に表示していたセッションを表示します。ブラウザタブでは前のページ"
+      },
+      "tab_history_forward": {
+        "title": "進む",
+        "description": "このタブが戻る前のセッションを表示します。ブラウザタブでは次のページ"
+      },
       "switch_tab_1": {
         "title": "タブ 1 に切り替え",
         "description": "1 番目の会話またはファイルタブに移動"
@@ -715,14 +723,6 @@
         "title": "前のスペース",
         "description": "ウィンドウを前のスペースに切り替え"
       },
-      "next_space_alt": {
-        "title": "次のスペース（2つ目のキー）",
-        "description": "次のスペースにも切り替えます。Logi Options+ などのマウスソフトが進むボタンにこのキーを送ることがあります"
-      },
-      "prev_space_alt": {
-        "title": "前のスペース（2つ目のキー）",
-        "description": "前のスペースにも切り替えます。Logi Options+ などのマウスソフトが戻るボタンにこのキーを送ることがあります"
-      },
       "send_message": {
         "title": "メッセージを送信",
         "description": "入力欄のメッセージを送信する"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "マウスの戻る・進むボタン",
-      "description": "マウスのサイドボタンで前と次のスペースに切り替えます。内蔵ブラウザのページ上では、そのページの履歴を戻る・進むのままです。"
+      "description": "マウスのサイドボタンの動作。内蔵ブラウザのページ上では、そのページの履歴を戻る・進むのままです。",
+      "modes": {
+        "space": "スペースを切り替え",
+        "tab": "タブ内で戻る・進む",
+        "off": "オフ"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "このウィンドウを閉じますか？",
       "closeWindowUnsentMessage": "新しいタブに未送信のメッセージがあります。このウィンドウは閉じると元に戻らないため、メッセージは失われます。",
       "closeWindowUnsentConfirm": "ウィンドウを閉じる",
-      "closeWindowUnsentCancel": "キャンセル"
+      "closeWindowUnsentCancel": "キャンセル",
+      "historyBack": "戻る",
+      "historyForward": "進む"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> のサブエージェント · {type} · 読み取り専用",

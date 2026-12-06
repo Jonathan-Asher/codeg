@@ -635,6 +635,14 @@
         "title": "Previous Session",
         "description": "Open the session above the current one in the sidebar"
       },
+      "tab_history_back": {
+        "title": "Back",
+        "description": "Show the session this tab showed before; in a browser tab, the previous page"
+      },
+      "tab_history_forward": {
+        "title": "Forward",
+        "description": "Show the session this tab went back from; in a browser tab, the next page"
+      },
       "switch_tab_1": {
         "title": "Switch to Tab 1",
         "description": "Jump to conversation or file tab 1"
@@ -715,14 +723,6 @@
         "title": "Previous Space",
         "description": "Switch the window to the previous space"
       },
-      "next_space_alt": {
-        "title": "Next Space (Second Key)",
-        "description": "Also switches to the next space. Mouse software such as Logi Options+ may send it for the forward button"
-      },
-      "prev_space_alt": {
-        "title": "Previous Space (Second Key)",
-        "description": "Also switches to the previous space. Mouse software such as Logi Options+ may send it for the back button"
-      },
       "send_message": {
         "title": "Send Message",
         "description": "Send the current message in the input box"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "Mouse back and forward buttons",
-      "description": "The side buttons of a mouse switch to the previous and next space. Over a built-in browser page they keep going back and forward in its history."
+      "description": "What the side buttons of a mouse do. Over a built-in browser page they keep going back and forward in its history.",
+      "modes": {
+        "space": "Switch space",
+        "tab": "Go back and forward in the tab",
+        "off": "Off"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "Close this window?",
       "closeWindowUnsentMessage": "The New tab has a message you haven't sent. This window doesn't come back once it's closed, so the message will be lost.",
       "closeWindowUnsentConfirm": "Close Window",
-      "closeWindowUnsentCancel": "Cancel"
+      "closeWindowUnsentCancel": "Cancel",
+      "historyBack": "Back",
+      "historyForward": "Forward"
     },
     "subagentTab": {
       "bar": "Sub-agent of <link>{parent}</link> · {type} · read-only",

@@ -11,7 +11,9 @@
  * browser page or a preview (an iframe, anything marked
  * `data-space-nav-passthrough`), they are left to it: its history is theirs.
  *
- * On by default; Settings › Shortcuts turns them off (this device).
+ * On by default; Settings › Shortcuts can give them to the tab instead (back
+ * and forward through the sessions it showed, `lib/tab-history`) or turn them
+ * off (this device).
  */
 
 /** `MouseEvent.button` of the back button. */
@@ -19,8 +21,18 @@ export const MOUSE_BACK_BUTTON = 3
 /** `MouseEvent.button` of the forward button. */
 export const MOUSE_FORWARD_BUTTON = 4
 
-/** Where the switch is kept: absent or "on" is on, "off" is off. */
+/** Where the choice is kept: absent or "on" is the spaces, "tab" the tab's
+ *  back and forward, "off" nothing. */
 export const SPACE_MOUSE_BUTTONS_KEY = "codeg-space-mouse-buttons"
+
+/** What the side buttons do. */
+export type MouseNavButtonsMode = "space" | "tab" | "off"
+
+export const MOUSE_NAV_BUTTONS_MODES: readonly MouseNavButtonsMode[] = [
+  "space",
+  "tab",
+  "off",
+]
 /** Dispatched on `window` when it changes in this window. */
 export const SPACE_MOUSE_BUTTONS_EVENT = "codeg:space-mouse-buttons"
 
@@ -35,24 +47,35 @@ export function spaceStepForMouseButton(button: number): 1 | -1 | null {
   return null
 }
 
-export function readSpaceMouseButtons(): boolean {
+export function readMouseNavButtonsMode(): MouseNavButtonsMode {
   try {
-    return localStorage.getItem(SPACE_MOUSE_BUTTONS_KEY) !== "off"
+    const stored = localStorage.getItem(SPACE_MOUSE_BUTTONS_KEY)
+    return stored === "off" ? "off" : stored === "tab" ? "tab" : "space"
   } catch {
-    return true
+    return "space"
   }
 }
 
-export function writeSpaceMouseButtons(enabled: boolean): void {
+export function writeMouseNavButtonsMode(mode: MouseNavButtonsMode): void {
   try {
-    if (enabled) localStorage.removeItem(SPACE_MOUSE_BUTTONS_KEY)
-    else localStorage.setItem(SPACE_MOUSE_BUTTONS_KEY, "off")
+    if (mode === "space") localStorage.removeItem(SPACE_MOUSE_BUTTONS_KEY)
+    else localStorage.setItem(SPACE_MOUSE_BUTTONS_KEY, mode)
   } catch {
     /* this window still follows the change below */
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(SPACE_MOUSE_BUTTONS_EVENT))
   }
+}
+
+/** Whether the side buttons do anything (switch spaces or step the tab). */
+export function readSpaceMouseButtons(): boolean {
+  return readMouseNavButtonsMode() !== "off"
+}
+
+/** On: switch spaces (the default); off: nothing. */
+export function writeSpaceMouseButtons(enabled: boolean): void {
+  writeMouseNavButtonsMode(enabled ? "space" : "off")
 }
 
 /** Whether a press on `target` belongs to what is under it: a frame, a

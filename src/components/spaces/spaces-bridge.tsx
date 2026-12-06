@@ -5,8 +5,9 @@
  * keeps it current (`spaces://changed`, and again after a reconnect), claims
  * the space the window opened on, leaves a space that was deleted, paints the
  * window with the space's color, and answers ⌃1–9, the next / previous
- * space keys (⌘⌥← / ⌘⌥→, ⌘[ / ⌘]) and the mouse's back / forward buttons,
- * the last two with the space transition. Renders nothing.
+ * space keys (⌘⌥← / ⌘⌥→) and the mouse's back / forward buttons (unless
+ * Settings gives them to the tab), the last two with the space transition.
+ * Renders nothing.
  *
  * Against a server without spaces the list never arrives (`supported` false)
  * and none of the rest happens: the window is what it always was.
@@ -147,7 +148,7 @@ export function SpacesBridge() {
     return () => setSpaceIndexSwitchHandler(null)
   }, [supported, t])
 
-  // ── ⌘⌥← / ⌘⌥→, ⌘[ / ⌘] ─────────────────────────────────────────────────
+  // ── ⌘⌥← / ⌘⌥→ ─────────────────────────────────────────────────────────────
   useEffect(() => {
     if (supported !== true) return
     setSpaceStepHandler((delta) => requestSpaceStep(delta, { wrap: true }))

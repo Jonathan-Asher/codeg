@@ -635,6 +635,14 @@
         "title": "이전 세션",
         "description": "사이드바에서 현재 세션 위의 세션 열기"
       },
+      "tab_history_back": {
+        "title": "뒤로",
+        "description": "이 탭이 이전에 표시하던 세션을 표시합니다. 브라우저 탭에서는 이전 페이지"
+      },
+      "tab_history_forward": {
+        "title": "앞으로",
+        "description": "이 탭이 뒤로 가기 전의 세션을 표시합니다. 브라우저 탭에서는 다음 페이지"
+      },
       "switch_tab_1": {
         "title": "1번 탭으로 이동",
         "description": "1번째 대화 또는 파일 탭으로 이동"
@@ -715,14 +723,6 @@
         "title": "이전 스페이스",
         "description": "창을 이전 스페이스로 전환"
       },
-      "next_space_alt": {
-        "title": "다음 스페이스 (두 번째 키)",
-        "description": "다음 스페이스로도 전환합니다. Logi Options+ 같은 마우스 소프트웨어가 앞으로 버튼에 이 키를 보낼 수 있습니다"
-      },
-      "prev_space_alt": {
-        "title": "이전 스페이스 (두 번째 키)",
-        "description": "이전 스페이스로도 전환합니다. Logi Options+ 같은 마우스 소프트웨어가 뒤로 버튼에 이 키를 보낼 수 있습니다"
-      },
       "send_message": {
         "title": "메시지 보내기",
         "description": "입력창에서 현재 메시지를 전송"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "마우스 뒤로/앞으로 버튼",
-      "description": "마우스 측면 버튼으로 이전 및 다음 스페이스로 전환합니다. 내장 브라우저 페이지 위에서는 그 페이지의 기록에서 계속 뒤로/앞으로 이동합니다."
+      "description": "마우스 측면 버튼의 동작입니다. 내장 브라우저 페이지 위에서는 해당 페이지의 기록에서 뒤로 및 앞으로 이동합니다.",
+      "modes": {
+        "space": "스페이스 전환",
+        "tab": "탭에서 뒤로 및 앞으로",
+        "off": "끄기"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "이 창을 닫을까요?",
       "closeWindowUnsentMessage": "새 탭에 보내지 않은 메시지가 있습니다. 이 창은 닫으면 다시 열리지 않으므로 메시지가 사라집니다.",
       "closeWindowUnsentConfirm": "창 닫기",
-      "closeWindowUnsentCancel": "취소"
+      "closeWindowUnsentCancel": "취소",
+      "historyBack": "뒤로",
+      "historyForward": "앞으로"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link>의 하위 에이전트 · {type} · 읽기 전용",

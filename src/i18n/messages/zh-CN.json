@@ -635,6 +635,14 @@
         "title": "上一个会话",
         "description": "打开侧边栏中当前会话上方的会话"
       },
+      "tab_history_back": {
+        "title": "后退",
+        "description": "显示此标签页之前显示的会话；在浏览器标签页中为上一页"
+      },
+      "tab_history_forward": {
+        "title": "前进",
+        "description": "显示此标签页后退前的会话；在浏览器标签页中为下一页"
+      },
       "switch_tab_1": {
         "title": "切换到第 1 个标签",
         "description": "跳转到第 1 个会话或文件标签"
@@ -715,14 +723,6 @@
         "title": "上一个空间",
         "description": "将窗口切换到上一个空间"
       },
-      "next_space_alt": {
-        "title": "下一个空间（第二按键）",
-        "description": "同样切换到下一个空间。Logi Options+ 等鼠标软件可能会为前进键发送此按键"
-      },
-      "prev_space_alt": {
-        "title": "上一个空间（第二按键）",
-        "description": "同样切换到上一个空间。Logi Options+ 等鼠标软件可能会为后退键发送此按键"
-      },
       "send_message": {
         "title": "发送消息",
         "description": "在输入框中发送当前消息"
@@ -798,7 +798,12 @@
     },
     "mouseButtons": {
       "title": "鼠标后退和前进键",
-      "description": "鼠标侧键切换到上一个和下一个空间。在内置浏览器页面上，它们仍在该页面的历史记录中后退和前进。"
+      "description": "鼠标侧键的作用。在内置浏览器页面上，它们仍在该页面的历史记录中后退和前进。",
+      "modes": {
+        "space": "切换空间",
+        "tab": "在标签页中后退和前进",
+        "off": "关闭"
+      }
     }
   },
   "SkillsSettings": {
@@ -3334,7 +3339,9 @@
       "closeWindowUnsentTitle": "关闭此窗口？",
       "closeWindowUnsentMessage": "新标签页中有尚未发送的消息。此窗口关闭后不会再恢复，这条消息将会丢失。",
       "closeWindowUnsentConfirm": "关闭窗口",
-      "closeWindowUnsentCancel": "取消"
+      "closeWindowUnsentCancel": "取消",
+      "historyBack": "后退",
+      "historyForward": "前进"
     },
     "subagentTab": {
       "bar": "<link>{parent}</link> 的子代理 · {type} · 只读",

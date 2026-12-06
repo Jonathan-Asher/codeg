@@ -44,6 +44,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { TabWindowMenuItems } from "./tab-window-menu"
+import { TabHistoryMenuItems } from "./tab-history-menu"
 import {
   TabSelectionMenuItems,
   type TabSelectionMenu,
@@ -365,6 +366,15 @@ export const TabItem = memo(function TabItem({
     splitPartner && focusedPane === "second"
       ? splitPartner.conversationId
       : conversationId
+  // The same pane's back / forward: a session's tab has them, a draft or a
+  // sub-agent's thread not.
+  const menuHistoryTab =
+    splitPartner && focusedPane === "second" ? splitPartner : tab
+  const menuHistoryTabId =
+    menuHistoryTab.kind === "conversation" &&
+    menuHistoryTab.conversationId != null
+      ? menuHistoryTab.id
+      : null
 
   // The tab-group items of the menu.
   // A new group asks for its name in place: the menu must not hand focus
@@ -663,6 +673,14 @@ export const TabItem = memo(function TabItem({
             />
           ) : (
             <>
+              {/* Back / forward through the sessions the tab (the pane with
+              the focus, for a split tab) showed before. */}
+              {menuHistoryTabId != null && (
+                <>
+                  <TabHistoryMenuItems tabId={menuHistoryTabId} />
+                  <ContextMenuSeparator />
+                </>
+              )}
               {onSetAnchored && (
                 <ContextMenuItem
                   data-tab-pin-toggle

@@ -55,6 +55,8 @@ export type ShortcutActionId =
   | "prev_tab"
   | "next_session"
   | "prev_session"
+  | "tab_history_back"
+  | "tab_history_forward"
   | "switch_tab_1"
   | "switch_tab_2"
   | "switch_tab_3"
@@ -75,8 +77,6 @@ export type ShortcutActionId =
   | "switch_space_9"
   | "next_space"
   | "prev_space"
-  | "next_space_alt"
-  | "prev_space_alt"
   | "send_message"
   | "newline_in_message"
   | "save_to_prompts"
@@ -182,6 +182,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   {
     id: "prev_session",
   },
+  { id: "tab_history_back" },
+  { id: "tab_history_forward" },
   { id: "switch_tab_1" },
   { id: "switch_tab_2" },
   { id: "switch_tab_3" },
@@ -202,8 +204,6 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: "switch_space_9" },
   { id: "next_space" },
   { id: "prev_space" },
-  { id: "next_space_alt" },
-  { id: "prev_space_alt" },
   {
     id: "send_message",
   },
@@ -267,6 +267,8 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   prev_tab: "workspace",
   next_session: "workspace",
   prev_session: "workspace",
+  tab_history_back: "workspace",
+  tab_history_forward: "workspace",
   switch_tab_1: "workspace",
   switch_tab_2: "workspace",
   switch_tab_3: "workspace",
@@ -287,8 +289,6 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   switch_space_9: "workspace",
   next_space: "workspace",
   prev_space: "workspace",
-  next_space_alt: "workspace",
-  prev_space_alt: "workspace",
   send_message: "composer",
   newline_in_message: "composer",
   save_to_prompts: "composer",
@@ -490,13 +490,14 @@ export const NUMBERED_SPACE_ACTION_IDS = [
 
 type NumberedSpaceActionId = (typeof NUMBERED_SPACE_ACTION_IDS)[number]
 
-/** The second next / previous space keys, which depend on the platform. */
-type BracketSpaceActionId = "next_space_alt" | "prev_space_alt"
+/** Back / forward in the tab in front, which depend on the platform. */
+type TabHistoryActionId = "tab_history_back" | "tab_history_forward"
 
-/** Every default but the space keys, which depend on the platform. */
+/** Every default but the space and the back / forward keys, which depend on
+ *  the platform. */
 type SharedDefaults = Omit<
   ShortcutSettings,
-  NumberedSpaceActionId | BracketSpaceActionId
+  NumberedSpaceActionId | TabHistoryActionId
 >
 
 const SHARED_DEFAULT_SHORTCUTS: SharedDefaults = {
@@ -608,31 +609,36 @@ function spaceDefaultShortcuts(
 }
 
 /**
- * ⌘[ / ⌘] for the previous / next space too, on macOS: the back / forward of
+ * Back / forward in the tab in front (the session it showed before, a
+ * browser tab's previous page): ⌘[ / ⌘] on macOS, the back / forward of
  * Safari and Finder, and what mouse software (Logi Options+) sends for a
- * mouse's back and forward buttons in an app it has no profile for. Nothing
- * else in the workspace takes them; the code editor's indent / outdent keeps
- * them while it has focus (it claims the key first). Unassigned elsewhere:
- * Ctrl+[ is Escape in a terminal.
+ * mouse's side buttons in an app it has no profile for. Nothing else in the
+ * workspace takes them; the code editor's indent / outdent keeps them while it
+ * has focus (it claims the key first). Elsewhere Ctrl+[ is Escape in a
+ * terminal, so they are Alt+← / Alt+→, a browser's back and forward there;
+ * pressed in the terminal they stay the shell's (`tabHistoryStepFromEvent`).
  */
-function bracketSpaceDefaultShortcuts(
+function tabHistoryDefaultShortcuts(
   mac: boolean
-): Record<BracketSpaceActionId, string> {
+): Record<TabHistoryActionId, string> {
   return mac
-    ? { next_space_alt: "mod+]", prev_space_alt: "mod+[" }
-    : { next_space_alt: "", prev_space_alt: "" }
+    ? { tab_history_back: "mod+[", tab_history_forward: "mod+]" }
+    : {
+        tab_history_back: "alt+arrowleft",
+        tab_history_forward: "alt+arrowright",
+      }
 }
 
 const MAC_DEFAULT_SHORTCUTS: ShortcutSettings = {
   ...SHARED_DEFAULT_SHORTCUTS,
   ...spaceDefaultShortcuts(true),
-  ...bracketSpaceDefaultShortcuts(true),
+  ...tabHistoryDefaultShortcuts(true),
 }
 
 const OTHER_DEFAULT_SHORTCUTS: ShortcutSettings = {
   ...SHARED_DEFAULT_SHORTCUTS,
   ...spaceDefaultShortcuts(false),
-  ...bracketSpaceDefaultShortcuts(false),
+  ...tabHistoryDefaultShortcuts(false),
 }
 
 /** The defaults on macOS (`mac`) or on Windows and Linux. */
@@ -1366,6 +1372,34 @@ export function isTerminalCtrlPress(
     event.target instanceof Element &&
     event.target.closest('[data-terminal-panel-region="true"]') !== null
   )
+}
+
+/**
+ * The back (-1) or forward (1) step in the tab in front that a key press asks
+ * for (`tab_history_back` / `tab_history_forward`), or null. Left alone when
+ * something focused already took the press — the code editor's indent and
+ * outdent on ⌘] / ⌘[ — and, for a chord that holds Alt or Ctrl, when it was
+ * typed into the terminal: Alt+← and Ctrl+[ mean something to the shell.
+ */
+export function tabHistoryStepFromEvent(
+  event: ShortcutEventLike & Pick<KeyboardEvent, "defaultPrevented" | "target">,
+  shortcuts: Pick<ShortcutSettings, "tab_history_back" | "tab_history_forward">
+): -1 | 1 | null {
+  if (event.defaultPrevented) return null
+  const direction = matchShortcutEvent(event, shortcuts.tab_history_back)
+    ? -1
+    : matchShortcutEvent(event, shortcuts.tab_history_forward)
+      ? 1
+      : null
+  if (direction == null) return null
+  if (
+    (event.altKey || event.ctrlKey) &&
+    event.target instanceof Element &&
+    event.target.closest('[data-terminal-panel-region="true"]') !== null
+  ) {
+    return null
+  }
+  return direction
 }
 
 /**

@@ -2638,6 +2638,7 @@ mod tauri_app {
                 workspace_windows::set_workspace_window_space,
                 workspace_windows::resolve_tab_drop,
                 crate::space_gestures::set_space_swipe_region,
+                crate::space_gestures::set_tab_swipe_region,
                 crate::space_gestures::set_space_mouse_buttons,
                 remote_proxy_commands::remote_http_call,
                 remote_proxy_commands::remote_cache_forge_image,
