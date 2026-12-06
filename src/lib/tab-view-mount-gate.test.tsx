@@ -28,15 +28,20 @@ function Panel({
   tabs,
   shown,
   ready = true,
+  parked = [],
 }: {
   tabs: string[]
   shown: string[]
   ready?: boolean
+  parked?: string[]
 }) {
-  const mounted = useTabViewMountFilter(tabs, new Set(shown), ready)
+  const mounted = useTabViewMountFilter(tabs, new Set(shown), ready, parked)
+  // As the detail panel does: every view under its tab id, in one stable
+  // order, live or parked.
+  const all = [...new Set([...tabs, ...parked])].sort()
   return (
     <>
-      {tabs.map((id) => (
+      {all.map((id) => (
         <div key={id}>{mounted.has(id) ? <View id={id} /> : null}</div>
       ))}
     </>
@@ -144,5 +149,55 @@ describe("views of a tab set the window moved to", () => {
     expect(mountedNow(container)).toEqual(["p"])
     act(() => vi.advanceTimersByTime(DEFERRED_VIEW_FIRST_DELAY_MS))
     expect(mountedNow(container)).toEqual(["p", "q"])
+  })
+})
+
+describe("views of a set the window left (parked)", () => {
+  it("stay mounted while parked, and are there at once when it comes back", () => {
+    const { container, rerender } = render(
+      <Panel tabs={["a", "b"]} shown={["a"]} />
+    )
+    expect(mountedNow(container)).toEqual(["a", "b"])
+    // To another set: a and b parked, x and y arriving (one step, as
+    // `reloadTabSet` takes it).
+    act(() => {
+      deferHiddenTabViews()
+      rerender(<Panel tabs={["x", "y"]} shown={["x"]} parked={["a", "b"]} />)
+    })
+    expect(mountedNow(container)).toEqual(["a", "b", "x"])
+    act(() => vi.advanceTimersByTime(DEFERRED_VIEW_FIRST_DELAY_MS + 100))
+    expect(mountedNow(container)).toEqual(["a", "b", "x", "y"])
+    // Back: a and b were mounted all along, nothing held back or remounted.
+    act(() => {
+      deferHiddenTabViews()
+      rerender(<Panel tabs={["a", "b"]} shown={["a"]} parked={["x", "y"]} />)
+    })
+    expect(mountedNow(container)).toEqual(["a", "b", "x", "y"])
+    expect(unmounts).toEqual([])
+    expect(mounts.filter((id) => id === "a" || id === "b")).toEqual(["a", "b"])
+  })
+
+  it("never mount for the first time while parked", () => {
+    act(() => deferHiddenTabViews())
+    const { container, rerender } = render(
+      <Panel tabs={["a", "b"]} shown={["a"]} />
+    )
+    expect(mountedNow(container)).toEqual(["a"])
+    // Left before b's view came: b stays unmounted while parked.
+    act(() => {
+      deferHiddenTabViews()
+      rerender(<Panel tabs={["x"]} shown={["x"]} parked={["a", "b"]} />)
+    })
+    act(() => vi.advanceTimersByTime(DEFERRED_VIEW_FIRST_DELAY_MS * 4))
+    expect(mountedNow(container)).toEqual(["a", "x"])
+  })
+
+  it("go when they are no longer parked (evicted)", () => {
+    const { container, rerender } = render(<Panel tabs={["a"]} shown={["a"]} />)
+    rerender(<Panel tabs={["x"]} shown={["x"]} parked={["a"]} />)
+    expect(mountedNow(container)).toEqual(["a", "x"])
+    rerender(<Panel tabs={["x"]} shown={["x"]} />)
+    expect(mountedNow(container)).toEqual(["x"])
+    expect(unmounts).toEqual(["a"])
   })
 })

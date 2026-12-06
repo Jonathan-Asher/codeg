@@ -11,8 +11,11 @@ import { windowTabsKey } from "@/lib/tab-set-backend"
 import {
   cachedTabSet,
   fetchTabSet,
+  forgetCachedTabSet,
   noteServerTabSet,
+  pruneCachedSpaces,
 } from "@/lib/tab-set-cache"
+import { parkedTabRow, useParkedTabViews } from "./parked-tab-views-store"
 import {
   __resetTabViewMountGateForTests,
   useTabViewMountGate,
@@ -473,5 +476,124 @@ describe("a deleted space", () => {
     reloadTabSet({ kind: "default" }, { remember: false })
     // What the window last showed of it is not kept: only the server's read.
     expect(cachedTabSet(space(3))).toEqual({ version: 2, items: [opened(5)] })
+  })
+})
+
+describe("the views of a set left (parked)", () => {
+  const parkedKeys = () =>
+    useParkedTabViews.getState().sets.map((set) => set.key)
+  const parkedIds = (key: string) =>
+    useParkedTabViews
+      .getState()
+      .sets.find((set) => set.key === key)
+      ?.views.map((view) => view.tab.id) ?? null
+
+  async function onSpaceThree() {
+    serverSpaces({
+      3: {
+        version: 2,
+        items: [opened(5), opened(6, { is_active: true, position: 1 })],
+      },
+      4: { version: 7, items: [opened(9, { is_active: true })] },
+      5: { version: 1, items: [opened(11, { is_active: true })] },
+    })
+    onTabSet(space(3))
+    await hydrate()
+    await fetchTabSet(space(4))
+    await fetchTabSet(space(5))
+  }
+
+  it("are kept as the window leaves, the tab in front first", async () => {
+    await onSpaceThree()
+    reloadTabSet(space(4))
+    expect(parkedKeys()).toEqual(["s3"])
+    expect(parkedIds("s3")).toEqual([id(6), id(5)])
+  })
+
+  it("come back with the very rows the views hold, in the step of the switch", async () => {
+    await onSpaceThree()
+    const before = store().tabs
+    reloadTabSet(space(4))
+    // Parked: the row reads as the object the view was given.
+    expect(parkedTabRow(id(6))).toBe(before[1])
+    reloadTabSet(space(3))
+    expect(parkedKeys()).toEqual(["s4"])
+    expect(store().tabs[0]).toBe(before[0])
+    expect(store().tabs[1]).toBe(before[1])
+    expect(store().activeTabId).toBe(id(6))
+  })
+
+  it("a session started here as a draft keeps its runtime key", async () => {
+    await onSpaceThree()
+    useTabStore.setState({
+      rawTabs: store().rawTabs.map((tab) =>
+        tab.id === id(5) ? { ...tab, runtimeConversationId: -42 } : tab
+      ),
+    })
+    useTabStore.setState({ tabs: store().rawTabs })
+    reloadTabSet(space(4))
+    // The server changed the row meanwhile (unpinned it): a new row, with
+    // the key the view is still on.
+    noteServerTabSet(space(3), 3, [
+      opened(5, { is_pinned: false }),
+      opened(6, { is_active: true, position: 1 }),
+    ])
+    reloadTabSet(space(3))
+    const row = store().rawTabs.find((tab) => tab.id === id(5))
+    expect(row?.isPinned).toBe(false)
+    expect(row?.runtimeConversationId).toBe(-42)
+  })
+
+  it("the space arriving at is never the one that makes room", async () => {
+    await onSpaceThree()
+    const three = store().tabs
+    reloadTabSet(space(4)) // parked: s3
+    reloadTabSet(space(5)) // parked: s4, s3
+    expect(parkedKeys()).toEqual(["s4", "s3"])
+    reloadTabSet(space(3)) // s5 left, s3 back: s4 stays
+    expect(parkedKeys()).toEqual(["s5", "s4"])
+    // Taken back, not made room with: its views (their rows) are the same.
+    expect(store().tabs).toEqual(three)
+    expect(store().tabs[1]).toBe(three[1])
+    reloadTabSet(space(4)) // s3 left, s4 back: s5 stays
+    expect(parkedKeys()).toEqual(["s3", "s5"])
+  })
+
+  it("a session closed elsewhere while its space is left goes", async () => {
+    await onSpaceThree()
+    reloadTabSet(space(4))
+    noteServerTabSet(space(3), 5, [opened(6, { is_active: true })])
+    expect(parkedIds("s3")).toEqual([id(6)])
+  })
+
+  it("a deleted space's views go, and those of a space no longer listed", async () => {
+    await onSpaceThree()
+    reloadTabSet(space(4))
+    reloadTabSet(space(5))
+    forgetCachedTabSet(space(4))
+    expect(parkedKeys()).toEqual(["s3"])
+    pruneCachedSpaces([4, 5])
+    expect(parkedKeys()).toEqual([])
+  })
+
+  it("a set that is gone (left without a flush) is not parked", async () => {
+    await onSpaceThree()
+    reloadTabSet(space(4), { remember: false })
+    expect(parkedKeys()).toEqual([])
+  })
+
+  it("leave the saves alone: the set on screen saves only its own tabs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await onSpaceThree()
+    reloadTabSet(space(4))
+    saveSpace.mockClear()
+    store().openTab(1, 12, "claude_code", true, "Session 12")
+    store().runSaveEffect()
+    await vi.advanceTimersByTimeAsync(1000)
+    await settle()
+    const call = lastSave()
+    expect(call?.[0]).toBe(4)
+    const saved = (call?.[1] as OpenedTab[]).map((t) => t.conversation_id)
+    expect(saved).toEqual([9, 12])
   })
 })
