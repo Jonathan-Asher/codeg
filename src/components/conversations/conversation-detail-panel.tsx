@@ -237,6 +237,7 @@ import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import { useTabViewMountFilter } from "@/lib/tab-view-mount-gate"
 import { useHiddenTintPins } from "@/hooks/use-hidden-tint-pins"
 import {
+  parkedFrontTabIds,
   parkedTabRow,
   parkedViewsBeside,
   useParkedTabViews,
@@ -5122,10 +5123,11 @@ export function ConversationDetailPanel() {
     tabsHydrated,
     parkedTabIds
   )
-  // A parked view's session stays connected like an open tab's: the idle
-  // sweep leaves it alone and the keepalive touches it.
-  const heldParkedKey = parkedTabIds
-    .filter((id) => mountedViews.has(id))
+  // The session in front of each parked set stays connected like an open
+  // tab's (the idle sweep leaves it, the keepalive touches it), so coming back
+  // finds it ready; the others are swept when idle, as nothing shows them.
+  const heldParkedKey = parkedFrontTabIds(parkedSets)
+    .filter((id) => parkedById.has(id) && mountedViews.has(id))
     .sort()
     .join("\n")
   useEffect(() => {

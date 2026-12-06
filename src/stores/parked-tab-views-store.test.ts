@@ -8,6 +8,7 @@ import {
   forgetParkedTabSet,
   keepParkedSessionsOf,
   parkTabSet,
+  parkedFrontTabIds,
   parkedTabRow,
   parkedViewsBeside,
   pruneParkedTabSets,
@@ -112,6 +113,13 @@ describe("taking a set back", () => {
     const parked = unparkTabSet("s1")
     expect(parked?.views[0].tab).toBe(a)
     expect(keys()).toEqual([])
+  })
+
+  it("names each set's tab in front, the session kept connected", () => {
+    const [a, b, c] = [tab(1), tab(2), tab(3)]
+    parkTabSet("s1", [a, b], b.id, shell)
+    parkTabSet("s2", [c], null, shell)
+    expect(parkedFrontTabIds(sets())).toEqual([c.id, b.id])
   })
 
   it("reads a parked tab's row as the very object parked", () => {

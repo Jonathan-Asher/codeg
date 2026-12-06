@@ -20,8 +20,11 @@
  * after it was left. A parked view that goes (evicted, its tab closed on the
  * server meanwhile, its space deleted or shown by another window) unmounts as
  * a closed tab's does: its connection is released and its transcript kept in
- * the recently-left cache. While parked, a view's connection is held like an
- * open tab's (the panel registers the parked keys as live surfaces).
+ * the recently-left cache. While parked, the session of each set's tab in
+ * front — what shows first on coming back — is held like an open tab's (the
+ * panel registers it as a live surface); the other parked sessions are let go
+ * by the idle sweep like any session nothing shows, which bounds the agents
+ * kept running for spaces not on screen.
  *
  * Only views that were mounted stay mounted: the panel ignores a parked tab
  * whose view had not mounted yet (a hidden tab still held back by the mount
@@ -247,6 +250,12 @@ export function parkedViewsBeside(
     }
   }
   return out
+}
+
+/** Each parked set's tab in front (its first view): the one shown first when
+ *  the window comes back to it. */
+export function parkedFrontTabIds(sets: readonly ParkedTabSet[]): string[] {
+  return sets.flatMap((set) => (set.views[0] ? [set.views[0].tab.id] : []))
 }
 
 /** The row of a parked tab (the most recently left set's), or null. The
