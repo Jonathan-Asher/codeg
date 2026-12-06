@@ -3,7 +3,9 @@
 import type { ComponentProps } from "react"
 
 import { Button } from "@/components/ui/button"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
+import { useWindowIdle } from "@/hooks/use-window-idle"
 import { CHAT_TEXT_SCOPE_CLASS } from "@/lib/chat-text-scale"
 import { cn } from "@/lib/utils"
 import { ArrowDownIcon, DownloadIcon } from "lucide-react"
@@ -260,24 +262,34 @@ export type MessageThreadProps = ComponentProps<typeof StickToBottom>
 export const MessageThread = ({
   className,
   children,
+  resize = "smooth",
   ...props
-}: MessageThreadProps) => (
-  <StickToBottom
-    className={cn("relative flex-1 overflow-y-hidden", className)}
-    initial="instant"
-    resize="smooth"
-    role="log"
-    {...props}
-  >
-    {(context) => (
-      <>
-        <StickThroughViewportResize />
-        <EscapeLockOnUserScroll />
-        {typeof children === "function" ? children(context) : children}
-      </>
-    )}
-  </StickToBottom>
-)
+}: MessageThreadProps) => {
+  // A transcript in a background tab, or in a window the user is not in,
+  // follows its stream without the eased scroll: the spring runs a frame loop
+  // for every resize, so a streaming reply nobody is watching kept one going
+  // for the whole turn. It still lands at the bottom, so the tab comes
+  // forward where it would have been.
+  const offscreen = useOverlayHostHidden()
+  const windowIdle = useWindowIdle()
+  return (
+    <StickToBottom
+      className={cn("relative flex-1 overflow-y-hidden", className)}
+      initial="instant"
+      resize={offscreen || windowIdle ? "instant" : resize}
+      role="log"
+      {...props}
+    >
+      {(context) => (
+        <>
+          <StickThroughViewportResize />
+          <EscapeLockOnUserScroll />
+          {typeof children === "function" ? children(context) : children}
+        </>
+      )}
+    </StickToBottom>
+  )
+}
 
 export type MessageThreadContentProps = ComponentProps<
   typeof StickToBottom.Content

@@ -3330,6 +3330,30 @@
   visibility: hidden !important;
 }
 
+/* Endless decorative motion stops where nobody sees it: in a kept-mounted
+   subtree (a background tab, the workspace under a full-page route) and in a
+   window that is not in front of the user (`data-window-idle`, see
+   lib/window-idle.ts). A hidden element still animates — `visibility` stops
+   its painting, not its clock — and every running one keeps the engine
+   producing a frame every 16 ms; a non-composited one (the shimmer's
+   background-position, the flow's conic angle) also repaints each of them.
+   Paused, not removed: each resumes where it stopped when the subtree or the
+   window comes back. Only the infinite ones — a finite animation may have
+   something waiting on its end. */
+:is(.conversation-tab-hidden, [data-window-idle])
+  :is(
+    .animate-spin,
+    .animate-pulse,
+    .animate-ping,
+    .activity-shimmer,
+    .forge-progress,
+    [class*="browser-loading_"],
+    [class*="canvas-breathe_"]
+  ),
+:is(.conversation-tab-hidden, [data-window-idle]) .codeg-composer-flow::before {
+  animation-play-state: paused !important;
+}
+
 .select-none {
   -webkit-user-select: none;
   -moz-user-select: none;

@@ -21,6 +21,8 @@ import {
 } from "@/lib/codex-visualize"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { useChatMotion } from "@/hooks/use-chat-motion"
+import { useWindowIdle } from "@/hooks/use-window-idle"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { JsonRenderScope } from "@/components/ai-elements/json-render-pre"
 import { ActivityTimeline } from "./activity/activity-timeline"
 import type { ActivityFoot } from "./activity/timeline-foot"
@@ -177,7 +179,13 @@ function MarkdownText({
   live?: boolean
 }) {
   const motion = useChatMotion()
-  const fade = live && isStreaming && motion
+  // A reply written in a background tab, or in a window the user is not in,
+  // doesn't fade in: each character it wraps is a transition of its own, and
+  // a few hundred of them run at once while a reply streams. It fades again
+  // from the first characters after the tab or the window comes back.
+  const offscreen = useOverlayHostHidden()
+  const windowIdle = useWindowIdle()
+  const fade = live && isStreaming && motion && !offscreen && !windowIdle
   const armed = useFadeArmed(fade)
   return (
     <div
