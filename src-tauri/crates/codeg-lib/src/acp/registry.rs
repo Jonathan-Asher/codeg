@@ -4027,12 +4027,17 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //
             // The pin itself — what a managed Install or Upgrade fetches —
             // stays at 0.81.1 in this fork. Both of the fork's machines run
-            // codeg's own adapter build (0.102.0-codeg.N or 0.109.0-codeg.N,
-            // ACP protocol v1, with `_codeg/side_question`,
-            // `_codeg/prompt_suggestion` and `CODEG_EXTRA_MODELS`), installed
+            // codeg's own adapter build (0.115.0-codeg.N, ACP protocol v1,
+            // with `_codeg/side_question` and `CODEG_EXTRA_MODELS`), installed
             // globally and launched from the PATH ahead of this package
             // (`resolve_npx_command`). A newer pin would offer an upgrade over
-            // that build and replace it. The notes above remain the record of
+            // that build and replace it. The earlier builds (0.102.0-codeg.N,
+            // 0.109.0-codeg.N) also sent `_codeg/prompt_suggestion`;
+            // 0.115.0-codeg.1 dropped it, and codeg reads the prediction from
+            // upstream's AIR route (`session_info_update._meta
+            // .promptSuggestions`, see `acp::prompt_suggestions`) — the
+            // channel it falls back to whenever the adapter does not
+            // advertise its own. The notes above remain the record of
             // each release codeg was checked against; upstream v0.52.0 moves
             // its own pin to 0.115.0, which this fork does not take. What
             // those notes adopt from newer releases (rewind, per-model effort

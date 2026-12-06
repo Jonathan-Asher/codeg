@@ -6,8 +6,9 @@
 //! tool calls and the session's spend. The detail is a function of those files
 //! alone, so it can be kept and reused for as long as they have not changed:
 //!
-//! * **Unchanged** (same size, mtime and inode; same sub-agent files): the
-//!   cached detail is returned as is. Cost: a few `stat`s.
+//! * **Unchanged** (same size, mtime and inode; same sub-agent files; the
+//!   same `rewind.json`): the cached detail is returned as is. Cost: a few
+//!   `stat`s.
 //! * **Only sub-agent files changed** (a background agent still running): the
 //!   sub-agent spend is taken back out of the cached detail and redone,
 //!   reading only the sub-agent files whose stamp moved. The transcript is not
@@ -19,8 +20,9 @@
 //!   copy of that state.
 //! * **Anything else** — truncated, rewritten, replaced by another file (a
 //!   fork's copy lives at another path, so it is parsed on its own), a
-//!   sub-agent file an already-fed record read has changed, or no kept state:
-//!   a full parse, exactly as before.
+//!   sub-agent file an already-fed record read has changed, a rewind marker
+//!   (`<session>/rewind.json`, see `claude_rewind`) written or removed since,
+//!   or no kept state: a full parse, exactly as before.
 //!
 //! ## What is kept, and how much of it
 //!
@@ -301,6 +303,12 @@ struct ClaudeCacheState {
     memo: Arc<SubagentMemo>,
     view: Option<View>,
     resume: Option<Resume>,
+    /// The prompt `rewind.json` named as dropped when the transcript was last
+    /// parsed whole. claude-agent-acp writes the marker the moment it rewinds,
+    /// before anything reaches the transcript (the edited prompt follows it,
+    /// or — when that prompt fails — never does), so an unchanged transcript
+    /// does not mean an unchanged detail: the marker hides the dropped prompt.
+    rewind_drop: Option<String>,
 }
 
 impl ClaudeCacheState {
@@ -310,6 +318,7 @@ impl ClaudeCacheState {
             + self.memo.bytes()
             + (self.listing.len() + self.fed_reads.len()) * 160
             + self.conversation_id.capacity()
+            + self.rewind_drop.as_ref().map_or(0, String::capacity)
     }
 }
 
@@ -487,6 +496,12 @@ fn serve(
     let Some(mut state) = previous else {
         return full(None, false, ctx, &listing_now);
     };
+    // A rewind marker written or removed since the last whole parse changes
+    // what the transcript shows without changing a byte of it. A rewind is
+    // the session in use, so it is parsed whole as one seen changing.
+    if crate::parsers::claude_rewind::pending_rewind_drop(ctx.path) != state.rewind_drop {
+        return full(Some(state), true, ctx, &listing_now);
+    }
     let reusable = state.conversation_id == ctx.conversation_id
         && fed_reads_unchanged(&state.fed_reads, &listing_now);
     if !reusable {
@@ -629,6 +644,7 @@ fn full(
         memo: parsed.memo,
         view: None,
         resume: None,
+        rewind_drop: parsed.acc.rewind_drop.clone(),
     };
     let consumed = parsed.consumed;
     let resume = Resume {

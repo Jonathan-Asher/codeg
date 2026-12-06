@@ -995,6 +995,64 @@ fn rewritten_truncated_or_replaced_transcripts_are_parsed_whole() {
     }
 }
 
+/// claude-agent-acp writes `<session>/rewind.json` the moment it rewinds;
+/// the edited prompt reaches the transcript only after it, or never when that
+/// prompt fails. The marker alone hides the dropped prompt, so an unchanged
+/// transcript is no longer an unchanged detail — nor is it once the adapter
+/// removes the marker again.
+#[test]
+fn a_rewind_marker_changes_the_detail_without_a_transcript_change() {
+    const AT: &str = "2026-11-24T23:37:59.000Z";
+    let user = |uuid: &str, parent: Option<&str>, text: &str| {
+        json!({"type": "user", "uuid": uuid, "parentUuid": parent, "timestamp": AT,
+               "sessionId": SESSION, "message": {"role": "user", "content": text}})
+        .to_string()
+    };
+    let assistant = |uuid: &str, parent: &str, text: &str| {
+        json!({"type": "assistant", "uuid": uuid, "parentUuid": parent, "timestamp": AT,
+               "sessionId": SESSION,
+               "message": {"id": format!("msg_{uuid}"), "role": "assistant",
+                           "model": "claude-sonnet-5-5",
+                           "content": [{"type": "text", "text": text}]}})
+        .to_string()
+    };
+    let mut session = Session::new();
+    session.write(&joined(&[
+        user("u1", None, "first question"),
+        assistant("a1", "u1", "answer one"),
+        user("u2", Some("a1"), "second question"),
+        assistant("a2", "u2", "answer two"),
+    ]));
+    session.check("before the rewind");
+    assert_eq!(session.serve(&|_| 0).0.turns.len(), 4);
+
+    let marker = session.path.with_extension("").join("rewind.json");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let dropped = r#"{"resumeSessionAt":"a1","droppedPromptUuid":"u2"}"#;
+    std::fs::write(&marker, dropped).unwrap();
+    assert_eq!(session.check("marker written"), Route::Full);
+    assert_eq!(session.serve(&|_| 0).0.turns.len(), 2);
+    let unchanged = session.expected_unchanged(&|_| 0);
+    assert_eq!(session.check("marker as it was"), unchanged);
+
+    // The edited prompt follows, beside the dropped one (already left out, so
+    // the appended lines may be fed on their own).
+    session.append(&joined(&[
+        user("u3", Some("a1"), "edited question"),
+        assistant("a3", "u3", "answer three"),
+    ]));
+    session.check("edited prompt appended");
+    assert_eq!(session.serve(&|_| 0).0.turns.len(), 4);
+
+    // A later resume showed the cut: the adapter removes the marker, and the
+    // replacement prompt alone keeps the old branch out.
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(session.check("marker removed"), Route::Full);
+    let turns = session.serve(&|_| 0).0.turns;
+    assert_eq!(turns.len(), 4);
+    assert_eq!(turns[2].agent_message_id.as_deref(), Some("u3"));
+}
+
 #[test]
 fn a_rewrite_in_the_middle_or_an_mtime_going_back_is_parsed_whole() {
     let mut gen = Gen::bulky(41);

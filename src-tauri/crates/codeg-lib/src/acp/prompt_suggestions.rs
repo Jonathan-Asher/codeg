@@ -1,12 +1,12 @@
 //! Prompt suggestions: the prompt Claude Code (or Codex) expects the user to
 //! send next, predicted after each turn.
 //!
-//! codeg's own claude-agent-acp build publishes the prediction as the
-//! `_codeg/prompt_suggestion` notification (`{sessionId, suggestion}`, where
-//! `null` clears it) about three seconds after a turn ends, and advertises the
-//! notification as `agentCapabilities._meta.codeg.promptSuggestions`. Claude
-//! Code sends none after a session's first turn, in plan mode, after an API
-//! error or at the usage limit. The connection turns each one into
+//! claude-agent-acp (0.92.0+) and codex-acp (2.5.0+) send the prediction to
+//! an AIR client as `session_info_update._meta.promptSuggestions`
+//! (`{suggestions: [{text}]}`, emptied when the next prompt spends it) about
+//! three seconds after a turn ends. Claude Code sends none after a session's
+//! first turn, in plan mode, after an API error or at the usage limit. The
+//! connection turns each one into
 //! [`AcpEvent::PromptSuggestion`](crate::acp::types::AcpEvent), the session
 //! state keeps the latest so a client that attaches later gets it from the
 //! snapshot, and the composer shows it as ghost text that Tab accepts.
@@ -27,10 +27,14 @@
 //! (`connection::apply_codex_prompt_suggestion_policy`). A change therefore
 //! reaches a session the next time it connects.
 //!
-//! Upstream claude-agent-acp (0.92.0+) and codex-acp (2.5.0+) also send the
-//! prediction as `session_info_update._meta.promptSuggestions`; the connection
-//! turns that into the same event, except for a connection whose adapter
-//! advertised the `_codeg/prompt_suggestion` channel, which is read instead.
+//! codeg's own claude-agent-acp builds 0.102.0-codeg.N and 0.109.0-codeg.N
+//! also published each prediction as the `_codeg/prompt_suggestion`
+//! notification (`{sessionId, suggestion}`, where `null` clears it) and
+//! advertised it as `agentCapabilities._meta.codeg.promptSuggestions`; a
+//! connection whose adapter advertises that channel reads it instead of the
+//! AIR route, so one prediction is one suggestion. 0.115.0-codeg.1 dropped
+//! the channel: codeg reads the AIR route from it, like from any upstream
+//! release.
 //!
 //! Three counters in `app_metadata` record how the feature is used: the
 //! predictions that arrived, the ones a client showed, and the ones the user
@@ -49,7 +53,8 @@ use crate::app_error::AppCommandError;
 use crate::db::service::app_metadata_service;
 use crate::models::AgentType;
 
-/// The notification claude-agent-acp (codeg's build) sends a prediction on.
+/// The notification codeg's claude-agent-acp builds before 0.115.0-codeg.1
+/// sent a prediction on (see the module docs).
 pub const PROMPT_SUGGESTION_METHOD: &str = "_codeg/prompt_suggestion";
 
 /// `app_metadata` key of [`PromptSuggestionSettings`]. Per data directory, like

@@ -29713,9 +29713,9 @@ async fn maybe_emit_ext_notification(
         }
     };
 
-    // codeg's own claude-agent-acp: the prompt Claude Code predicts next. It
-    // lands a few seconds after a turn ends, so it reaches the idle loop as
-    // often as this one.
+    // codeg's own claude-agent-acp builds before 0.115.0-codeg.1: the prompt
+    // Claude Code predicts next. It lands a few seconds after a turn ends, so
+    // it reaches the idle loop as often as this one.
     if notification.method() == crate::acp::prompt_suggestions::PROMPT_SUGGESTION_METHOD {
         match crate::acp::prompt_suggestions::parse_notification(&notification.params) {
             Some(text) => {
@@ -32355,10 +32355,10 @@ async fn emit_conversation_update(
             // the turn's response (both predict once the turn has ended), and
             // its clear at the start of the next prompt.
             //
-            // codeg's own claude-agent-acp publishes each prediction as
-            // `_codeg/prompt_suggestion` too; once it advertised that channel
-            // (`CodegExtensions`), only that one is read, so one prediction is
-            // one suggestion.
+            // codeg's own claude-agent-acp builds before 0.115.0-codeg.1
+            // published each prediction as `_codeg/prompt_suggestion` too;
+            // once an adapter advertised that channel (`CodegExtensions`),
+            // only that one is read, so one prediction is one suggestion.
             if let Some(text) = prompt_suggestion_update(agent_type, info.meta.as_ref()) {
                 let (codeg_channel, offered, conversation_id) = {
                     let s = state.read().await;
