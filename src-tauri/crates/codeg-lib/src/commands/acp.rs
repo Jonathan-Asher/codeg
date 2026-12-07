@@ -6855,7 +6855,9 @@ pub(crate) fn pi_project_trust_launch_block(
 /// it would hand the caller an empty environment, which would point the
 /// browser-free sign-in at the default `~/.gemini` rather than the relocated
 /// `GEMINI_HOME` a session uses.
-async fn antigravity_runtime_env(db: &AppDatabase) -> Result<BTreeMap<String, String>, AcpError> {
+pub(crate) async fn antigravity_runtime_env(
+    db: &AppDatabase,
+) -> Result<BTreeMap<String, String>, AcpError> {
     let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;

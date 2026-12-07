@@ -4,6 +4,12 @@
 //!   Refresh. Asking starts Grok for a moment, so an answer is reused for
 //!   [`GROK_TTL`] and only one ask runs at a time; the status bar never asks,
 //!   it shows the newest answer from the report.
+//! * **Google Antigravity** is asked too ([`super::antigravity`]): its CLI's
+//!   own `usage` command, run once when the page opens and then at most every
+//!   [`ANTIGRAVITY_TTL`] — never on a timer. An Antigravity session's
+//!   composer reads the same cached answer ([`get_antigravity_quota_core`]).
+//! * **Mistral** (through Pi) is estimated ([`super::mistral`]): the month's
+//!   Mistral calls in Pi's own logs, priced, against the plan's credits.
 //! * **Every other agent** codeg ran lately reports no limits anywhere codeg
 //!   may read them (Pi's provider keys, Gemini CLI, OpenCode, …). Each gets a
 //!   row saying so, with what codeg itself counted from its session logs, so
@@ -15,7 +21,9 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use super::antigravity::{self, AntigravityQuotaRead, AntigravityReadState};
 use super::grok::{self, GrokReadError};
+use super::mistral::{self, MistralPlanRead, MistralPlanSettings};
 use super::{now_secs, observe_grok_snapshot, PlanUsageSnapshot};
 use crate::app_error::AppCommandError;
 use crate::db::service::agent_setting_service;
@@ -26,6 +34,12 @@ use crate::web::event_bridge::EventEmitter;
 
 /// How long a Grok answer is reused before the page asks again.
 const GROK_TTL: Duration = Duration::from_secs(120);
+/// How long an Antigravity answer with numbers stands: asking is a start of
+/// the whole CLI, and the limits move in hours. Refresh doesn't shorten it.
+pub(crate) const ANTIGRAVITY_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long an Antigravity answer without numbers stands (not signed in, a
+/// failure): a sign-in or a fix should show up soon.
+pub(crate) const ANTIGRAVITY_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// The window the unreported agents' token counts cover.
 const UNREPORTED_DAYS: i64 = 30;
 /// The recent part of it.
@@ -83,6 +97,8 @@ pub struct UnreportedAgentUsage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderUsageReport {
     pub grok: GrokUsageRead,
+    pub antigravity: AntigravityQuotaRead,
+    pub mistral: MistralPlanRead,
     pub unreported: Vec<UnreportedAgentUsage>,
 }
 
@@ -207,6 +223,110 @@ async fn grok_read(
     read
 }
 
+// ─── Antigravity ────────────────────────────────────────────────────────
+
+static ANTIGRAVITY_CACHE: std::sync::Mutex<Option<(Instant, AntigravityQuotaRead)>> =
+    std::sync::Mutex::new(None);
+/// One ask at a time: the page and a session opening together ask once.
+static ANTIGRAVITY_ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Whether a caller may start the CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AntigravityAsk {
+    /// Only the last answer, however old; never start the CLI.
+    CachedOnly,
+    /// The last answer while it stands, else a new ask.
+    IfStale,
+}
+
+/// How long `read` stands before an ask may replace it.
+pub(crate) fn antigravity_stands_for(read: &AntigravityQuotaRead) -> Duration {
+    if read.state == AntigravityReadState::Ok {
+        ANTIGRAVITY_TTL
+    } else {
+        ANTIGRAVITY_RETRY_AFTER
+    }
+}
+
+/// Whether to start the CLI, given the last answer and its age.
+pub(crate) fn antigravity_should_ask(
+    cached: Option<(Duration, &AntigravityQuotaRead)>,
+    ask: AntigravityAsk,
+) -> bool {
+    match (ask, cached) {
+        (AntigravityAsk::CachedOnly, _) => false,
+        (AntigravityAsk::IfStale, None) => true,
+        (AntigravityAsk::IfStale, Some((age, read))) => age >= antigravity_stands_for(read),
+    }
+}
+
+fn cached_antigravity() -> Option<(Duration, AntigravityQuotaRead)> {
+    ANTIGRAVITY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .map(|(at, read)| (at.elapsed(), read.clone()))
+}
+
+/// One ask of the CLI a session would launch, with a session's environment.
+async fn ask_antigravity_now(db: &AppDatabase) -> AntigravityQuotaRead {
+    let checked_at = now_secs();
+    let meta = crate::acp::registry::get_agent_meta(AgentType::Antigravity);
+    let cmd = match meta.distribution {
+        crate::acp::registry::AgentDistribution::Binary { cmd, .. }
+        | crate::acp::registry::AgentDistribution::System { cmd, .. } => cmd,
+        _ => "agy",
+    };
+    let program =
+        match crate::commands::acp::resolve_launchable_binary_for(AgentType::Antigravity, cmd) {
+            Ok(Some(program)) => program,
+            _ => {
+                return AntigravityQuotaRead::without_numbers(
+                    AntigravityReadState::NotInstalled,
+                    None,
+                    checked_at,
+                )
+            }
+        };
+    let runtime_env = match crate::commands::acp::antigravity_runtime_env(db).await {
+        Ok(env) => env,
+        Err(e) => {
+            return AntigravityQuotaRead::without_numbers(
+                AntigravityReadState::Failed,
+                Some(e.to_string()),
+                checked_at,
+            )
+        }
+    };
+    let env = crate::acp::connection::antigravity_launch_env(&runtime_env);
+    let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+    let run = antigravity::run_usage(&program, &env, &cwd).await;
+    antigravity::read_run(&run, checked_at)
+}
+
+/// Antigravity's read under `ask`'s rule. `None` only for
+/// [`AntigravityAsk::CachedOnly`] before any ask.
+pub(crate) async fn antigravity_read(
+    db: &AppDatabase,
+    ask: AntigravityAsk,
+) -> Option<AntigravityQuotaRead> {
+    let cached = cached_antigravity();
+    if !antigravity_should_ask(cached.as_ref().map(|(age, r)| (*age, r)), ask) {
+        return cached.map(|(_, read)| read);
+    }
+    let _asking = ANTIGRAVITY_ASKING.lock().await;
+    // Whoever held the lock may have just asked.
+    let cached = cached_antigravity();
+    if !antigravity_should_ask(cached.as_ref().map(|(age, r)| (*age, r)), ask) {
+        return cached.map(|(_, read)| read);
+    }
+    let read = ask_antigravity_now(db).await;
+    *ANTIGRAVITY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((Instant::now(), read.clone()));
+    Some(read)
+}
+
 /// The rows for agents with no limits to read: every agent with turn facts
 /// in the window except the ones the page reads, largest first.
 pub(crate) fn unreported_rows(
@@ -235,16 +355,64 @@ pub async fn get_provider_usage_core(
     force: bool,
 ) -> Result<ProviderUsageReport, AppCommandError> {
     let now = Utc::now();
-    let (grok, rows) = tokio::join!(
+    let (grok, antigravity, mistral, rows) = tokio::join!(
         grok_read(db, data_dir, emitter, force),
+        antigravity_read(db, AntigravityAsk::IfStale),
+        mistral::mistral_read(db, force),
         accounts_service::agent_recent_usage(
             &db.conn,
             now - chrono::Duration::days(UNREPORTED_DAYS),
             now - chrono::Duration::days(UNREPORTED_RECENT_DAYS),
         )
     );
-    let unreported = unreported_rows(rows.map_err(AppCommandError::from)?);
-    Ok(ProviderUsageReport { grok, unreported })
+    let mut antigravity = antigravity.unwrap_or_else(|| {
+        AntigravityQuotaRead::without_numbers(AntigravityReadState::Failed, None, now_secs())
+    });
+    antigravity.agent_enabled =
+        agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.enabled);
+    let mut unreported = unreported_rows(rows.map_err(AppCommandError::from)?);
+    // Antigravity has its own card once its CLI is here.
+    if antigravity.state != AntigravityReadState::NotInstalled {
+        unreported.retain(|row| row.agent_type != "antigravity");
+    }
+    Ok(ProviderUsageReport {
+        grok,
+        antigravity,
+        mistral,
+        unreported,
+    })
+}
+
+/// Antigravity's last answer for a session's composer: `ask` lets it start
+/// the CLI when that answer no longer stands ([`ANTIGRAVITY_TTL`]); without
+/// it nothing is started. `None` before any ask.
+pub async fn get_antigravity_quota_core(
+    db: &AppDatabase,
+    ask: bool,
+) -> Option<AntigravityQuotaRead> {
+    antigravity_read(
+        db,
+        if ask {
+            AntigravityAsk::IfStale
+        } else {
+            AntigravityAsk::CachedOnly
+        },
+    )
+    .await
+}
+
+/// Save the Mistral plan's credits and billing day, and count again.
+pub async fn set_mistral_plan_settings_core(
+    db: &AppDatabase,
+    settings: MistralPlanSettings,
+) -> Result<MistralPlanRead, AppCommandError> {
+    mistral::save_settings(db, settings).await?;
+    mistral::forget_cached();
+    Ok(mistral::mistral_read(db, false).await)
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -267,6 +435,24 @@ pub async fn get_provider_usage(
         force.unwrap_or(false),
     )
     .await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn get_antigravity_quota(
+    db: tauri::State<'_, AppDatabase>,
+    ask: Option<bool>,
+) -> Result<Option<AntigravityQuotaRead>, AppCommandError> {
+    Ok(get_antigravity_quota_core(&db, ask.unwrap_or(false)).await)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn set_mistral_plan_settings(
+    db: tauri::State<'_, AppDatabase>,
+    settings: MistralPlanSettings,
+) -> Result<MistralPlanRead, AppCommandError> {
+    set_mistral_plan_settings_core(&db, settings).await
 }
 
 #[cfg(test)]
@@ -381,8 +567,23 @@ mod tests {
             3,
         )
         .unwrap();
-        let value = serde_json::to_value(ProviderUsageReport {
+        let start = Utc::now();
+        let mut value = serde_json::to_value(ProviderUsageReport {
             grok: grok_read_of(Ok(snapshot), 3),
+            antigravity: AntigravityQuotaRead::without_numbers(
+                AntigravityReadState::NotSignedIn,
+                Some("Please sign in".into()),
+                3,
+            ),
+            mistral: mistral::summarize(
+                &[],
+                MistralPlanSettings::default(),
+                false,
+                start - chrono::Duration::days(60),
+                start - chrono::Duration::days(30),
+                start,
+                3,
+            ),
             unreported: vec![UnreportedAgentUsage {
                 agent_type: "pi".into(),
                 tokens_7d: 1,
@@ -392,6 +593,22 @@ mod tests {
             }],
         })
         .unwrap();
+        assert_eq!(
+            value["antigravity"],
+            serde_json::json!({
+                "state": "not_signed_in",
+                "message": "Please sign in",
+                "checked_at": 3,
+                "groups": [],
+                "raw_lines": [],
+                "command": "agy usage --output-format json",
+                "agent_enabled": false,
+            })
+        );
+        assert_eq!(value["mistral"]["status"], "ok");
+        let object = value.as_object_mut().unwrap();
+        object.remove("antigravity");
+        object.remove("mistral");
         assert_eq!(
             value,
             serde_json::json!({
@@ -425,5 +642,33 @@ mod tests {
                 }],
             })
         );
+    }
+
+    #[test]
+    fn antigravity_is_asked_at_most_every_ten_minutes() {
+        let ok = AntigravityQuotaRead::without_numbers(AntigravityReadState::Ok, None, 0);
+        let signed_out =
+            AntigravityQuotaRead::without_numbers(AntigravityReadState::NotSignedIn, None, 0);
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        use AntigravityAsk::*;
+        // Nothing yet: the page asks, a cached-only read doesn't.
+        assert!(antigravity_should_ask(None, IfStale));
+        assert!(!antigravity_should_ask(None, CachedOnly));
+        // An answer stands ten minutes, whoever asks.
+        assert!(!antigravity_should_ask(Some((minutes(9), &ok)), IfStale));
+        assert!(antigravity_should_ask(Some((minutes(10), &ok)), IfStale));
+        assert!(!antigravity_should_ask(
+            Some((minutes(60), &ok)),
+            CachedOnly
+        ));
+        // One without numbers is asked again after a minute.
+        assert!(!antigravity_should_ask(
+            Some((Duration::from_secs(30), &signed_out)),
+            IfStale
+        ));
+        assert!(antigravity_should_ask(
+            Some((minutes(1), &signed_out)),
+            IfStale
+        ));
     }
 }

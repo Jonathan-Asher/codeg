@@ -5,7 +5,12 @@ use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
-use crate::commands::plan_usage::providers::{get_provider_usage_core, ProviderUsageReport};
+use crate::commands::plan_usage::antigravity::AntigravityQuotaRead;
+use crate::commands::plan_usage::mistral::{MistralPlanRead, MistralPlanSettings};
+use crate::commands::plan_usage::providers::{
+    get_antigravity_quota_core, get_provider_usage_core, set_mistral_plan_settings_core,
+    ProviderUsageReport,
+};
 use crate::commands::plan_usage::{get_plan_usage_core, PlanUsageReport};
 
 #[derive(Deserialize, Default)]
@@ -37,6 +42,39 @@ pub async fn get_provider_usage(
     )
     .await
     .map(Json)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAntigravityQuotaParams {
+    /// May start the CLI when the last answer no longer stands.
+    #[serde(default)]
+    pub ask: Option<bool>,
+}
+
+/// Antigravity's last quota answer, for a session's composer.
+pub async fn get_antigravity_quota(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<GetAntigravityQuotaParams>,
+) -> Result<Json<Option<AntigravityQuotaRead>>, AppCommandError> {
+    Ok(Json(
+        get_antigravity_quota_core(&state.db, params.ask.unwrap_or(false)).await,
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct SetMistralPlanSettingsParams {
+    pub settings: MistralPlanSettings,
+}
+
+/// Save the Mistral plan's monthly credits and billing day.
+pub async fn set_mistral_plan_settings(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SetMistralPlanSettingsParams>,
+) -> Result<Json<MistralPlanRead>, AppCommandError> {
+    set_mistral_plan_settings_core(&state.db, params.settings)
+        .await
+        .map(Json)
 }
 
 // ─── Managing the account pool ──────────────────────────────────────────
