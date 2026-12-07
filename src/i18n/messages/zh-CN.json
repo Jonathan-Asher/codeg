@@ -12433,7 +12433,7 @@
     "menuLabel": "移到另一台电脑",
     "loadingServers": "正在加载已保存的服务器…",
     "loadServersFailed": "无法加载已保存的服务器",
-    "noServers": "还没有已保存的服务器（可在远端工作区中添加）",
+    "noServers": "还没有已保存的服务器（可在“打开远端工作区”中添加）",
     "blockUnsupported": "只有 Claude Code、Codex 和 Pi 的会话可以移到另一台电脑。",
     "blockNoSession": "该会话还没有智能体历史。",
     "title": "移到 {server}",

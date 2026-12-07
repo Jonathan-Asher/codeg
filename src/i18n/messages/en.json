@@ -12433,7 +12433,7 @@
     "menuLabel": "Move to another computer",
     "loadingServers": "Loading saved servers…",
     "loadServersFailed": "Couldn't load the saved servers",
-    "noServers": "No saved servers yet (add one under Remote workspace)",
+    "noServers": "No saved servers yet (add one under Open remote workspace)",
     "blockUnsupported": "Only Claude Code, Codex and Pi sessions can move to another computer.",
     "blockNoSession": "The session has no agent history yet.",
     "title": "Move to {server}",

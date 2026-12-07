@@ -12433,7 +12433,7 @@
     "menuLabel": "다른 컴퓨터로 옮기기",
     "loadingServers": "저장된 서버를 불러오는 중…",
     "loadServersFailed": "저장된 서버를 불러오지 못했습니다",
-    "noServers": "아직 저장된 서버가 없습니다(원격 워크스페이스에서 추가)",
+    "noServers": "아직 저장된 서버가 없습니다(원격 워크스페이스 열기에서 추가)",
     "blockUnsupported": "다른 컴퓨터로 옮길 수 있는 것은 Claude Code, Codex, Pi 세션뿐입니다.",
     "blockNoSession": "이 세션에는 아직 에이전트 기록이 없습니다.",
     "title": "{server}(으)로 옮기기",

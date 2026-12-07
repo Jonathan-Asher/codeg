@@ -12433,7 +12433,7 @@
     "menuLabel": "移到另一台電腦",
     "loadingServers": "正在載入已儲存的伺服器…",
     "loadServersFailed": "無法載入已儲存的伺服器",
-    "noServers": "尚無已儲存的伺服器（可在遠端工作區中新增）",
+    "noServers": "尚無已儲存的伺服器（可在「開啟遠端工作區」中新增）",
     "blockUnsupported": "只有 Claude Code、Codex 與 Pi 的工作階段可以移到另一台電腦。",
     "blockNoSession": "此工作階段尚無智能體歷史。",
     "title": "移到 {server}",
