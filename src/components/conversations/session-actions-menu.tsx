@@ -79,6 +79,7 @@ import { Input } from "@/components/ui/input"
 import { ConversationStatusDot } from "./conversation-status-dot"
 import { ContinueInAgentMenuItem } from "./continue-in-agent-menu-item"
 import { MoveToProjectDialog, canMoveToProject } from "./move-to-project-dialog"
+import { MoveToServerMenuItem } from "./move-to-server-menu"
 import { SessionDetailsDialog } from "./session-details-dialog"
 import {
   ConversationTagContextSubmenu,
@@ -234,6 +235,12 @@ export function SessionActionsMenuItems({
           goes on with its parent). */}
       {!isSubsession && (
         <ContinueInAgentMenuItem conversationId={conversation.id} item={Item} />
+      )}
+      {/* The session, its agent history and (when missing there) its folder
+          to another codeg server this desktop has saved; this window's own
+          sessions only. */}
+      {!isSubsession && (
+        <MoveToServerMenuItem conversation={conversation} item={Item} />
       )}
       {onTogglePin && (
         <Item onSelect={() => onTogglePin(conversation.id, !isPinned)}>

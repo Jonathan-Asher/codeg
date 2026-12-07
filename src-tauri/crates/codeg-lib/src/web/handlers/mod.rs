@@ -4,6 +4,7 @@ pub mod assistants;
 pub mod auto_resume;
 pub mod critical_sessions;
 pub mod session_move;
+pub mod session_transfer;
 pub mod talk;
 pub mod client_diagnostics;
 pub mod limit_continue;

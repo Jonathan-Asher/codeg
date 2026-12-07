@@ -14,6 +14,9 @@ pub mod limit_continue;
 pub mod push;
 #[cfg(feature = "tauri-runtime")]
 pub mod session_move;
+/// Moving a session to another computer (desktop commands).
+#[cfg(feature = "tauri-runtime")]
+pub mod session_transfer;
 /// "Continue in another agent": the handoff turn and the plain handoff
 /// (desktop commands).
 #[cfg(feature = "tauri-runtime")]

@@ -532,6 +532,33 @@ pub fn build_router_with_srn(
             "/move_conversation_to_folder",
             post(handlers::session_move::move_conversation_to_folder),
         )
+        // ─── Moving a session to another computer ───
+        //
+        // The source's plan and run (to this server's saved connections),
+        // and the target's probe and import. The import's body is the bundle
+        // itself, read as it streams in and held to the import's own limits
+        // (`session_transfer::target::import_limits`), so the default body
+        // limit is off for it.
+        .route(
+            "/plan_session_transfer",
+            post(handlers::session_transfer::plan_session_transfer),
+        )
+        .route(
+            "/run_session_transfer",
+            post(handlers::session_transfer::run_session_transfer),
+        )
+        .route(
+            "/get_session_move_records",
+            post(handlers::session_transfer::get_session_move_records),
+        )
+        .route(
+            "/session_import_probe",
+            post(handlers::session_transfer::session_import_probe),
+        )
+        .route(
+            "/session_import",
+            post(handlers::session_transfer::session_import).layer(DefaultBodyLimit::disable()),
+        )
         .route(
             "/continue_in_agent_handoff",
             post(handlers::continuation::continue_in_agent_handoff),

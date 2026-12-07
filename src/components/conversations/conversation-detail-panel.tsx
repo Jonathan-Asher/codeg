@@ -85,6 +85,11 @@ import {
   ContinuedInBanner,
   useContinuationLinks,
 } from "@/components/conversations/continuation-banners"
+import {
+  MovedFromBanner,
+  MovedToBanner,
+  useSessionMoveRecords,
+} from "@/components/conversations/session-move-banners"
 import { HistoryUnavailableView } from "@/components/conversations/history-unavailable-view"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import {
@@ -4251,17 +4256,34 @@ const ConversationTabView = memo(function ConversationTabView({
   const continuationLinks = useContinuationLinks(dbConversationId ?? null)
   const continuedFrom = continuationLinks.from
   const continuedInto = continuationLinks.into
+  // "Move to another computer": where this copy came from (at its start),
+  // and where it went (at the end of the copy left behind).
+  const moveRecords = useSessionMoveRecords(dbConversationId ?? null)
+  const movedFrom = moveRecords.movedFrom
+  const movedTo = moveRecords.movedTo
   const continuationHeader = useMemo(
     () =>
-      continuedFrom ? (
-        <ContinuedFromBanner conversation={continuedFrom} />
+      continuedFrom || movedFrom ? (
+        <>
+          {movedFrom ? <MovedFromBanner record={movedFrom} /> : null}
+          {continuedFrom ? (
+            <ContinuedFromBanner conversation={continuedFrom} />
+          ) : null}
+        </>
       ) : null,
-    [continuedFrom]
+    [continuedFrom, movedFrom]
   )
   const continuationFooter = useMemo(
     () =>
-      continuedInto ? <ContinuedInBanner conversation={continuedInto} /> : null,
-    [continuedInto]
+      continuedInto || movedTo ? (
+        <>
+          {continuedInto ? (
+            <ContinuedInBanner conversation={continuedInto} />
+          ) : null}
+          {movedTo ? <MovedToBanner record={movedTo} /> : null}
+        </>
+      ) : null,
+    [continuedInto, movedTo]
   )
 
   const messageListNode = (

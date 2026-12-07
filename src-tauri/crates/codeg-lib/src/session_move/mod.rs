@@ -541,7 +541,7 @@ pub async fn move_conversation_with(
 }
 
 /// Refuse a row that something is about to continue by itself.
-fn refuse_if_pending(
+pub(crate) fn refuse_if_pending(
     row: &conversation::Model,
     limit_continue_on: bool,
 ) -> Result<(), MoveRefusal> {
@@ -682,7 +682,7 @@ fn row_move(
 /// adapter's CLI, which outlives the adapter by a moment — so nothing writes
 /// its transcript once it moved. `false` when one still does at the close
 /// timeout.
-async fn wait_until_unregistered(env: &MoveEnv, session_id: &str) -> bool {
+pub(crate) async fn wait_until_unregistered(env: &MoveEnv, session_id: &str) -> bool {
     let sessions = crate::acp::outside_writer::launch_config_dir(&env.claude_runtime_env)
         .unwrap_or_else(|| env.claude.config_dir.clone())
         .join("sessions");

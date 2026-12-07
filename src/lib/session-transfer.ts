@@ -1,0 +1,218 @@
+/**
+ * "Move to another computer": a session goes to another codeg server the
+ * desktop has saved (a remote workspace), with its agent history and, when
+ * the folder is missing there, the folder. See `src-tauri/.../session_transfer`.
+ *
+ * The plan and the move run on THIS desktop's backend (it holds the saved
+ * servers and the session), so they go through the shell transport; the
+ * move records belong to whichever server a window shows.
+ */
+
+import { getShellTransport, getTransport } from "@/lib/transport"
+import type {
+  AgentType,
+  AppCommandError,
+  DbConversationSummary,
+} from "@/lib/types"
+
+/** The agents whose history can move. */
+export const MOVABLE_AGENTS: ReadonlySet<AgentType> = new Set<AgentType>([
+  "claude_code",
+  "codex",
+  "pi",
+])
+
+/** Above this, the dialog asks for a second confirmation (bytes). */
+export const CONFIRM_THRESHOLD_BYTES = 200 * 1024 * 1024
+
+export type HistoryRoot =
+  | "claude_project"
+  | "claude_file_history"
+  | "codex_sessions"
+  | "codex_archived"
+  | "pi_session"
+
+export interface TransferPlanFile {
+  root: HistoryRoot
+  path: string
+  size: number
+}
+
+/** What a folder copy carries (Rust `FolderScan`). */
+export interface FolderScan {
+  files: number
+  dirs: number
+  symlinks: number
+  bytes: number
+  /** Left out (dependencies, caches, build outputs): the first few. */
+  excluded: string[]
+  excludedCount: number
+  /** Could not be read, or not a file, folder or link. */
+  skipped: number
+}
+
+export type TargetFolderState =
+  | "missing"
+  | "exists"
+  | "not_a_directory"
+  | "unknown"
+
+/** The target's answer to the probe (Rust `ImportProbeResponse`). */
+export interface ImportProbeResponse {
+  version: number
+  instanceId?: string | null
+  instanceName?: string | null
+  home: string
+  targetFolder?: string | null
+  folderState: TargetFolderState
+  folderWritable: boolean
+  refusal?: string | null
+  existingConversationId?: number | null
+  historyExists: boolean
+  replaceAllowed: boolean
+  maxBundleBytes: number
+}
+
+/** What a move would do (Rust `TransferPlan`). */
+export interface TransferPlan {
+  conversationId: number
+  agentType: AgentType
+  serverName: string
+  connectionId: number | null
+  sourceFolder: string
+  sourceCwd: string
+  homeRelative: string | null
+  targetFolder: string | null
+  target: ImportProbeResponse | null
+  history: TransferPlanFile[]
+  historyBytes: number
+  copiesFolder: boolean
+  folder: FolderScan | null
+  totalBytes: number
+  confirmThresholdBytes: number
+  needsConfirm: boolean
+  duplicate: boolean
+  replaceAllowed: boolean
+  refusal: AppCommandError | null
+}
+
+/** The new conversation there (Rust `ImportResult`). */
+export interface ImportResult {
+  conversationId: number
+  folderId: number
+  folderPath: string
+  link?: string | null
+  instanceId?: string | null
+  instanceName?: string | null
+  replaced: boolean
+  historyFiles: number
+  folderCopied: boolean
+  bytes: number
+}
+
+/** A move that went through (Rust `TransferOutcome`). */
+export interface TransferOutcome {
+  conversationId: number
+  serverName: string
+  connectionId: number | null
+  target: ImportResult
+  /** `codeg://session/<id>?server=<instance>`: opens it in that server's window. */
+  link: string
+  archived: boolean
+}
+
+/** One side of a move (Rust `MoveRecord`). */
+export interface MoveRecord {
+  serverName?: string | null
+  instanceId?: string | null
+  conversationId?: number | null
+  link?: string | null
+  folderPath?: string | null
+  connectionId?: number | null
+  movedAt: string
+}
+
+export interface SessionMoveRecords {
+  movedTo: MoveRecord | null
+  movedFrom: MoveRecord | null
+}
+
+/** Why "Move to another computer" can't run on a session right now. */
+export type MoveToServerBlock =
+  /** Not Claude Code, Codex or Pi. */
+  | "unsupported_agent"
+  /** No agent history yet. */
+  | "no_session"
+
+/**
+ * Whether the menu offers the move for a session at all: a top-level
+ * project session (not a chat, not a sub-session).
+ */
+export function canOfferMoveToServer(
+  conversation: Pick<DbConversationSummary, "kind" | "parent_id"> | null
+): boolean {
+  return (
+    conversation != null &&
+    conversation.kind === "regular" &&
+    conversation.parent_id == null
+  )
+}
+
+/** Why the move can't run on `conversation`, or `null` when it can. */
+export function moveToServerBlock(
+  conversation: Pick<DbConversationSummary, "agent_type" | "external_id">
+): MoveToServerBlock | null {
+  if (!MOVABLE_AGENTS.has(conversation.agent_type)) return "unsupported_agent"
+  if (!conversation.external_id) return "no_session"
+  return null
+}
+
+/** What moving the session to the saved server would do. */
+export function planSessionTransfer(
+  conversationId: number,
+  connectionId: number,
+  targetFolder?: string | null
+): Promise<TransferPlan> {
+  return getShellTransport().call("plan_session_transfer", {
+    conversationId,
+    connectionId,
+    targetFolder: targetFolder?.trim() ? targetFolder.trim() : null,
+  })
+}
+
+/** Move the session to the saved server, then archive it here. */
+export function runSessionTransfer(
+  conversationId: number,
+  connectionId: number,
+  options: { targetFolder?: string | null; replace?: boolean } = {}
+): Promise<TransferOutcome> {
+  return getShellTransport().call("run_session_transfer", {
+    conversationId,
+    connectionId,
+    targetFolder: options.targetFolder?.trim()
+      ? options.targetFolder.trim()
+      : null,
+    replace: options.replace ?? false,
+  })
+}
+
+/** Where a conversation of this window's server moved to, or came from. */
+export function getSessionMoveRecords(
+  conversationId: number
+): Promise<SessionMoveRecords> {
+  return getTransport().call("get_session_move_records", { conversationId })
+}
+
+/** Open a moved session in its server's window (the desktop's link handler). */
+export function openMovedSession(link: string): Promise<void> {
+  return getShellTransport().call("open_deep_link", { url: link })
+}
+
+/** The refusal code an error from either side carries, if it is one. */
+export function transferRefusalCode(
+  error: Pick<AppCommandError, "i18n_key" | "i18n_params"> | null | undefined
+): string | null {
+  const code = error?.i18n_params?.code
+  if (!code || error?.i18n_key !== `errors.${code}`) return null
+  return code
+}
