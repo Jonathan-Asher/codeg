@@ -46,9 +46,6 @@ use tokio::io::AsyncReadExt;
 pub(crate) const USAGE_ARGS: &[&str] = &["usage", "--output-format", "json"];
 /// How the command reads on screen and in docs.
 pub(crate) const USAGE_COMMAND: &str = "agy usage --output-format json";
-/// Google's own "running low" mark: a group with this much or less left of
-/// a window is highlighted.
-pub(crate) const LOW_REMAINING_PERCENT: f64 = 20.0;
 /// How long the CLI gets to answer. It measured about 4.5 s on 1.5.21.
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the output may trail the CLI's exit.
