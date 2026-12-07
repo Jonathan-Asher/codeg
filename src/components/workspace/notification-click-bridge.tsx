@@ -14,6 +14,10 @@ import {
   setNotificationClickHandler,
   type NotificationTarget,
 } from "@/lib/notification-target"
+import {
+  openSessionInItsSpace,
+  SPACES_LIST_WAIT_MS,
+} from "@/lib/open-session-in-space"
 import { requestScrollToLatest } from "@/lib/scroll-to-latest-intent"
 import { isDesktop } from "@/lib/transport"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -68,10 +72,14 @@ async function conversationExists(conversationId: number): Promise<boolean> {
  * Where a click on a session's notification lands in this window: an OS
  * notification (desktop: the backend brought this window forward and parked
  * the session for it; browser: the click happened in this page) or an in-app
- * toast's title. Opens the session's tab once the workspace has loaded, or
- * says the session is gone. The opened transcript lands on its latest message
- * (see `lib/scroll-to-latest-intent`): the notification is about what the
- * session just did.
+ * toast's title, the pending list, a critical alert. Opens the session's tab
+ * once the workspace has loaded, or says the session is gone. A session that
+ * is a tab of another space opens there: the window moves to that space, or
+ * the window showing it comes forward (`open-session-in-space`). The opened
+ * transcript lands on its latest message (see `lib/scroll-to-latest-intent`):
+ * the notification is about what the session just did; a question or a
+ * permission it waits on takes the keyboard as its tab comes forward
+ * (`useCardArrivalFocus`, `useComposerAutoFocus`).
  *
  * Inside `WorkbenchRouteProvider`: opening a session leaves whatever workbench
  * page (Automations, Tasks…) is on screen, as picking one from search does.
@@ -121,13 +129,19 @@ export function NotificationClickBridge() {
             useTabStore.getState().switchTab(tabId)
           },
           conversationExists,
-          openConversation: (folderId, conversationId, agentType) => {
-            requestScrollToLatest([conversationId])
-            latest.current.openConversations?.()
-            useTabStore
-              .getState()
-              .openTab(folderId, conversationId, agentType, true)
-          },
+          openConversation: (folderId, conversationId, agentType) =>
+            openSessionInItsSpace(
+              { folderId, conversationId, agentType },
+              () => {
+                requestScrollToLatest([conversationId])
+                latest.current.openConversations?.()
+                useTabStore
+                  .getState()
+                  .openTab(folderId, conversationId, agentType, true)
+              },
+              // A window rebuilt for the click is still reading its spaces.
+              { waitForSpacesMs: SPACES_LIST_WAIT_MS }
+            ),
           onMissing: () => {
             toast.info(latest.current.t("sessionUnavailable"))
           },

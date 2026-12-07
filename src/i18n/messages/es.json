@@ -3443,7 +3443,7 @@
       "openNewTabHint": "Como antes: un clic la previsualiza, ⌘K abre una pestaña",
       "openReplace": "Reemplazar la pestaña actual",
       "openReplaceHint": "En la pestaña actual, salvo que esté fijada",
-      "openModifiersHint": "⌘/Ctrl+clic o ⌘/Ctrl+Intro: pestaña nueva · ⌥/Alt+clic o ⌥/Alt+Intro: esta pestaña",
+      "openModifiersHint": "⌘/Ctrl+clic o ⌘/Ctrl+Intro: pestaña nueva · ⌥/Alt+clic o ⌥/Alt+Intro: esta pestaña, en este espacio",
       "dragNeedsManualSort": "Cambia Ordenar a Manual para arrastrar",
       "switchToManualOrder": "Cambiar a orden manual",
       "switchToManualOrderHint": "Mantén el orden que ves y arrastra las pestañas desde ahí",

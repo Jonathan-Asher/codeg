@@ -19,7 +19,7 @@ const stop = vi.fn<() => Promise<AutoResumeStatus>>()
 const custom = vi.fn()
 const dismiss = vi.fn()
 const toastError = vi.fn()
-const openTab = vi.fn()
+const goToSession = vi.fn()
 let emit: ((status: AutoResumeStatus) => void) | null = null
 
 vi.mock("@/lib/api", () => ({
@@ -46,8 +46,10 @@ vi.mock("sonner", () => ({
     error: (...args: unknown[]) => toastError(...args),
   },
 }))
-vi.mock("@/contexts/tab-context", () => ({
-  useTabStore: { getState: () => ({ openTab }) },
+// Where it opens (its space, or here) has tests of its own
+// (`open-session-in-space.test.ts`).
+vi.mock("@/lib/open-session-in-space", () => ({
+  goToSession: (...args: unknown[]) => goToSession(...args),
 }))
 let sidebarConversations: { id: number; title: string | null }[] = []
 vi.mock("@/stores/app-workspace-store", () => ({
@@ -122,7 +124,7 @@ beforeEach(() => {
   custom.mockReset()
   dismiss.mockReset()
   toastError.mockReset()
-  openTab.mockReset()
+  goToSession.mockReset()
   emit = null
   sidebarConversations = []
 })
@@ -270,7 +272,7 @@ describe("AutoResumeToasts", () => {
     expect(hint(rows[1])).toBe(`timed out — ${L.failedHintBackground}`)
   })
 
-  it("opens a session from its row", async () => {
+  it("opens a session from its row, in its space", async () => {
     const user = userEvent.setup()
     getStatus.mockResolvedValue(batch([item(4, "Open me", "resumed")]))
     getStatus.mockResolvedValueOnce(batch([item(4, "Open me", "pending")]))
@@ -278,6 +280,10 @@ describe("AutoResumeToasts", () => {
     renderLatestToast()
 
     await user.click(screen.getByRole("button", { name: "Open me" }))
-    expect(openTab).toHaveBeenCalledWith(7, 4, "claude_code", true)
+    expect(goToSession).toHaveBeenCalledWith({
+      folderId: 7,
+      conversationId: 4,
+      agentType: "claude_code",
+    })
   })
 })

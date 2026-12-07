@@ -6,7 +6,7 @@ const api = vi.hoisted(() => ({
 }))
 const nav = vi.hoisted(() => ({
   openConversations: vi.fn(),
-  openTab: vi.fn(),
+  goToSession: vi.fn(),
 }))
 const toasts = vi.hoisted(() => ({ error: vi.fn() }))
 vi.mock("@/lib/api", () => api)
@@ -14,8 +14,10 @@ vi.mock("sonner", () => ({ toast: toasts }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({ openConversations: nav.openConversations }),
 }))
-vi.mock("@/contexts/tab-context", () => ({
-  useTabActions: () => ({ openTab: nav.openTab }),
+// Where it opens (its space, or here) has tests of its own
+// (`open-session-in-space.test.ts`).
+vi.mock("@/lib/open-session-in-space", () => ({
+  goToSession: nav.goToSession,
 }))
 
 import { useSessionLinkOpener } from "./session-link"
@@ -34,15 +36,15 @@ describe("a session link in a reply", () => {
     result.current(88)
     expect(api.personalAgentConversationTarget).toHaveBeenCalledWith(88)
     await waitFor(() =>
-      expect(nav.openTab).toHaveBeenCalledWith(
-        3,
-        88,
-        "claude_code",
-        false,
-        "Refactor parser"
+      expect(nav.goToSession).toHaveBeenCalledWith(
+        { folderId: 3, conversationId: 88, agentType: "claude_code" },
+        {
+          pin: false,
+          title: "Refactor parser",
+          beforeOpen: nav.openConversations,
+        }
       )
     )
-    expect(nav.openConversations).toHaveBeenCalled()
   })
 
   it("says why when there is no such conversation", async () => {
@@ -52,6 +54,6 @@ describe("a session link in a reply", () => {
     const { result } = renderHook(() => useSessionLinkOpener())
     result.current(9)
     await waitFor(() => expect(toasts.error).toHaveBeenCalled())
-    expect(nav.openTab).not.toHaveBeenCalled()
+    expect(nav.goToSession).not.toHaveBeenCalled()
   })
 })

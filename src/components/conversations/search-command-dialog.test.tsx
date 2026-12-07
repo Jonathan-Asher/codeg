@@ -29,13 +29,13 @@ const h = vi.hoisted(() => ({
   splitTabWithConversation: vi.fn(() => true),
 }))
 
-// Where a pick opens is the open rule's business (`useOpenSession`, tested on
-// its own); here it opens as the switcher did before the rule, a kept tab,
-// and records what the pick asked for.
+// Where a pick opens is the business of the open rule and of the session's
+// space (`useGoToSession`, tested on its own); here it opens as the switcher
+// did before the rule, a kept tab, and records what the pick asked for.
 h.openSession = vi.fn(
   (
     target: { id: number; folderId: number; agentType: string },
-    options: { source: string; intent?: string }
+    options: { source: string; intent?: string; here?: boolean }
   ) =>
     h.openTab(
       target.folderId,
@@ -44,22 +44,13 @@ h.openSession = vi.fn(
       options.source === "switcher"
     )
 )
-// Opening in a session's space has tests of its own
-// (`open-session-in-space.test.ts`); here it opens in the set on screen.
-const inSpace = vi.hoisted(() => ({
-  open: vi.fn<
-    (target: unknown, open: () => void, options?: unknown) => Promise<string>
-  >(async (_target, open) => {
-    open()
-    return "here"
-  }),
-}))
-vi.mock("@/lib/open-session-in-space", () => ({
-  SPACES_LIST_WAIT_MS: 4000,
-  openSessionInItsSpace: inSpace.open,
-}))
 vi.mock("@/hooks/use-open-session", () => ({
-  useOpenSession: () => h.openSession,
+  useGoToSession: () => h.openSession,
+}))
+// Which space a row lives in has tests of its own
+// (`search-command-dialog.spaces.test.tsx`); this server has none.
+vi.mock("@/lib/open-session-in-space", () => ({
+  decideSessionSpace: () => ({ kind: "here" }),
 }))
 
 vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
@@ -1177,6 +1168,7 @@ describe("SearchCommandDialog: where the pick opens", () => {
     expect(h.openSession).toHaveBeenLastCalledWith(LEGAL, {
       source: "switcher",
       intent: "auto",
+      here: false,
     })
   })
 
@@ -1185,21 +1177,39 @@ describe("SearchCommandDialog: where the pick opens", () => {
   it("asks for a new tab on ⌘Enter", async () => {
     const { user } = await shown()
     await user.keyboard("{Meta>}{Enter}{/Meta}")
-    expect(lastAsk()).toEqual({ source: "switcher", intent: "new_tab" })
+    expect(lastAsk()).toEqual({
+      source: "switcher",
+      intent: "new_tab",
+      here: false,
+    })
   })
 
-  it("asks for this tab on ⌥Enter", async () => {
+  // ⌥ is "this tab", and "here, in this space" for a session another space
+  // has as a tab.
+  it("asks for this tab, here, on ⌥Enter", async () => {
     const { user } = await shown()
     await user.keyboard("{Alt>}{Enter}{/Alt}")
-    expect(lastAsk()).toEqual({ source: "switcher", intent: "replace" })
+    expect(lastAsk()).toEqual({
+      source: "switcher",
+      intent: "replace",
+      here: true,
+    })
   })
 
   it("reads ⌘ and ⌥ off a click too", async () => {
     await shown()
     fireEvent.click(screen.getByText("Legal brief"), { altKey: true })
-    expect(lastAsk()).toEqual({ source: "switcher", intent: "replace" })
+    expect(lastAsk()).toEqual({
+      source: "switcher",
+      intent: "replace",
+      here: true,
+    })
     fireEvent.click(screen.getByText("Legal brief"), { metaKey: true })
-    expect(lastAsk()).toEqual({ source: "switcher", intent: "new_tab" })
+    expect(lastAsk()).toEqual({
+      source: "switcher",
+      intent: "new_tab",
+      here: false,
+    })
   })
 
   it("says it is in switch-this-tab mode, where Enter replaces the session in front", async () => {
@@ -1210,14 +1220,23 @@ describe("SearchCommandDialog: where the pick opens", () => {
     ).not.toBeNull()
     expect(screen.getByText("Switch this tab")).toBeTruthy()
     await user.keyboard("{Enter}")
-    expect(lastAsk()).toEqual({ source: "switcher", intent: "replace" })
+    // The mode is not ⌥: a session another space has still goes there.
+    expect(lastAsk()).toEqual({
+      source: "switcher",
+      intent: "replace",
+      here: false,
+    })
   })
 
   it("still opens a new tab on ⌘Enter in switch-this-tab mode", async () => {
     setQuickSwitchReplaceMode(true)
     const { user } = await shown()
     await user.keyboard("{Meta>}{Enter}{/Meta}")
-    expect(lastAsk()).toEqual({ source: "switcher", intent: "new_tab" })
+    expect(lastAsk()).toEqual({
+      source: "switcher",
+      intent: "new_tab",
+      here: false,
+    })
   })
 
   it("shows no such banner in the plain switcher", async () => {

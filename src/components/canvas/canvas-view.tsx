@@ -31,7 +31,6 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { toPng } from "html-to-image"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
-import { useTabActions } from "@/contexts/tab-context"
 import {
   useAcpActions,
   useConnectionStore,
@@ -81,6 +80,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { cn, randomUUID } from "@/lib/utils"
+import { goToSession } from "@/lib/open-session-in-space"
 import {
   isConversationDeleted,
   useAppWorkspaceStore,
@@ -237,7 +237,6 @@ function CanvasFlow({
   useCanvasData(boardId)
   const t = useTranslations("Canvas")
   const { openConversations } = useWorkbenchRoute()
-  const { openTab } = useTabActions()
   const { fitView, screenToFlowPosition } = useReactFlow()
   const surfaceRef = useRef<HTMLDivElement>(null)
   useCanvasRightDragPan(surfaceRef)
@@ -755,18 +754,23 @@ function CanvasFlow({
 
   const openConversation = useCallback(
     (conversation: DbConversationSummary, pin: boolean) => {
-      // Full-page route overlays the workspace: switch back FIRST or the tab
-      // opens invisibly underneath the canvas.
-      openConversations()
-      openTab(
-        conversation.folder_id,
-        conversation.id,
-        conversation.agent_type,
-        pin,
-        conversation.title ?? undefined
+      // In its space when another space has it as a tab. Full-page route
+      // overlays the workspace: switch back FIRST or the tab opens invisibly
+      // underneath the canvas.
+      void goToSession(
+        {
+          folderId: conversation.folder_id,
+          conversationId: conversation.id,
+          agentType: conversation.agent_type,
+        },
+        {
+          pin,
+          title: conversation.title ?? undefined,
+          beforeOpen: openConversations,
+        }
       )
     },
-    [openConversations, openTab]
+    [openConversations]
   )
 
   const setRegionExpanded = useCallback(

@@ -35,7 +35,6 @@ import {
 } from "lucide-react"
 import { useAutomationsView } from "@/contexts/automations-view-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
-import { useTabActions } from "@/contexts/tab-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { AutomationEditor } from "./automation-editor"
 import {
@@ -102,6 +101,7 @@ import {
 } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import { cn } from "@/lib/utils"
+import { goToSession } from "@/lib/open-session-in-space"
 import {
   clearAutomationsFocus,
   peekAutomationsFocus,
@@ -1300,7 +1300,6 @@ function RunHistory({
   onConversationOpened?: () => void
 }) {
   const t = useTranslations("Automations")
-  const { openTab } = useTabActions()
   const { openConversations } = useWorkbenchRoute()
   const [runs, setRuns] = useState<AutomationRun[]>([])
   const [loading, setLoading] = useState(true)
@@ -1352,8 +1351,15 @@ function RunHistory({
     // already-active tab, which wouldn't change activeTabId.
     const folderId = r.worktree_folder_id ?? automation.root_folder_id
     if (r.conversation_id == null || folderId == null) return
-    openConversations()
-    openTab(folderId, r.conversation_id, automation.agent_type)
+    // In its space when another space has it as a tab.
+    void goToSession(
+      {
+        folderId,
+        conversationId: r.conversation_id,
+        agentType: automation.agent_type,
+      },
+      { pin: false, beforeOpen: openConversations }
+    )
     onConversationOpened?.()
   }
 

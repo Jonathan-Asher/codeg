@@ -3443,7 +3443,7 @@
       "openNewTabHint": "Comme avant : un clic ouvre un aperçu, ⌘K ouvre un onglet",
       "openReplace": "Remplacer l'onglet actuel",
       "openReplaceHint": "Dans l'onglet affiché, sauf s'il est épinglé",
-      "openModifiersHint": "⌘/Ctrl-clic ou ⌘/Ctrl+Entrée : nouvel onglet · ⌥/Alt-clic ou ⌥/Alt+Entrée : cet onglet",
+      "openModifiersHint": "⌘/Ctrl-clic ou ⌘/Ctrl+Entrée : nouvel onglet · ⌥/Alt-clic ou ⌥/Alt+Entrée : cet onglet, dans cet espace",
       "dragNeedsManualSort": "Passez le tri en Manuel pour faire glisser",
       "switchToManualOrder": "Passer à l'ordre manuel",
       "switchToManualOrderHint": "Garder l'ordre affiché et faire glisser les onglets à partir de là",

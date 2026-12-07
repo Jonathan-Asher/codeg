@@ -172,14 +172,13 @@ export function DeepLinkBootstrap() {
   return null
 }
 
+/** A session to bring forward. Every one opens in its space
+ *  (`open-session-in-space.ts`): a link, the pet panel, Quick Ask, a badge in
+ *  a transcript. */
 type FocusRequest = {
   folderId: number
   conversationId: number
   agent: AgentType
-  /** A `codeg://` link: the session opens in its space
-   *  (`open-session-in-space.ts`). The other requests open in the set on
-   *  screen, as they always have. */
-  inItsSpace?: boolean
 }
 
 /**
@@ -187,6 +186,8 @@ type FocusRequest = {
  * `workspace://focus-conversation` request (emitted by the `focus_conversation`
  * command after bringing the main window forward) and opens the conversation
  * via `openTab` — no URL reload, so in-memory tab/session state survives.
+ * Like every request this bridge takes, it opens the session in its space
+ * when another space has it as a tab (`open-session-in-space.ts`).
  *
  * Also where an OS `codeg://session/<id>` deep link lands. That one does NOT
  * travel in an event payload: Tauri delivers an event only to webviews that
@@ -298,10 +299,6 @@ export function PetFocusBridge() {
               true
             )
           }
-          if (!req.inItsSpace) {
-            open()
-            continue
-          }
           await openSessionInItsSpace(
             {
               folderId: req.folderId,
@@ -381,7 +378,7 @@ export function PetFocusBridge() {
       if (cancelled || !parked) return
       const target = await openableTarget(parked, tRef.current)
       if (cancelled || !target) return
-      pendingRef.current.push({ ...target, inItsSpace: true })
+      pendingRef.current.push(target)
       attempt()
     }
 

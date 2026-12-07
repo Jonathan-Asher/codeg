@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { composerInputIn, focusPendingCard, scopeOf } from "@/lib/card-focus"
 import {
+  cardTakesRequest,
   composerTakesSwitch,
   isRemoteActivation,
   onComposerFocusRequest,
@@ -65,18 +66,28 @@ export function useComposerAutoFocus(
       cancelWait()
       cancelWait = () => {}
     }
-    const takeSwitch = () => {
+    // `asked`: the tab already in front was asked for again (no switch hands
+    // a waiting card the keyboard then, so this does; see
+    // `cardTakesRequest`).
+    const takeSwitch = (asked: boolean) => {
       cancel()
       frame = requestAnimationFrame(() => {
         frame = null
         cancelWait = whenPointerReleased(() => {
           const input = composer()
-          if (input && composerTakesSwitch(input)) focusRef.current()
+          if (!input) return
+          if (composerTakesSwitch(input)) {
+            focusRef.current()
+            return
+          }
+          if (asked && cardTakesRequest(input)) {
+            focusPendingCard(scopeOf(input))
+          }
         })
       })
     }
-    if (!isRemoteActivation()) takeSwitch()
-    const offRequest = onComposerFocusRequest(takeSwitch)
+    if (!isRemoteActivation()) takeSwitch(false)
+    const offRequest = onComposerFocusRequest(() => takeSwitch(true))
     const offRefocus = onWindowRefocus(() => {
       const input = composer()
       if (!input) return

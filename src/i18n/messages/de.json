@@ -3443,7 +3443,7 @@
       "openNewTabHint": "Wie bisher: Ein Klick zeigt eine Vorschau, ⌘K öffnet einen Tab",
       "openReplace": "Aktuellen Tab ersetzen",
       "openReplaceHint": "Im vorderen Tab, außer er ist angeheftet",
-      "openModifiersHint": "⌘/Strg-Klick oder ⌘/Strg+Enter: neuer Tab · ⌥/Alt-Klick oder ⌥/Alt+Enter: dieser Tab",
+      "openModifiersHint": "⌘/Strg-Klick oder ⌘/Strg+Enter: neuer Tab · ⌥/Alt-Klick oder ⌥/Alt+Enter: dieser Tab, in diesem Space",
       "dragNeedsManualSort": "Zum Ziehen die Sortierung auf Manuell stellen",
       "switchToManualOrder": "Zur manuellen Reihenfolge wechseln",
       "switchToManualOrderHint": "Die jetzige Reihenfolge behalten und Tabs von dort aus ziehen",

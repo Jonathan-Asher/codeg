@@ -20,6 +20,10 @@ import {
   type SessionOpenIntent,
 } from "@/lib/session-open-decision"
 import { lastTabSendAt } from "@/lib/tab-send-recency"
+import {
+  openSessionInItsSpace,
+  type SessionInSpaceOutcome,
+} from "@/lib/open-session-in-space"
 import type { AgentType } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationAttentionStore } from "@/stores/conversation-attention-store"
@@ -142,21 +146,42 @@ export function readCurrentTabState(
   }
 }
 
+/** How a pick asks for its session. */
+export interface SessionOpenOptions {
+  source: SessionOpenSource
+  intent?: SessionOpenIntent
+  /** In this window even when another window shows the session (⌥: "here,
+   *  in this space"; see {@link useGoToSession}). */
+  here?: boolean
+}
+
 /**
- * Opens a session picked in the sidebar or the ⌘K switcher where the "When you
- * open a session" rule says (see `lib/session-open-decision`): the tab that
- * holds it, in place of the tab in front, or as before. Only these two pickers
- * use it; notification clicks, deep links, forks and automations open as they
- * always have.
+ * Opens a session picked in the sidebar or the ⌘K switcher in this window's
+ * set, where the "When you open a session" rule says (see
+ * `lib/session-open-decision`): the tab that holds it, in place of the tab in
+ * front, or as before. The pickers go through {@link useGoToSession}, which
+ * first takes the window to the session's space when another space has it.
  */
 export function useOpenSession(): (
   target: SessionOpenTarget,
-  options: { source: SessionOpenSource; intent?: SessionOpenIntent }
+  options: SessionOpenOptions
 ) => SessionOpenDecision {
   const { openTab, replaceTabWithConversation } = useTabActions()
   const connections = useOptionalConnectionStore()
+  const openNewTab = useCallback(
+    (target: SessionOpenTarget, pin: boolean, here: boolean) => {
+      if (here) {
+        openTab(target.folderId, target.id, target.agentType, pin, undefined, {
+          here: true,
+        })
+      } else {
+        openTab(target.folderId, target.id, target.agentType, pin)
+      }
+    },
+    [openTab]
+  )
   return useCallback(
-    (target, { source, intent = "auto" }) => {
+    (target, { source, intent = "auto", here = false }) => {
       const arrange = useTabArrangeStore.getState()
       arrange.hydrate()
       const mode = useTabArrangeStore.getState().sessionOpenMode
@@ -183,26 +208,62 @@ export function useOpenSession(): (
             : null
       }
       switch (decision.action) {
-        case "replace":
+        case "replace": {
+          // The switcher's tabs stay; a sidebar click keeps what the tab
+          // was, so a preview stays a preview and a kept tab stays kept.
+          const pin = keep || front?.isPinned === true
           replaceTabWithConversation(
             decision.tabId,
             target.folderId,
             target.id,
             target.agentType,
-            // The switcher's tabs stay; a sidebar click keeps what the tab
-            // was, so a preview stays a preview and a kept tab stays kept.
-            { pin: keep || front?.isPinned === true }
+            here ? { pin, here: true } : { pin }
           )
           break
+        }
         case "new_tab":
-          openTab(target.folderId, target.id, target.agentType, true)
+          openNewTab(target, true, here)
           break
         default:
-          openTab(target.folderId, target.id, target.agentType, keep)
+          openNewTab(target, keep, here)
       }
       return decision
     },
-    [openTab, replaceTabWithConversation, connections]
+    [openNewTab, replaceTabWithConversation, connections]
+  )
+}
+
+/**
+ * A session picked in the sidebar or the ⌘K switcher: where it lives
+ * (`lib/open-session-in-space`), then where the open rule says
+ * ({@link useOpenSession}). When another space has it as a tab and this one
+ * does not, the window goes to that space (the one he was in last, when two
+ * have it) and the tab comes forward there; when another window shows that
+ * space, that window comes to the front with it.
+ *
+ * `here` (⌥-click, ⌥↵) opens it in this window and this space instead, as a
+ * session no other space holds opens: in place of the tab in front when it
+ * may be replaced (⌥ also means "this tab"), else beside it.
+ */
+export function useGoToSession(): (
+  target: SessionOpenTarget,
+  options: SessionOpenOptions
+) => Promise<SessionInSpaceOutcome> {
+  const openSession = useOpenSession()
+  return useCallback(
+    (target, options) =>
+      openSessionInItsSpace(
+        {
+          folderId: target.folderId,
+          conversationId: target.id,
+          agentType: target.agentType,
+        },
+        () => {
+          openSession(target, options)
+        },
+        { here: options.here === true }
+      ),
+    [openSession]
   )
 }
 
@@ -211,12 +272,13 @@ export function useOpenSession(): (
  * the tab that was in front, as a double-click always opened it. Its first
  * click may already have shown the session in place of that tab by the Smart
  * rule; that is taken back first, so the tab comes back where it was (see
- * `undoTabReplacement`).
+ * `undoTabReplacement`). A session another space has as a tab is kept there,
+ * where its first click went ({@link useGoToSession}).
  */
 export function useKeepOpenedSession(): (target: SessionOpenTarget) => void {
   const { openTab } = useTabActions()
-  return useCallback(
-    (target) => {
+  const keep = useCallback(
+    (target: SessionOpenTarget) => {
       const last = lastSmartReplace
       lastSmartReplace = null
       if (
@@ -230,5 +292,18 @@ export function useKeepOpenedSession(): (target: SessionOpenTarget) => void {
       openTab(target.folderId, target.id, target.agentType, true)
     },
     [openTab]
+  )
+  return useCallback(
+    (target) => {
+      void openSessionInItsSpace(
+        {
+          folderId: target.folderId,
+          conversationId: target.id,
+          agentType: target.agentType,
+        },
+        () => keep(target)
+      )
+    },
+    [keep]
   )
 }
