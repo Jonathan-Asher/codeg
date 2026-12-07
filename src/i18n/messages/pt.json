@@ -2286,7 +2286,9 @@
     "grokModeAcceptEdits": "Aprovar edições automaticamente",
     "grokModePlan": "Plano",
     "grokModeDontAsk": "Não perguntar",
-    "grokModeFixedDescription": "Definido ao iniciar nas configurações do Grok; fixo nesta sessão"
+    "grokModeFixedDescription": "Definido ao iniciar nas configurações do Grok; fixo nesta sessão",
+    "antigravityModeBypass": "Ignorar permissões",
+    "antigravityModeBypassDescription": "Aceita todas as permissões sem perguntar. Alternar reinicia o agente deste chat."
   },
   "SettingsPages": {
     "agentsLoading": "Carregando configurações de agentes...",

@@ -2286,7 +2286,9 @@
     "grokModeAcceptEdits": "الموافقة التلقائية على التعديلات",
     "grokModePlan": "خطة",
     "grokModeDontAsk": "عدم السؤال",
-    "grokModeFixedDescription": "يُحدَّد عند البدء من إعدادات Grok، وهو ثابت طوال هذه الجلسة"
+    "grokModeFixedDescription": "يُحدَّد عند البدء من إعدادات Grok، وهو ثابت طوال هذه الجلسة",
+    "antigravityModeBypass": "تجاوز الأذونات",
+    "antigravityModeBypassDescription": "يقبل جميع الأذونات دون سؤال. يؤدي التبديل إلى إعادة تشغيل وكيل هذه المحادثة."
   },
   "SettingsPages": {
     "agentsLoading": "جارٍ تحميل إعدادات الوكلاء...",

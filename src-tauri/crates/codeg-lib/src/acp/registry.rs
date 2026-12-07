@@ -10897,6 +10897,11 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `--dangerously-skip-permissions`（Turbo 模式）仍由设置面板的权限模式开关
             // `AGY_DANGEROUSLY_SKIP_PERMISSIONS` 控制，在 `build_agent` 中按需附加，
             // 保持默认启动行为与 CLI 一致，不破坏原生 4 个会话 mode。
+            // A conversation can also pick it for itself from the composer's
+            // Mode menu (Bypass permissions): `agy acp` 1.5.25 has no session
+            // mode for it (`yolo` / `bypassPermissions` answer `-32602 Unknown
+            // mode`), so codeg restarts that session's process with or
+            // without the flag and resumes it (see `acp::antigravity_bypass`).
             distribution: AgentDistribution::Binary {
                 version: ANTIGRAVITY_CLI_VERSION,
                 // The file name inside every archive; on Windows

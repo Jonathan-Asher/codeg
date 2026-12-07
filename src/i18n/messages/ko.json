@@ -2286,7 +2286,9 @@
     "grokModeAcceptEdits": "편집 자동 승인",
     "grokModePlan": "계획",
     "grokModeDontAsk": "묻지 않음",
-    "grokModeFixedDescription": "시작할 때 Grok 설정으로 정해지며 이 세션 동안 고정됩니다"
+    "grokModeFixedDescription": "시작할 때 Grok 설정으로 정해지며 이 세션 동안 고정됩니다",
+    "antigravityModeBypass": "권한 우회",
+    "antigravityModeBypassDescription": "묻지 않고 모든 권한을 허용합니다. 전환하면 이 채팅의 에이전트가 다시 시작됩니다."
   },
   "SettingsPages": {
     "agentsLoading": "에이전트 설정을 불러오는 중...",

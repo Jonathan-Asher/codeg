@@ -6,11 +6,14 @@ import {
   getSavedModeId,
   getSavedPrefsForConnect,
   isSessionOnlyConfigOption,
+  isSessionOnlyConfigValue,
   saveConfigPreference,
   saveModePreference,
   setConnectSelection,
   useSavedSelectorPrefs,
+  withoutSessionOnlyValues,
 } from "./selector-prefs-storage"
+import type { SessionConfigOptionInfo } from "@/lib/types"
 
 const STORAGE_KEY = "codeg:selector-prefs"
 
@@ -50,6 +53,68 @@ describe("selector-prefs-storage", () => {
     expect(isSessionOnlyConfigOption("grok", "mode")).toBe(true)
     expect(isSessionOnlyConfigOption("grok", "model")).toBe(false)
     expect(isSessionOnlyConfigOption("claude_code", "mode")).toBe(false)
+  })
+
+  it("never saves Antigravity's Bypass permissions as a new chat's default", () => {
+    // It belongs to the chat it was picked in (the backend restarts that
+    // chat's agent with `--dangerously-skip-permissions`); Antigravity's other
+    // modes stay per-agent picks, and so does Claude Code's bypass.
+    saveConfigPreference("antigravity", "mode", "auto")
+    saveConfigPreference("antigravity", "mode", "bypassPermissions")
+    saveConfigPreference("antigravity", "model", "gemini-4-neon")
+    saveConfigPreference("claude_code", "mode", "bypassPermissions")
+    expect(getSavedPrefsForConnect("antigravity")).toEqual({
+      modeId: null,
+      configValues: { mode: "auto", model: "gemini-4-neon" },
+    })
+    expect(getSavedPrefsForConnect("claude_code").configValues).toEqual({
+      mode: "bypassPermissions",
+    })
+    expect(
+      isSessionOnlyConfigValue("antigravity", "mode", "bypassPermissions")
+    ).toBe(true)
+    expect(isSessionOnlyConfigValue("antigravity", "mode", "yolo")).toBe(true)
+    expect(isSessionOnlyConfigValue("antigravity", "mode", "auto")).toBe(false)
+    expect(
+      isSessionOnlyConfigValue("claude_code", "mode", "bypassPermissions")
+    ).toBe(false)
+  })
+
+  it("drops only the session-only rows from a defaults surface", () => {
+    const mode: SessionConfigOptionInfo = {
+      id: "mode",
+      name: "Mode",
+      kind: {
+        type: "select",
+        current_value: "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "bypassPermissions", name: "Bypass permissions" },
+        ],
+        groups: [],
+      },
+    }
+    const model: SessionConfigOptionInfo = {
+      id: "model",
+      name: "Model",
+      kind: {
+        type: "select",
+        current_value: "m",
+        options: [{ value: "m", name: "M" }],
+        groups: [],
+      },
+    }
+    const [shownMode, shownModel] = withoutSessionOnlyValues("antigravity", [
+      mode,
+      model,
+    ])
+    expect(
+      shownMode.kind.type === "select" &&
+        shownMode.kind.options.map((o) => o.value)
+    ).toEqual(["default"])
+    expect(shownModel).toBe(model)
+    const claude = [mode, model]
+    expect(withoutSessionOnlyValues("claude_code", claude)).toBe(claude)
   })
 
   it("reports nothing for an agent with no saved prefs", () => {

@@ -26,7 +26,7 @@
 
 import { useMemo, useSyncExternalStore } from "react"
 import type { SelectorValues } from "@/lib/selector-display"
-import type { SessionModeStateInfo } from "@/lib/types"
+import type { SessionConfigOptionInfo, SessionModeStateInfo } from "@/lib/types"
 
 const STORAGE_KEY = "codeg:selector-prefs"
 
@@ -311,6 +311,59 @@ export function isSessionOnlyConfigOption(
   return agentType === "grok" && configId === "mode"
 }
 
+/**
+ * A VALUE that belongs to the one session it was picked in, of an option whose
+ * other values are ordinary per-agent picks: Google Antigravity's Bypass
+ * permissions (`mode`), which codeg applies by restarting that session's agent
+ * with `--dangerously-skip-permissions` (`acp::antigravity_bypass`). The
+ * backend records it on the conversation and keeps it out of a new session's
+ * connect; picking it never makes it the next chat's default, and choosing
+ * another mode still does.
+ */
+export function isSessionOnlyConfigValue(
+  agentType: string,
+  configId: string,
+  valueId: string
+): boolean {
+  return (
+    agentType === "antigravity" &&
+    configId === "mode" &&
+    (valueId === "bypassPermissions" || valueId === "yolo")
+  )
+}
+
+/** `options` without the rows {@link isSessionOnlyConfigValue} names, for a
+ *  surface whose picks only ever become per-agent defaults. Unchanged options
+ *  keep their identity. */
+export function withoutSessionOnlyValues(
+  agentType: string,
+  options: SessionConfigOptionInfo[]
+): SessionConfigOptionInfo[] {
+  let changed = false
+  const next = options.map((option) => {
+    const kind = option.kind
+    if (kind.type !== "select") return option
+    const keep = (row: { value: string }) =>
+      !isSessionOnlyConfigValue(agentType, option.id, row.value)
+    const rows = kind.options.filter(keep)
+    const groups = kind.groups.map((group) => {
+      const groupRows = group.options.filter(keep)
+      return groupRows.length === group.options.length
+        ? group
+        : { ...group, options: groupRows }
+    })
+    if (
+      rows.length === kind.options.length &&
+      groups.every((group, i) => group === kind.groups[i])
+    ) {
+      return option
+    }
+    changed = true
+    return { ...option, kind: { ...kind, options: rows, groups } }
+  })
+  return changed ? next : options
+}
+
 /** The `--permission-mode` ids codeg launches Grok with; anything else in the
  *  Grok settings launches it without one, in Ask (`default`). */
 const GROK_LAUNCH_PERMISSION_MODES: ReadonlySet<string> = new Set([
@@ -350,6 +403,7 @@ export function saveConfigPreference(
   valueId: string
 ) {
   if (isSessionOnlyConfigOption(agentType, configId)) return
+  if (isSessionOnlyConfigValue(agentType, configId, valueId)) return
   updatePrefs(agentType, (prefs) => ({
     ...prefs,
     configValues: { ...prefs.configValues, [configId]: valueId },

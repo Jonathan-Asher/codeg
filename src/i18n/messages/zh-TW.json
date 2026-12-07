@@ -2286,7 +2286,9 @@
     "grokModeAcceptEdits": "自動批准編輯",
     "grokModePlan": "計畫",
     "grokModeDontAsk": "不詢問",
-    "grokModeFixedDescription": "啟動時由 Grok 設定決定，本工作階段內固定"
+    "grokModeFixedDescription": "啟動時由 Grok 設定決定，本工作階段內固定",
+    "antigravityModeBypass": "略過權限",
+    "antigravityModeBypassDescription": "不經詢問即接受所有權限。切換時會重新啟動此對話的代理。"
   },
   "SettingsPages": {
     "agentsLoading": "載入 Agent 設定中...",
