@@ -11,7 +11,6 @@ const h = vi.hoisted(() => ({
   >,
   switchToFirstAvailable: vi.fn(),
   setWindowSpaceColor: vi.fn(),
-  rememberShownTabs: vi.fn(),
   prefetchTabSetSwitch: vi.fn(),
 }))
 
@@ -33,7 +32,6 @@ vi.mock("@/lib/space-swipe/tab-preview", () => ({
     { title: "Next tab", active: true, anchored: false, transient: false },
   ],
   loadTabPreview: vi.fn(async () => null),
-  rememberShownTabs: h.rememberShownTabs,
 }))
 vi.mock("@/stores/tab-store", async () => {
   const { create } = await import("zustand")
@@ -116,7 +114,6 @@ beforeEach(() => {
   h.switchToFirstAvailable.mockReset()
   h.switchToFirstAvailable.mockResolvedValue({ kind: "switched" })
   h.setWindowSpaceColor.mockClear()
-  h.rememberShownTabs.mockClear()
 })
 
 afterEach(() => {
@@ -141,8 +138,6 @@ describe("the space transition", () => {
     await settled()
     expect(h.switchToFirstAvailable).toHaveBeenCalledTimes(1)
     expect(h.switchToFirstAvailable).toHaveBeenCalledWith([next])
-    // The strip it left is remembered for the next swipe back.
-    expect(h.rememberShownTabs).toHaveBeenCalled()
     expect(useSpaceSwipeView.getState().active).toBe(false)
   })
 

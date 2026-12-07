@@ -9,13 +9,25 @@
  */
 
 import { useLayoutEffect, useRef, type ReactNode } from "react"
+import { ArrowDownWideNarrow, BotIcon, Pin, SquarePen, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
+import type { ConversationStatus } from "@/lib/types"
+import { formatConversationTitle } from "@/lib/conversation-title"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { AgentIcon } from "@/components/agent-icon"
+import { CriticalFlag } from "@/components/conversations/critical-flag"
+import { TalkBadge } from "@/components/conversations/talk-badge"
+import { TabStatusMark } from "@/components/tabs/tab-status-mark"
+import { STRIP_ICON_BTN } from "@/components/tabs/strip-icon-button"
+import { useTabArrangeStore } from "@/stores/tab-arrangement-store"
+import { effectiveSort } from "@/lib/tab-arrangement"
 import {
   registerSwipeLayer,
   useSpaceSwipeView,
   type SpaceIdentity,
 } from "@/lib/space-swipe/controller"
+import type { PreviewTab } from "@/lib/space-swipe/tab-preview"
 
 /**
  * The next space's color on a surface of the window's frame, under its
@@ -70,7 +82,9 @@ export function SpaceSwipeStripHost({
   )
 }
 
-/** The next space's strip as it was last seen: titles only. */
+/** The next space's strip as it was last seen, each tab drawn as the strip
+ *  draws it — its status mark as it is now included — so the real strip
+ *  replacing it changes nothing on screen. */
 function SpaceSwipePreview() {
   const ref = useRef<HTMLDivElement>(null)
   const tabs = useSpaceSwipeView((s) => s.preview)
@@ -89,26 +103,108 @@ function SpaceSwipePreview() {
       style={{ background: background ?? undefined, opacity: 0 }}
     >
       {(tabs ?? []).map((tab, index) => (
-        <div
-          key={index}
+        <PreviewTabEntry key={index} tab={tab} />
+      ))}
+      {tabs && <PreviewStripTail />}
+    </div>
+  )
+}
+
+/** The strip's trailing buttons (new conversation, the strip's view), as
+ *  `TabBar` draws them after the last tab: the same in every space, so they
+ *  stay put while the picture slides in. */
+function PreviewStripTail() {
+  const arranged = useTabArrangeStore(
+    (s) =>
+      s.groupBy !== "none" ||
+      effectiveSort({ groupBy: s.groupBy, sort: s.sort }) !== "manual"
+  )
+  return (
+    <div className="tab-strip-tail relative flex h-full flex-1 items-stretch ws-strip-line">
+      <span className={cn(STRIP_ICON_BTN, "ml-1.5 mr-0.5")}>
+        <SquarePen className="h-3.5 w-3.5" />
+      </span>
+      <span
+        className={cn(STRIP_ICON_BTN, "mr-0.5", arranged && "text-primary")}
+      >
+        <ArrowDownWideNarrow className="h-3.5 w-3.5" />
+      </span>
+    </div>
+  )
+}
+
+/**
+ * One tab of the picture, in the real tab's box (`TabItem`: the same item and
+ * content classes, so the same widths, separators, padding and label fade)
+ * with what the real one shows before its title — the status mark, the
+ * critical and Talk flags, a pinned tab's agent — and its close button or pin
+ * mark. The mark, flags and title come from the session's summary and the
+ * server-wide stores as they are now, as the real tab's do; what the picture
+ * kept stands in for a session the conversation list does not hold.
+ */
+function PreviewTabEntry({ tab }: { tab: PreviewTab }) {
+  const id = tab.conversationId
+  const summary = useAppWorkspaceStore((s) =>
+    id != null ? s.conversations.find((c) => c.id === id) : undefined
+  )
+  const title = (summary && formatConversationTitle(summary.title)) || tab.title
+  const status = (summary?.status ?? tab.status ?? undefined) as
+    | ConversationStatus
+    | undefined
+  return (
+    <div
+      data-space-swipe-preview-tab=""
+      data-active={tab.active ? "true" : undefined}
+      data-anchored={tab.anchored ? "true" : undefined}
+      className={cn(
+        "browser-tab-item",
+        tab.anchored
+          ? "w-30 shrink-0 grow-0"
+          : "min-w-28 shrink grow-0 basis-48"
+      )}
+    >
+      <span aria-hidden className="browser-tab-seat" />
+      <div
+        className={cn(
+          "browser-tab-content relative flex h-full w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-t-lg px-2 pb-1.5 text-xs",
+          tab.active
+            ? "bg-background ws-transparent-bg text-foreground"
+            : "isolate text-muted-foreground ws-strip-line"
+        )}
+      >
+        <TabStatusMark
+          conversationId={id}
+          status={status}
+          testId="space-swipe-preview-attention"
+        />
+        {tab.subagent ? (
+          <BotIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+        ) : tab.anchored && tab.agentType ? (
+          <AgentIcon agentType={tab.agentType} className="size-3.5 shrink-0" />
+        ) : null}
+        {summary?.critical === true ? <CriticalFlag /> : null}
+        {summary?.talk_mode === true ? <TalkBadge /> : null}
+        <span
           className={cn(
-            "flex h-full min-w-0 items-center px-3 text-xs",
-            tab.anchored
-              ? "w-30 shrink-0 grow-0"
-              : "min-w-28 shrink grow-0 basis-48",
-            tab.active
-              ? "rounded-t-lg bg-background text-foreground"
-              : "text-muted-foreground",
-            index > 0 &&
-              !tab.active &&
-              !tabs?.[index - 1]?.active &&
-              "border-l border-border/60",
-            tab.transient && "italic"
+            "browser-tab-label min-w-0 flex-1 overflow-hidden whitespace-nowrap",
+            tab.transient && "[font-style:oblique]"
           )}
         >
-          <span className="truncate">{tab.title || " "}</span>
-        </div>
-      ))}
+          {title || " "}
+        </span>
+        {tab.anchored ? (
+          <span className="absolute right-2 top-0 bottom-1.5 my-auto flex h-4 w-4 items-center justify-center text-muted-foreground">
+            <Pin className="h-3 w-3" />
+          </span>
+        ) : tab.active ? (
+          <span className="absolute right-2 top-0 bottom-1.5 my-auto flex h-4 w-4 items-center justify-center">
+            <X className="h-3 w-3" />
+          </span>
+        ) : null}
+      </div>
     </div>
   )
 }
