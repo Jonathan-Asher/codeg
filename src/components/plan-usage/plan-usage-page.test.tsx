@@ -774,6 +774,106 @@ describe("PlanUsagePage Grok and other subscriptions", () => {
     expect(gemini.getByText(/own \/stats screen/)).toBeInTheDocument()
   })
 
+  it("shows Antigravity's quota and Mistral's month beside the others", async () => {
+    getPlanUsage.mockResolvedValue(report([]))
+    getProviderUsage.mockResolvedValue(
+      providerReport({
+        antigravity: {
+          state: "ok",
+          message: null,
+          checked_at: now() - 60,
+          command: "agy usage --output-format json",
+          raw_lines: [],
+          agent_enabled: true,
+          groups: [
+            {
+              name: "Gemini Models",
+              description: null,
+              models: [],
+              buckets: [
+                {
+                  id: "gemini-weekly",
+                  kind: "weekly",
+                  window: "weekly",
+                  label: null,
+                  remaining_percent: 18,
+                  resets_at: now() + 86_400,
+                  disabled: false,
+                },
+              ],
+            },
+          ],
+        },
+        mistral: {
+          settings: { monthly_credits_usd: 25.5, billing_day: 1 },
+          configured: false,
+          period_start: now() - 86_400,
+          resets_at: now() + 20 * 86_400,
+          spent_usd: 9.93,
+          used_percent: 38.9,
+          status: "ok",
+          models: [],
+          unpriced_tokens: 0,
+          calls: 373,
+          sessions: 12,
+          last_used_at: now() - 600,
+          previous_period_calls: 0,
+          prices_as_of: "2026-12-07",
+          console_url: "https://console.mistral.ai/usage",
+          checked_at: now(),
+        },
+        unreported: [
+          {
+            agent_type: "pi",
+            tokens_7d: 1,
+            tokens_30d: 2,
+            sessions_30d: 1,
+            last_used_at: null,
+          },
+        ],
+      })
+    )
+    await mount()
+    const antigravity = within(
+      await screen.findByRole("region", { name: "Google Antigravity" })
+    )
+    expect(antigravity.getByText("Running low")).toBeInTheDocument()
+    expect(antigravity.getByText("18% left")).toBeInTheDocument()
+    const mistral = within(screen.getByRole("region", { name: "Mistral" }))
+    expect(mistral.getByText("$9.93 of $25.50")).toBeInTheDocument()
+    expect(
+      screen.getByText(/Google Antigravity is asked through its own CLI/)
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/codeg doesn't call Mistral or read your key/)
+    ).toBeInTheDocument()
+  })
+
+  it("leaves Antigravity and Mistral out where neither is in use", async () => {
+    getPlanUsage.mockResolvedValue(report([]))
+    getProviderUsage.mockResolvedValue(
+      providerReport({
+        antigravity: {
+          state: "not_installed",
+          message: null,
+          checked_at: now(),
+          command: "agy usage --output-format json",
+          raw_lines: [],
+          groups: [],
+          agent_enabled: false,
+        },
+      })
+    )
+    await mount()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(
+      screen.queryByRole("region", { name: "Google Antigravity" })
+    ).toBeNull()
+    expect(screen.queryByRole("region", { name: "Mistral" })).toBeNull()
+  })
+
   it("shows Codex's credits when the account has some", async () => {
     getPlanUsage.mockResolvedValue(
       report([
