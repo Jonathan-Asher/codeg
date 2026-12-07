@@ -326,8 +326,10 @@ pub struct MessageTurn {
     /// On a USER turn that names a rewind point (`agent_message_id`): why the
     /// agent's session can NOT be cut back to just before it after all, where
     /// the history itself says so. The transcript then offers no in-place
-    /// edit of the message — only the fork — and the backend refuses one
-    /// without asking the agent (`crate::acp::rewind`).
+    /// edit of the message (a fork for [`RewindBlock::HistoryFormat`], no edit
+    /// at all for the others, whose reply before is out of a fork's reach
+    /// too), and the backend refuses one without asking the agent
+    /// (`crate::acp::rewind`).
     ///
     /// Set by the Codex parser only: codex-acp resolves a rewind against the
     /// turns of the thread itself, so a forked thread's inherited history and

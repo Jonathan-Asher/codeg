@@ -27,10 +27,11 @@
 //! after its fork point — the history above it, which the conversation shows,
 //! is its parent's — so an inherited message answers "not in session" and the
 //! fork's own first message "lies before the first turn" (both `-32602`,
-//! measured against codex-acp 2.13.0 on a copy of a forked thread). The Codex
-//! parser marks those turns ([`MessageTurn::rewind_block`]): the transcript
-//! offers only the fork for them, and [`resolve_rewind_point`] refuses one
-//! without asking the agent.
+//! measured against codex-acp 2.13.0 on a copy of a forked thread; a fork at
+//! the inherited reply before either fails the same way). The Codex parser
+//! marks those turns ([`MessageTurn::rewind_block`]): the transcript offers no
+//! edit of them (only the fork, for a history codex can't revert at all), and
+//! [`resolve_rewind_point`] refuses one without asking the agent.
 //!
 //! **Which turn the user means** is named by that agent id and nothing else:
 //! the fresh parse is searched for exactly it, which no amount of history
