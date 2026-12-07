@@ -188,15 +188,34 @@ describe("LiveTurnStats", () => {
     })
     expect(clock().textContent).toBe("1m 5s")
 
+    // Shown again (a tab brought to front, a space switched back to): the
+    // render that shows it paints the time as it is, with no timer run in
+    // between — it never shows the time it stopped at first.
     rerender(view(false))
-    act(() => {
-      vi.advanceTimersByTime(0)
-    })
     expect(clock().textContent).toBe("1m 15s")
     act(() => {
       vi.advanceTimersByTime(1_000)
     })
     expect(clock().textContent).toBe("1m 16s")
+  })
+
+  it("runs no clock for a hidden row, one for a shown row", () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(65_000)
+    const view = (hidden: boolean) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <OverlayHostHiddenProvider hidden={hidden}>
+          <LiveTurnStats message={msg([textBlock("Writing the fix")])} />
+        </OverlayHostHiddenProvider>
+      </NextIntlClientProvider>
+    )
+    const { rerender } = render(view(true))
+    expect(vi.getTimerCount()).toBe(0)
+    rerender(view(false))
+    // The clock's tick and the speed's sampler.
+    expect(vi.getTimerCount()).toBe(2)
+    rerender(view(true))
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it("suspends the elapsed timer while paused and catches up on resume", () => {
@@ -221,9 +240,6 @@ describe("LiveTurnStats", () => {
         <LiveTurnStats message={message} paused={false} />
       </NextIntlClientProvider>
     )
-    act(() => {
-      vi.advanceTimersByTime(0)
-    })
     expect(view.container.textContent).toBe("25s")
     view.unmount()
   })
