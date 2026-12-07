@@ -7,7 +7,10 @@
  * window with the space's color, and answers ⌃1–9, the next / previous
  * space keys (⌘⌥← / ⌘⌥→) and the mouse's back / forward buttons (unless
  * Settings gives them to the tab), the last two with the space transition.
- * Renders nothing.
+ * Also notes when each space was in front (`space-recency`), so a session
+ * that is a tab of two spaces opens in the one he was in last, and says so
+ * when a session opened from here lives in a space another browser tab shows
+ * (`open-session-in-space`). Renders nothing.
  *
  * Against a server without spaces the list never arrives (`supported` false)
  * and none of the rest happens: the window is what it always was.
@@ -38,6 +41,8 @@ import { forgetSpaceRecords } from "@/lib/tab-set-backend"
 import { cacheSpaceThemes, setWindowSpaceColor } from "@/lib/window-theme"
 import { currentServerKey } from "@/lib/workspace-window"
 import { useWindowSpaceReport } from "@/hooks/use-window-space-report"
+import { useRecordSpaceRecency } from "@/lib/space-recency"
+import { setOpenElsewhereNotifier } from "@/lib/open-session-in-space"
 import {
   subscribeWindowRegistry,
   windowShowingConversation,
@@ -195,6 +200,16 @@ export function SpacesBridge() {
 
   // ── The mouse's back / forward buttons ───────────────────────────────────
   useSpaceMouseButtons(supported === true)
+
+  // ── Going to a session in its space ──────────────────────────────────────
+  useRecordSpaceRecency(supported === true)
+  useEffect(
+    () =>
+      setOpenElsewhereNotifier((space) =>
+        toast(t("openElsewhere", { name: space.name }))
+      ),
+    [t]
+  )
 
   return null
 }

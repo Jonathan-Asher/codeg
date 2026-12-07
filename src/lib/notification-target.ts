@@ -73,11 +73,13 @@ export interface NotificationOpenDeps {
   switchTab: (tabId: string) => void
   /** Whether the conversation still exists. */
   conversationExists: (conversationId: number) => Promise<boolean>
+  /** Open the conversation: in its space when it is a tab of another one
+   *  (`open-session-in-space`). Awaited, so the next click comes after. */
   openConversation: (
     folderId: number,
     conversationId: number,
     agentType: AgentType
-  ) => void
+  ) => void | Promise<unknown>
   /** Tell the user the session is gone. */
   onMissing: () => void
 }
@@ -85,10 +87,11 @@ export interface NotificationOpenDeps {
 /**
  * Bring the user to the session a notification is about.
  *
- * Its own tab first, when it is still open and still shows that session.
- * Otherwise the conversation, opened the way search opens one. A draft whose
- * tab was closed, or a conversation deleted since, is gone: the user is told
- * so.
+ * Its own tab first, when it is in the set on screen and still shows that
+ * session. Otherwise the conversation, opened the way search opens one: in
+ * the space that has it as a tab, when that is not the one on screen. A draft
+ * whose tab was closed, or a conversation deleted since, is gone: the user is
+ * told so.
  */
 export async function openNotificationTarget(
   target: NotificationTarget,
@@ -113,7 +116,7 @@ export async function openNotificationTarget(
     agentType != null &&
     (await deps.conversationExists(conversationId))
   ) {
-    deps.openConversation(folderId, conversationId, agentType)
+    await deps.openConversation(folderId, conversationId, agentType)
     return "conversation"
   }
   deps.onMissing()

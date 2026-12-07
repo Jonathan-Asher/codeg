@@ -3443,7 +3443,7 @@
       "openNewTabHint": "與以前相同：單擊預覽，⌘K 開啟分頁",
       "openReplace": "取代目前分頁",
       "openReplaceHint": "在目前分頁開啟，除非它已固定",
-      "openModifiersHint": "⌘/Ctrl+點擊或 ⌘/Ctrl+Enter：新分頁 · ⌥/Alt+點擊或 ⌥/Alt+Enter：此分頁",
+      "openModifiersHint": "⌘/Ctrl+點擊或 ⌘/Ctrl+Enter：新分頁 · ⌥/Alt+點擊或 ⌥/Alt+Enter：此空間的此分頁",
       "dragNeedsManualSort": "將排序切換為「手動」即可拖曳",
       "switchToManualOrder": "切換為手動排序",
       "switchToManualOrderHint": "保留目前看到的順序，之後可拖曳分頁",

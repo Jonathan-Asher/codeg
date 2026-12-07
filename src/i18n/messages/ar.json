@@ -3443,7 +3443,7 @@
       "openNewTabHint": "كما في السابق: النقرة تعرض معاينة، و⌘K تفتح علامة تبويب",
       "openReplace": "استبدال علامة التبويب الحالية",
       "openReplaceHint": "في علامة التبويب الحالية ما لم تكن مثبّتة",
-      "openModifiersHint": "⌘/Ctrl مع النقر أو ⌘/Ctrl+Enter: علامة تبويب جديدة · ⌥/Alt مع النقر أو ⌥/Alt+Enter: علامة التبويب هذه",
+      "openModifiersHint": "⌘/Ctrl مع النقر أو ⌘/Ctrl+Enter: علامة تبويب جديدة · ⌥/Alt مع النقر أو ⌥/Alt+Enter: علامة التبويب هذه، في هذه المساحة",
       "dragNeedsManualSort": "غيّر الترتيب إلى يدوي لتتمكن من السحب",
       "switchToManualOrder": "التبديل إلى الترتيب اليدوي",
       "switchToManualOrderHint": "الإبقاء على الترتيب الظاهر الآن وسحب علامات التبويب انطلاقًا منه",

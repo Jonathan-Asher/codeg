@@ -39,12 +39,17 @@ export function useOpenTaskConversation() {
       const sel = fresh.conversation_selection
       if (!sel) return "none"
       // Loaded on use: the tab store pulls in the whole workspace store, which
-      // the task dialogs never need until the user navigates.
-      const { useTabStore } = await import("@/stores/tab-store")
-      route?.openConversations()
-      useTabStore
-        .getState()
-        .openTab(sel.folder_id, sel.conversation_id, sel.agent_type, true)
+      // the task dialogs never need until the user navigates. In its space
+      // when another space has it as a tab (`open-session-in-space`).
+      const { goToSession } = await import("@/lib/open-session-in-space")
+      void goToSession(
+        {
+          folderId: sel.folder_id,
+          conversationId: sel.conversation_id,
+          agentType: sel.agent_type,
+        },
+        { beforeOpen: () => route?.openConversations() }
+      )
       return "opened"
     },
     [route]

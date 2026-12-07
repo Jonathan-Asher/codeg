@@ -3443,7 +3443,7 @@
       "openNewTabHint": "Como antes: um clique mostra uma prévia, ⌘K abre uma aba",
       "openReplace": "Substituir a aba atual",
       "openReplaceHint": "Na aba atual, a menos que esteja fixada",
-      "openModifiersHint": "⌘/Ctrl+clique ou ⌘/Ctrl+Enter: aba nova · ⌥/Alt+clique ou ⌥/Alt+Enter: esta aba",
+      "openModifiersHint": "⌘/Ctrl+clique ou ⌘/Ctrl+Enter: aba nova · ⌥/Alt+clique ou ⌥/Alt+Enter: esta aba, neste espaço",
       "dragNeedsManualSort": "Mude Ordenar para Manual para arrastar",
       "switchToManualOrder": "Mudar para ordem manual",
       "switchToManualOrderHint": "Mantém a ordem que você vê e permite arrastar as abas a partir dela",

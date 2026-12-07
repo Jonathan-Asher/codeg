@@ -31,12 +31,25 @@ import {
   useTabStore,
   type TabItemInternal,
 } from "@/stores/tab-store"
+import { resetSpacesStore, useSpacesStore } from "@/stores/spaces-store"
+import { noteServerTabSet } from "@/lib/tab-set-cache"
+import { __resetWorkspaceWindowForTests } from "@/lib/workspace-window"
+import type { Space } from "@/lib/types"
 import {
   KEEP_UNDO_WINDOW_MS,
   resetOpenSessionForTests,
+  useGoToSession,
   useKeepOpenedSession,
   useOpenSession,
 } from "./use-open-session"
+
+// A move to another space: the tests put that space's tabs on screen.
+const spaceMove = vi.hoisted(() => ({
+  switchTo: vi.fn<(space: unknown) => Promise<unknown>>(),
+}))
+vi.mock("@/lib/space-switch", () => ({
+  switchWindowToSpace: (space: unknown) => spaceMove.switchTo(space),
+}))
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
@@ -464,5 +477,137 @@ describe("a double-click on a sidebar row", () => {
     open(2, { source: "sidebar" })
     keep(3)
     expect(ids()).toEqual([id(2), id(3)])
+  })
+})
+
+describe("useGoToSession: a session another space has as a tab", () => {
+  const space = (id: number, over: Partial<Space> = {}): Space => ({
+    id,
+    name: `Space ${id}`,
+    color: null,
+    icon: null,
+    sortOrder: id,
+    isDefault: false,
+    tabsVersion: 0,
+    ...over,
+  })
+  const ONE = space(1, { isDefault: true, sortOrder: 0 })
+  const THREE = space(3)
+
+  /** Session 2 is a tab of space 1; the window is on space 3, on tab 1. */
+  function seedSpaces() {
+    seed([sessionTab(1)], id(1))
+    resetSpacesStore()
+    useSpacesStore.setState({ supported: true, spaces: [ONE, THREE] })
+    __resetWorkspaceWindowForTests(null, { kind: "space", spaceId: 3 })
+    noteServerTabSet({ kind: "default" }, 1, [
+      {
+        id: 1,
+        folder_id: 1,
+        conversation_id: 2,
+        agent_type: "claude_code",
+        position: 0,
+        is_active: true,
+        is_pinned: true,
+      },
+    ])
+    // A switch to space 1 puts its tabs on screen: session 2's, in front.
+    spaceMove.switchTo.mockReset()
+    spaceMove.switchTo.mockImplementation(async () => {
+      useTabStore.setState({
+        rawTabs: [sessionTab(2, { isPinned: false })],
+        activeTabId: id(2),
+        tabsHydrated: true,
+      })
+      return { kind: "switched" }
+    })
+  }
+
+  afterEach(() => {
+    resetSpacesStore()
+    __resetWorkspaceWindowForTests()
+  })
+
+  async function goTo(
+    conversationId: number,
+    options: Parameters<ReturnType<typeof useGoToSession>>[1]
+  ) {
+    const { result } = renderHook(() => useGoToSession())
+    let outcome: unknown
+    await act(async () => {
+      outcome = await result.current(
+        { id: conversationId, folderId: 1, agentType: "claude_code" },
+        options
+      )
+    })
+    return outcome
+  }
+
+  it("takes a sidebar click to that space, to its tab", async () => {
+    seedSpaces()
+    expect(await goTo(2, { source: "sidebar" })).toBe("switched")
+    expect(spaceMove.switchTo).toHaveBeenCalledWith(ONE)
+    // Its tab there, as it was: not a second one.
+    expect(ids()).toEqual([id(2)])
+    expect(active()).toBe(id(2))
+  })
+
+  it("goes there on ⌘-click too: the session has its tab already", async () => {
+    seedSpaces()
+    await goTo(2, { source: "sidebar", intent: "new_tab" })
+    expect(spaceMove.switchTo).toHaveBeenCalledWith(ONE)
+    expect(ids()).toEqual([id(2)])
+  })
+
+  it("opens it here, in this space, on ⌥-click", async () => {
+    seedSpaces()
+    expect(
+      await goTo(2, { source: "sidebar", intent: "replace", here: true })
+    ).toBe("here")
+    expect(spaceMove.switchTo).not.toHaveBeenCalled()
+    // ⌥ is "this tab" as well: in place of the tab in front.
+    expect(ids()).toEqual([id(2)])
+    expect(popClosedTab()).toMatchObject({ conversationId: 1 })
+  })
+
+  it("brings forward its tab here when this space has it too", async () => {
+    seedSpaces()
+    useTabStore.setState({ rawTabs: [sessionTab(1), sessionTab(2)] })
+    expect(await goTo(2, { source: "sidebar" })).toBe("here")
+    expect(spaceMove.switchTo).not.toHaveBeenCalled()
+    expect(active()).toBe(id(2))
+  })
+
+  it("opens a session no space has here, at once, as before", () => {
+    seedSpaces()
+    const { result } = renderHook(() => useGoToSession())
+    act(() => {
+      void result.current(
+        { id: 3, folderId: 1, agentType: "claude_code" },
+        { source: "sidebar" }
+      )
+    })
+    // In the same act: no round trip held the click up.
+    expect(ids()).toEqual([id(3)])
+    expect(spaceMove.switchTo).not.toHaveBeenCalled()
+  })
+
+  it('takes a switcher pick there, even in its "switch this tab" mode', async () => {
+    seedSpaces()
+    await goTo(2, { source: "switcher", intent: "replace" })
+    expect(spaceMove.switchTo).toHaveBeenCalledWith(ONE)
+    expect(ids()).toEqual([id(2)])
+  })
+
+  it("keeps a double-clicked row's session in its space", async () => {
+    seedSpaces()
+    const { result } = renderHook(() => useKeepOpenedSession())
+    await act(async () => {
+      result.current({ id: 2, folderId: 1, agentType: "claude_code" })
+      await Promise.resolve()
+    })
+    expect(spaceMove.switchTo).toHaveBeenCalledWith(ONE)
+    expect(ids()).toEqual([id(2)])
+    expect(useTabStore.getState().rawTabs[0].isPinned).toBe(true)
   })
 })

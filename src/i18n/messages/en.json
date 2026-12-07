@@ -3443,7 +3443,7 @@
       "openNewTabHint": "As before: a click previews, ⌘K opens a tab",
       "openReplace": "Replace the current tab",
       "openReplaceHint": "In the tab in front, unless it's pinned",
-      "openModifiersHint": "⌘/Ctrl-click or ⌘/Ctrl+Enter: a new tab · ⌥/Alt-click or ⌥/Alt+Enter: this tab",
+      "openModifiersHint": "⌘/Ctrl-click or ⌘/Ctrl+Enter: a new tab · ⌥/Alt-click or ⌥/Alt+Enter: this tab, in this space",
       "dragNeedsManualSort": "Switch Sort to Manual to drag",
       "switchToManualOrder": "Switch to manual order",
       "switchToManualOrderHint": "Keep the order you see and drag tabs from there",

@@ -100,6 +100,7 @@ import {
   subscribeWaitingHarnessLink,
   waitingHarnessLink,
 } from "@/lib/harness-link"
+import { requestConversationFocus } from "@/lib/conversation-focus"
 import { PetFocusBridge } from "./deep-link-bootstrap"
 
 /** One-shot backend slot, mirroring `PENDING_FOCUS`'s atomic take. */
@@ -206,9 +207,8 @@ describe("PetFocusBridge", () => {
     )
   })
 
-  // A link shows the session in its space; a pet click opens it where the
-  // user is, as it always has.
-  it("opens a link's session in its space, and a pet click's here", async () => {
+  // A link and a pet click alike show the session in its space.
+  it("opens a link's session in its space, and a pet click's too", async () => {
     useAppWorkspaceStore.setState({ foldersHydrated: true })
     tabs = { ...tabs, tabsHydrated: true }
     takePendingDeepLink = parkOne({
@@ -236,7 +236,45 @@ describe("PetFocusBridge", () => {
     await waitFor(() =>
       expect(tabs.openTab).toHaveBeenCalledWith(7, 9, "codex", true)
     )
-    expect(inSpace.open).toHaveBeenCalledTimes(1)
+    expect(inSpace.open).toHaveBeenCalledTimes(2)
+    expect(inSpace.open.mock.calls[1][0]).toEqual({
+      folderId: 7,
+      conversationId: 9,
+      agentType: "codex",
+    })
+  })
+
+  // A session badge in a transcript, and what Quick Ask hands over, go the
+  // same way.
+  it("opens a transcript badge's session and Quick Ask's in their space", async () => {
+    desktop = true
+    useAppWorkspaceStore.setState({ foldersHydrated: true })
+    tabs = { ...tabs, tabsHydrated: true }
+    takePendingQuickAskFocus = vi.fn(async () => [
+      { folderId: 7, conversationId: 21, agent: "claude_code" },
+    ])
+    render(<PetFocusBridge />)
+    await waitFor(() =>
+      expect(tabs.openTab).toHaveBeenCalledWith(7, 21, "claude_code", true)
+    )
+    expect(inSpace.open.mock.calls[0][0]).toEqual({
+      folderId: 7,
+      conversationId: 21,
+      agentType: "claude_code",
+    })
+
+    act(() => {
+      requestConversationFocus({
+        folderId: 7,
+        conversationId: 22,
+        agent: "claude_code",
+      })
+    })
+    await waitFor(() =>
+      expect(tabs.openTab).toHaveBeenCalledWith(7, 22, "claude_code", true)
+    )
+    expect(inSpace.open).toHaveBeenCalledTimes(2)
+    expect(inSpace.open.mock.calls[1][0]).toMatchObject({ conversationId: 22 })
   })
 
   it("opens the tab when a warm link nudges after it subscribed", async () => {

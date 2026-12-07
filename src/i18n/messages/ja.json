@@ -3443,7 +3443,7 @@
       "openNewTabHint": "従来どおり：クリックはプレビュー、⌘Kはタブを開きます",
       "openReplace": "現在のタブを置き換える",
       "openReplaceHint": "固定されていなければ、手前のタブで開きます",
-      "openModifiersHint": "⌘/Ctrl+クリックまたは⌘/Ctrl+Enter：新しいタブ · ⌥/Alt+クリックまたは⌥/Alt+Enter：このタブ",
+      "openModifiersHint": "⌘/Ctrl+クリックまたは⌘/Ctrl+Enter：新しいタブ · ⌥/Alt+クリックまたは⌥/Alt+Enter：このスペースのこのタブ",
       "dragNeedsManualSort": "ドラッグするには並べ替えを「手動」にしてください",
       "switchToManualOrder": "手動の並び順に切り替え",
       "switchToManualOrderHint": "今の並び順のまま、タブをドラッグできるようにします",

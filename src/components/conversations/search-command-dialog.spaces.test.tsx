@@ -39,11 +39,28 @@ const h = vi.hoisted(() => ({
   activeTabId: null as string | null,
 }))
 
-vi.mock("@/hooks/use-open-session", () => ({
-  useOpenSession:
-    () => (target: { id: number; folderId: number; agentType: string }) =>
-      h.openTab(target.folderId, target.id, target.agentType, true),
-}))
+// The pick goes through the real `open-session-in-space`; the open rule
+// itself stands in as a kept tab.
+vi.mock("@/hooks/use-open-session", async () => {
+  const { openSessionInItsSpace } = await import("@/lib/open-session-in-space")
+  return {
+    useGoToSession:
+      () =>
+      (
+        target: { id: number; folderId: number; agentType: string },
+        options: { here?: boolean }
+      ) =>
+        openSessionInItsSpace(
+          {
+            folderId: target.folderId,
+            conversationId: target.id,
+            agentType: target.agentType as never,
+          },
+          () => h.openTab(target.folderId, target.id, target.agentType, true),
+          { here: options.here === true }
+        ),
+  }
+})
 
 vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
 

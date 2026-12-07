@@ -24,7 +24,6 @@ import {
 
 import { AgentIcon } from "@/components/agent-icon"
 import { usePersonalAgent } from "@/contexts/personal-agent-context"
-import { useTabActions } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import type {
   AgentType,
@@ -35,6 +34,7 @@ import type {
   TimelineRow,
 } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { goToSession } from "@/lib/open-session-in-space"
 import { cn } from "@/lib/utils"
 import { requestTasksFocus } from "@/lib/workbench-focus"
 import { useBotLive } from "@/stores/personal-agent-roster-store"
@@ -551,10 +551,10 @@ export function useOpenWork(): (target: WorkTarget) => void {
 }
 
 /** Take the work out of the page: the board for a task, a conversation tab
- *  (where the owner can write in it) otherwise. */
+ *  (where the owner can write in it) otherwise — in its space when another
+ *  space has it as a tab (`open-session-in-space`). */
 export function useOpenInWorkbench() {
   const { setRoute, openConversations } = useWorkbenchRoute()
-  const { openTab } = useTabActions()
   return (target: WorkTarget) => {
     if (target.mode === "task") {
       requestTasksFocus({ folderId: target.folderId })
@@ -563,8 +563,14 @@ export function useOpenInWorkbench() {
     }
     if (target.conversationId == null || target.agentType == null) return
     if (target.folderId == null) return
-    openConversations()
-    openTab(target.folderId, target.conversationId, target.agentType)
+    void goToSession(
+      {
+        folderId: target.folderId,
+        conversationId: target.conversationId,
+        agentType: target.agentType,
+      },
+      { pin: false, beforeOpen: openConversations }
+    )
   }
 }
 

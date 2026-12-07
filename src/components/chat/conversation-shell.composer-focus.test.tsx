@@ -376,6 +376,56 @@ describe("asking again for the chat in front", () => {
     act(() => requestComposerFocus())
     await nextFrame()
     expect(composer("A")).not.toHaveFocus()
+    expect(askList("A")).toHaveFocus()
+  })
+
+  // A notification about the question (or the permission) the chat in front
+  // waits on, clicked from another app: the window comes back with the caret
+  // in the empty composer, and the click hands the card the keyboard.
+  it("hands a waiting permission the keyboard from the empty composer", async () => {
+    renderWorkspace({ front: "A", a: { permission: permission("A") } })
+    await nextFrame()
+    place(composer("A"))
+    leaveWindow()
+    await windowComesBack()
+    expect(composer("A")).toHaveFocus()
+
+    act(() => requestComposerFocus())
+    await nextFrame()
+    const entry = tab("A").querySelector("[data-card-entry]")
+    expect(entry).not.toBeNull()
+    expect(entry).toHaveFocus()
+  })
+
+  it("leaves a composer with text in it alone, card or not", async () => {
+    renderWorkspace({ front: "A", a: { ask: ask("A") } })
+    await nextFrame()
+    composer("A").value = "half a thought"
+    place(composer("A"))
+
+    act(() => requestComposerFocus())
+    await nextFrame()
+    expect(composer("A")).toHaveFocus()
+  })
+
+  it("leaves the keyboard in the card's own text field", async () => {
+    renderWorkspace({ front: "A", a: { question: question("A") } })
+    await nextFrame()
+    place(questionField("A"))
+
+    act(() => requestComposerFocus())
+    await nextFrame()
+    expect(questionField("A")).toHaveFocus()
+  })
+
+  it("hands nothing to a card of a chat in the background", async () => {
+    renderWorkspace({ front: "A", b: { ask: ask("B") } })
+    await nextFrame()
+    place(screen.getByText("Sidebar row"))
+
+    act(() => requestComposerFocus())
+    await nextFrame()
+    expect(composer("A")).toHaveFocus()
   })
 })
 

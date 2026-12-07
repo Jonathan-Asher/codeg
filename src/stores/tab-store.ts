@@ -479,7 +479,12 @@ export interface TabStoreState {
     folderId: number,
     conversationId: number,
     agentType: AgentType,
-    opts: { pin: boolean; title?: string }
+    opts: {
+      pin: boolean
+      title?: string
+      /** In THIS window even when another window shows it (`openTab`'s). */
+      here?: boolean
+    }
   ) => void
   /**
    * Take back the latest `replaceTabWithConversation`, while the session it
@@ -3168,7 +3173,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     requestedFolderId,
     conversationId,
     agentType,
-    { pin, title }
+    { pin, title, here }
   ) => {
     const folderId = canonicalConversationFolder(
       requestedFolderId,
@@ -3192,11 +3197,20 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         conversationId
       ) < 0
     if (!target || !replaceable) {
-      get().openTab(folderId, conversationId, agentType, pin, title)
+      if (here === true) {
+        get().openTab(folderId, conversationId, agentType, pin, title, {
+          here: true,
+        })
+      } else {
+        get().openTab(folderId, conversationId, agentType, pin, title)
+      }
       return
     }
     // Shown by another window: focused there, this tab left as it is.
-    if (crossWindowOpen?.({ folderId, conversationId, agentType }) === true) {
+    if (
+      here !== true &&
+      crossWindowOpen?.({ folderId, conversationId, agentType }) === true
+    ) {
       return
     }
     useFolderTabsStore.getState().activateScope(folderScope(folderId))

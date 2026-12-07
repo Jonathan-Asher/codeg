@@ -83,8 +83,19 @@ vi.mock("@/contexts/workbench-route-context", () => ({
     openConversations: h.openConversations,
   }),
 }))
-vi.mock("@/contexts/tab-context", () => ({
-  useTabActions: () => ({ openTab: h.openTab }),
+// Which space it opens in has tests of its own
+// (`open-session-in-space.test.ts`): here it opens in the set on screen.
+vi.mock("@/lib/open-session-in-space", () => ({
+  goToSession: (
+    target: { folderId: number; conversationId: number; agentType: string },
+    options: { pin?: boolean; beforeOpen?: () => void }
+  ) => {
+    options.beforeOpen?.()
+    h.openTab(target.folderId, target.conversationId, target.agentType, {
+      pin: options.pin,
+    })
+    return Promise.resolve("here")
+  },
 }))
 vi.mock("@/lib/workbench-focus", () => ({
   requestTasksFocus: h.focusTasks,
@@ -252,7 +263,7 @@ describe("PersonalAgentWorkDrawer — a conversation", () => {
       screen.getByRole("button", { name: "Open the conversation" })
     )
     expect(h.openConversations).toHaveBeenCalledTimes(1)
-    expect(h.openTab).toHaveBeenCalledWith(7, 41, "codex")
+    expect(h.openTab).toHaveBeenCalledWith(7, 41, "codex", { pin: false })
     expect(usePersonalAgentUi.getState().workOpen).toBe(false)
   })
 })

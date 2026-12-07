@@ -21,7 +21,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { useTabStore } from "@/contexts/tab-context"
+import { goToSession } from "@/lib/open-session-in-space"
 import { getAutoResumeStatus, stopAutoResume } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import {
@@ -39,10 +39,13 @@ export const AUTO_RESUME_TOAST_ID = "auto-resume"
 /** How long the toast stays once every resume has settled. */
 const SETTLED_TOAST_MS = 8_000
 
+/** In its space when another space has it as a tab. */
 function openConversation(item: AutoResumeItem) {
-  useTabStore
-    .getState()
-    .openTab(item.folder_id, item.conversation_id, item.agent_type, true)
+  void goToSession({
+    folderId: item.folder_id,
+    conversationId: item.conversation_id,
+    agentType: item.agent_type,
+  })
 }
 
 /** One session of the batch. Named as the sidebar names it now — the batch

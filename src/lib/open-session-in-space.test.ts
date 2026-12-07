@@ -13,6 +13,14 @@ const h = vi.hoisted(() => ({
   find: null as unknown as Mock<(...args: unknown[]) => unknown>,
   switchTo: null as unknown as Mock<(...args: unknown[]) => unknown>,
   posts: [] as unknown[],
+  // This window's copies of the spaces' tabs, by server key and set key.
+  copies: new Map<
+    string,
+    {
+      version: number
+      items: Array<{ conversation_id: number | null; agent_type: string }>
+    }
+  >(),
 }))
 
 vi.mock("@/lib/spaces-api", () => ({
@@ -28,6 +36,14 @@ vi.mock("@/lib/space-switch", () => ({
   switchWindowToSpace: (...args: unknown[]) => h.switchTo(...args),
 }))
 
+vi.mock("@/lib/tab-set-cache", async () => {
+  const ww = await import("@/lib/workspace-window")
+  return {
+    cachedTabSet: (ref: import("@/lib/workspace-window").TabSetRef) =>
+      h.copies.get(`${ww.currentServerKey()}|${ww.tabSetKey(ref)}`) ?? null,
+  }
+})
+
 vi.mock("@/lib/window-bus", () => ({
   windowBusKey: () => "main",
   postWindowMessage: vi.fn(async (message: unknown) => {
@@ -40,6 +56,7 @@ vi.mock("@/stores/tab-store", async () => {
   const useTabStore = create(() => ({
     rawTabs: [] as Array<{ conversationId: number | null; agentType: string }>,
     tabsHydrated: true,
+    openTab: (() => {}) as (...args: unknown[]) => void,
   }))
   return { useTabStore, currentTabSetEpoch: () => h.epoch }
 })
@@ -52,9 +69,13 @@ import {
   __resetWorkspaceWindowForTests,
   type TabSetRef,
 } from "@/lib/workspace-window"
+import { noteSpaceShown, spaceRecencyKey } from "@/lib/space-recency"
 import {
+  cachedSessionSpaces,
   decideSessionSpace,
+  goToSession,
   openSessionInItsSpace,
+  setOpenElsewhereNotifier,
   type SessionSpaceDecision,
 } from "./open-session-in-space"
 
@@ -94,6 +115,7 @@ function decide(input: {
   spaceIds: number[] | null
   current?: TabSetRef
   spaces?: Space[]
+  recency?: Record<string, number>
 }): SessionSpaceDecision {
   return decideSessionSpace({
     supported: input.supported === undefined ? true : input.supported,
@@ -101,7 +123,19 @@ function decide(input: {
     spaceIds: input.spaceIds,
     spaces: input.spaces ?? BAR,
     current: input.current ?? { kind: "default" },
+    recency: input.recency,
   })
+}
+
+/** A copy of a space's tabs, holding these sessions (claude_code). */
+function copy(version: number, conversationIds: number[]) {
+  return {
+    version,
+    items: conversationIds.map((id) => ({
+      conversation_id: id,
+      agent_type: "claude_code",
+    })),
+  }
 }
 
 describe("decideSessionSpace", () => {
@@ -147,6 +181,90 @@ describe("decideSessionSpace", () => {
       space: HOME,
     })
   })
+
+  // A session that is a tab of two spaces: the one he was in last.
+  it("goes to the space of the two he was in last", () => {
+    expect(
+      decide({
+        spaceIds: [7, 3],
+        current: { kind: "space", spaceId: 9 },
+        recency: { s7: 100, s3: 200, default: 300 },
+      })
+    ).toEqual({ kind: "space", space: HOME })
+    expect(
+      decide({
+        spaceIds: [1, 3],
+        current: { kind: "space", spaceId: 7 },
+        recency: { s3: 200, default: 300 },
+      })
+    ).toEqual({ kind: "space", space: DEFAULT })
+  })
+
+  it("lets the bar's order decide between spaces never recorded", () => {
+    expect(
+      decide({ spaceIds: [3, 7], recency: { s99: 500 } }) // only a gone one
+    ).toEqual({ kind: "space", space: WORK })
+    // A recorded one beats one never recorded, wherever it is in the bar.
+    expect(decide({ spaceIds: [3, 7], recency: { s3: 1 } })).toEqual({
+      kind: "space",
+      space: HOME,
+    })
+  })
+
+  it("never goes to a deleted space, however recent", () => {
+    expect(
+      decide({ spaceIds: [42], recency: { s42: 9_999 } }) // gone from the bar
+    ).toEqual({ kind: "here" })
+  })
+})
+
+describe("cachedSessionSpaces", () => {
+  beforeEach(() => {
+    h.copies.clear()
+    resetSpacesStore()
+    useSpacesStore.setState({ supported: true, spaces: BAR })
+    __resetWorkspaceWindowForTests(null, { kind: "default" })
+  })
+
+  afterEach(() => {
+    __resetWorkspaceWindowForTests()
+  })
+
+  it("reads which spaces hold it from this window's copies", () => {
+    h.copies.set("local|s7", copy(0, [40]))
+    h.copies.set("local|s3", copy(0, [41]))
+    expect(cachedSessionSpaces(TARGET)).toEqual([7])
+  })
+
+  it("needs no copy of the set on screen", () => {
+    __resetWorkspaceWindowForTests(null, { kind: "space", spaceId: 7 })
+    h.copies.set("local|default", copy(0, [40]))
+    h.copies.set("local|s3", copy(0, [40]))
+    expect(cachedSessionSpaces(TARGET)).toEqual([1, 3])
+  })
+
+  it("says nothing while a copy is missing", () => {
+    h.copies.set("local|s7", copy(0, [40]))
+    expect(cachedSessionSpaces(TARGET)).toBeNull()
+  })
+
+  it("says nothing when a copy is behind the list", () => {
+    useSpacesStore.setState({
+      spaces: [DEFAULT, { ...WORK, tabsVersion: 5 }, HOME],
+    })
+    h.copies.set("local|s7", copy(4, []))
+    h.copies.set("local|s3", copy(0, []))
+    expect(cachedSessionSpaces(TARGET)).toBeNull()
+  })
+
+  it("tells sessions of another agent apart", () => {
+    h.copies.set("local|s7", {
+      version: 0,
+      items: [{ conversation_id: 40, agent_type: "codex" }],
+    })
+    h.copies.set("local|s3", copy(0, []))
+    expect(cachedSessionSpaces(TARGET)).toEqual([])
+  })
 })
 
 describe("openSessionInItsSpace", () => {
@@ -155,6 +273,8 @@ describe("openSessionInItsSpace", () => {
   beforeEach(() => {
     h.epoch = 0
     h.posts = []
+    h.copies.clear()
+    localStorage.clear()
     h.find = vi.fn<(...args: unknown[]) => unknown>(async () => [])
     h.switchTo = vi.fn<(...args: unknown[]) => unknown>(async () => ({
       kind: "switched",
@@ -169,6 +289,7 @@ describe("openSessionInItsSpace", () => {
   afterEach(() => {
     vi.useRealTimers()
     __resetWorkspaceWindowForTests()
+    window.history.replaceState(null, "", "/")
   })
 
   it("opens at once, without asking, on a server without spaces", async () => {
@@ -313,5 +434,221 @@ describe("openSessionInItsSpace", () => {
     await expect(done).resolves.toBe("here")
     expect(open).toHaveBeenCalledTimes(1)
     expect(h.find).not.toHaveBeenCalled()
+  })
+})
+
+describe("openSessionInItsSpace: every space's tabs at hand", () => {
+  let open: Mock<() => void>
+
+  beforeEach(() => {
+    h.epoch = 0
+    h.posts = []
+    h.copies.clear()
+    localStorage.clear()
+    h.find = vi.fn<(...args: unknown[]) => unknown>(async () => [])
+    h.switchTo = vi.fn<(...args: unknown[]) => unknown>(async () => ({
+      kind: "switched",
+    }))
+    open = vi.fn<() => void>()
+    resetSpacesStore()
+    useSpacesStore.setState({ supported: true, spaces: BAR })
+    useTabStore.setState({ rawTabs: [], tabsHydrated: true })
+    // On Home, as in the report: the session is a tab of Work.
+    __resetWorkspaceWindowForTests(null, { kind: "space", spaceId: 3 })
+  })
+
+  afterEach(() => {
+    __resetWorkspaceWindowForTests()
+    window.history.replaceState(null, "", "/")
+  })
+
+  it("opens at once, without asking, when no space has it", () => {
+    h.copies.set("local|default", copy(0, [11]))
+    h.copies.set("local|s7", copy(0, [12]))
+    void openSessionInItsSpace(TARGET, open)
+    // Before anything was awaited: a sidebar click is not held up.
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(h.find).not.toHaveBeenCalled()
+    expect(h.switchTo).not.toHaveBeenCalled()
+  })
+
+  it("goes to the space that has it, without asking the server", async () => {
+    h.copies.set("local|default", copy(0, []))
+    h.copies.set("local|s7", copy(0, [40]))
+    await expect(openSessionInItsSpace(TARGET, open)).resolves.toBe("switched")
+    expect(h.find).not.toHaveBeenCalled()
+    expect(h.switchTo).toHaveBeenCalledWith(WORK)
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks the server while a copy is missing", async () => {
+    h.copies.set("local|s7", copy(0, [40]))
+    h.find.mockResolvedValueOnce([7])
+    await expect(openSessionInItsSpace(TARGET, open)).resolves.toBe("switched")
+    expect(h.find).toHaveBeenCalledWith(40, "claude_code")
+    expect(h.switchTo).toHaveBeenCalledWith(WORK)
+  })
+
+  it("goes to the space of two he was in last", async () => {
+    h.copies.set("local|default", copy(0, [40]))
+    h.copies.set("local|s7", copy(0, [40]))
+    noteSpaceShown({ kind: "default" }, 1_000)
+    noteSpaceShown({ kind: "space", spaceId: 7 }, 2_000)
+    await openSessionInItsSpace(TARGET, open)
+    expect(h.switchTo).toHaveBeenCalledWith(WORK)
+
+    h.switchTo.mockClear()
+    noteSpaceShown({ kind: "default" }, 3_000)
+    await openSessionInItsSpace(TARGET, open)
+    expect(h.switchTo).toHaveBeenCalledWith(DEFAULT)
+  })
+
+  it("opens here when its tab was closed meanwhile", async () => {
+    // Work had it; the copy now says it does not.
+    h.copies.set("local|default", copy(0, []))
+    h.copies.set("local|s7", copy(1, []))
+    await expect(openSessionInItsSpace(TARGET, open)).resolves.toBe("here")
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(h.switchTo).not.toHaveBeenCalled()
+  })
+
+  it("opens here when the space that had it was deleted", async () => {
+    // Work is gone from the list; its copy (pruned or not) counts for nothing.
+    useSpacesStore.setState({ spaces: [DEFAULT, HOME] })
+    h.copies.set("local|default", copy(0, []))
+    h.copies.set("local|s7", copy(0, [40]))
+    noteSpaceShown({ kind: "space", spaceId: 7 }, 9_000)
+    await expect(openSessionInItsSpace(TARGET, open)).resolves.toBe("here")
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(h.switchTo).not.toHaveBeenCalled()
+  })
+
+  it("opens here, in this space, when asked to (⌥)", async () => {
+    h.copies.set("local|default", copy(0, []))
+    h.copies.set("local|s7", copy(0, [40]))
+    const done = openSessionInItsSpace(TARGET, open, { here: true })
+    expect(open).toHaveBeenCalledTimes(1)
+    await expect(done).resolves.toBe("here")
+    expect(h.find).not.toHaveBeenCalled()
+    expect(h.switchTo).not.toHaveBeenCalled()
+  })
+
+  // A remote server's window: its own copies and its own record of the
+  // spaces he was in, never the local server's (ids are per server).
+  it("reads a remote window's own server, not the local one", async () => {
+    window.history.replaceState(null, "", "/?remoteConnectionId=5")
+    h.copies.set("local|default", copy(0, [40]))
+    h.copies.set("local|s7", copy(0, []))
+    h.copies.set("remote-5|default", copy(0, [40]))
+    h.copies.set("remote-5|s7", copy(0, [40]))
+    // Locally he was in Default last; on the remote server, in Work.
+    localStorage.setItem(
+      spaceRecencyKey("local"),
+      JSON.stringify({ default: 9_000 })
+    )
+    localStorage.setItem(
+      spaceRecencyKey("remote-5"),
+      JSON.stringify({ default: 1_000, s7: 2_000 })
+    )
+    await openSessionInItsSpace(TARGET, open)
+    expect(h.switchTo).toHaveBeenCalledWith(WORK)
+  })
+
+  it("says where it is through the workspace's notice by default", async () => {
+    h.copies.set("local|default", copy(0, []))
+    h.copies.set("local|s7", copy(0, [40]))
+    h.switchTo.mockResolvedValueOnce({
+      kind: "elsewhere",
+      owner: "web-abc",
+      focused: false,
+    })
+    const notice = vi.fn()
+    const off = setOpenElsewhereNotifier(notice)
+    try {
+      await expect(openSessionInItsSpace(TARGET, open)).resolves.toBe(
+        "elsewhere"
+      )
+    } finally {
+      off()
+    }
+    expect(notice).toHaveBeenCalledWith(WORK)
+    expect(open).not.toHaveBeenCalled()
+  })
+})
+
+describe("goToSession", () => {
+  let openTab: Mock<(...args: unknown[]) => void>
+
+  beforeEach(() => {
+    h.epoch = 0
+    h.posts = []
+    h.copies.clear()
+    localStorage.clear()
+    h.find = vi.fn<(...args: unknown[]) => unknown>(async () => [])
+    h.switchTo = vi.fn<(...args: unknown[]) => unknown>(async () => ({
+      kind: "switched",
+    }))
+    openTab = vi.fn()
+    resetSpacesStore()
+    useSpacesStore.setState({ supported: true, spaces: BAR })
+    useTabStore.setState({ rawTabs: [], tabsHydrated: true, openTab })
+    __resetWorkspaceWindowForTests(null, { kind: "space", spaceId: 3 })
+    h.copies.set("local|default", copy(0, []))
+    h.copies.set("local|s7", copy(0, [40]))
+  })
+
+  afterEach(() => {
+    __resetWorkspaceWindowForTests()
+  })
+
+  it("opens a kept tab in the session's space, the route left first", async () => {
+    const order: string[] = []
+    openTab.mockImplementation(() => order.push("tab"))
+    await expect(
+      goToSession(TARGET, { beforeOpen: () => order.push("route") })
+    ).resolves.toBe("switched")
+    expect(h.switchTo).toHaveBeenCalledWith(WORK)
+    expect(openTab).toHaveBeenCalledWith(2, 40, "claude_code", true)
+    expect(order).toEqual(["route", "tab"])
+  })
+
+  it("opens a preview with its title when asked", async () => {
+    h.copies.set("local|s7", copy(0, []))
+    await goToSession(TARGET, { pin: false, title: "Parser" })
+    expect(openTab).toHaveBeenCalledWith(2, 40, "claude_code", false, "Parser")
+  })
+
+  it("opens here, in this window, on ⌥", async () => {
+    await expect(goToSession(TARGET, { here: true })).resolves.toBe("here")
+    expect(h.switchTo).not.toHaveBeenCalled()
+    expect(openTab).toHaveBeenCalledWith(
+      2,
+      40,
+      "claude_code",
+      true,
+      undefined,
+      {
+        here: true,
+      }
+    )
+  })
+
+  it("opens nothing here when another window shows its space", async () => {
+    h.switchTo.mockResolvedValueOnce({
+      kind: "elsewhere",
+      owner: "workspace-9",
+      focused: true,
+    })
+    const beforeOpen = vi.fn()
+    await expect(goToSession(TARGET, { beforeOpen })).resolves.toBe("elsewhere")
+    expect(openTab).not.toHaveBeenCalled()
+    expect(beforeOpen).not.toHaveBeenCalled()
+    expect(h.posts).toEqual([
+      expect.objectContaining({
+        type: "focus-conversation",
+        to: "workspace-9",
+        conversationId: 40,
+      }),
+    ])
   })
 })

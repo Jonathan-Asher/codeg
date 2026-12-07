@@ -8,7 +8,7 @@ import { getAgentLabel } from "@/lib/custom-agents"
 import type { DbConversationSummary } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { useTabStore } from "@/stores/tab-store"
+import { goToSession } from "@/lib/open-session-in-space"
 
 type LinkedConversation = Pick<
   DbConversationSummary,
@@ -49,17 +49,18 @@ export function useContinuationLinks(conversationId: number | null): {
   return { from, into }
 }
 
+/** Opens the linked session, in its space when another space has it as a
+ *  tab (`open-session-in-space`). */
 function useOpenLinked(): (conversation: LinkedConversation) => void {
   return useCallback((conversation: LinkedConversation) => {
-    useTabStore
-      .getState()
-      .openTab(
-        conversation.folder_id,
-        conversation.id,
-        conversation.agent_type,
-        true,
-        conversation.title ?? undefined
-      )
+    void goToSession(
+      {
+        folderId: conversation.folder_id,
+        conversationId: conversation.id,
+        agentType: conversation.agent_type,
+      },
+      { title: conversation.title ?? undefined }
+    )
   }, [])
 }
 

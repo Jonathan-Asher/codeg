@@ -64,11 +64,9 @@ import {
   intentFromModifiers,
   type SessionOpenIntent,
 } from "@/lib/session-open-decision"
-import { useOpenSession } from "@/hooks/use-open-session"
-import {
-  decideSessionSpace,
-  openSessionInItsSpace,
-} from "@/lib/open-session-in-space"
+import { useGoToSession } from "@/hooks/use-open-session"
+import { decideSessionSpace } from "@/lib/open-session-in-space"
+import { readSpaceRecency } from "@/lib/space-recency"
 import type { Space } from "@/lib/spaces-api"
 import { spaceSwatchHex } from "@/lib/space-colors"
 import { useSpacesStore } from "@/stores/spaces-store"
@@ -410,7 +408,7 @@ export function SearchCommandDialog({
       ),
     [openConversationKey]
   )
-  const openSession = useOpenSession()
+  const goToSession = useGoToSession()
   // "Switch this tab" mode (its own shortcut): Enter puts the pick in the tab
   // in front. ⌘Enter / ⌥Enter (or a click with ⌘ / ⌥) ask for a new tab or
   // this tab in either mode; they are read off the key or click that picks.
@@ -550,6 +548,12 @@ export function SearchCommandDialog({
     return startSessionSpaceIndex()
   }, [indexSpaces])
   const sessionSpaces = useSessionSpaces()
+  // When each space was last in front, as the dialog opens: of two spaces
+  // that hold a session, a pick goes to the one he was in last.
+  const spaceRecency = useMemo(
+    () => (open && indexSpaces ? readSpaceRecency() : undefined),
+    [open, indexSpaces]
+  )
   const spaceOfRow = useCallback(
     (conv: DbConversationSummary): Space | null => {
       if (!indexSpaces || openConversationIds.has(conv.id)) return null
@@ -562,10 +566,18 @@ export function SearchCommandDialog({
         spaceIds,
         spaces,
         current: tabSet,
+        recency: spaceRecency,
       })
       return decision.kind === "space" ? decision.space : null
     },
-    [indexSpaces, openConversationIds, sessionSpaces, spaces, tabSet]
+    [
+      indexSpaces,
+      openConversationIds,
+      sessionSpaces,
+      spaces,
+      tabSet,
+      spaceRecency,
+    ]
   )
 
   // The conversation in the active tab. It is never offered: picking it would
@@ -825,26 +837,17 @@ export function SearchCommandDialog({
   // while tabs follow the folder, for another folder's session (a view shows
   // one folder's tabs, so the pair could never show).
   const tTabs = useTranslations("Folder.tabs")
-  const tSpaces = useTranslations("Spaces")
   // A session picked here opens in its space (`open-session-in-space.ts`):
   // the window goes there, or the window that shows it brings it forward.
+  // ⌥↵ / ⌥-click open it here, in this space, as in the sidebar; the "switch
+  // this tab" mode alone does not.
   const openPickedSession = useCallback(
     (target: { id: number; folderId: number; agentType: AgentType }) => {
+      const here = pickIntentRef.current === "replace"
       const intent = takePickIntent()
-      void openSessionInItsSpace(
-        {
-          folderId: target.folderId,
-          conversationId: target.id,
-          agentType: target.agentType,
-        },
-        () => openSession(target, { source: "switcher", intent }),
-        {
-          onElsewhere: (space) =>
-            toast(tSpaces("openElsewhere", { name: space.name })),
-        }
-      )
+      void goToSession(target, { source: "switcher", intent, here })
     },
-    [openSession, takePickIntent, tSpaces]
+    [goToSession, takePickIntent]
   )
   const openInSplitTab = useCallback(
     (target: { id: number; folderId: number; agentType: AgentType }) => {

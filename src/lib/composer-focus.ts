@@ -1,4 +1,5 @@
 import {
+  canCardTakeFocus,
   isShown,
   isTypingTarget,
   pendingCardEntry,
@@ -243,6 +244,33 @@ export function composerTakesSwitch(composer: Element): boolean {
     return false
   }
   return !selectingText(scope)
+}
+
+/**
+ * The tab in front was asked for again (its row, a search pick, a
+ * notification's click) while one of its cards waits: that card takes the
+ * keyboard, as the switch to it would have handed it over — unless a dialog,
+ * menu or popover is up over the conversation, text is selected in it, the
+ * keyboard is in the card's controls already, or the user is typing (see
+ * `canCardTakeFocus`).
+ */
+export function cardTakesRequest(composer: Element): boolean {
+  if (typeof document === "undefined" || !isShown(composer)) return false
+  if (layerOver(composer)) return false
+  const scope = scopeOf(composer)
+  const entry = pendingCardEntry(scope)
+  if (!entry || selectingText(scope)) return false
+  const active = document.activeElement
+  if (
+    active &&
+    !isAway(active) &&
+    scope?.contains(active) &&
+    !composer.contains(active) &&
+    !active.closest(THREAD_SELECTOR)
+  ) {
+    return false
+  }
+  return canCardTakeFocus(entry)
 }
 
 export type RefocusTarget = "composer" | "card" | null

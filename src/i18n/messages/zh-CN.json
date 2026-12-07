@@ -3443,7 +3443,7 @@
       "openNewTabHint": "与以前相同：单击预览，⌘K 打开标签页",
       "openReplace": "替换当前标签页",
       "openReplaceHint": "在当前标签页打开，除非它已固定",
-      "openModifiersHint": "⌘/Ctrl+单击或 ⌘/Ctrl+Enter：新标签页 · ⌥/Alt+单击或 ⌥/Alt+Enter：此标签页",
+      "openModifiersHint": "⌘/Ctrl+单击或 ⌘/Ctrl+Enter：新标签页 · ⌥/Alt+单击或 ⌥/Alt+Enter：此空间的此标签页",
       "dragNeedsManualSort": "将排序切换为“手动”即可拖动",
       "switchToManualOrder": "切换为手动排序",
       "switchToManualOrderHint": "保留当前看到的顺序，之后可拖动标签页",
