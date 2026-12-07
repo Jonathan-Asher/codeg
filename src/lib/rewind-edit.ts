@@ -54,6 +54,18 @@ export interface RewindSendCallbacks {
 const AGENT_BUSY_REASON = "busy"
 
 /**
+ * Refusals no fork can take instead: the message belongs to the history a
+ * forked Codex conversation inherited, or is its first after the fork point,
+ * and the reply a fork would start from is inherited too — codex-acp holds
+ * only the thread's own turns, so it can't fork there either (see
+ * `rewindBlockReason`, `acp::rewind::block_reason`).
+ */
+const NO_FORK_REASONS: ReadonlySet<string> = new Set([
+  "forkedHistory",
+  "firstTurn",
+])
+
+/**
  * Send an edited message in place of `message`, and cut the view once the
  * agent's session was cut.
  *
@@ -191,7 +203,7 @@ export function rewindEditReport(
           key: "editMessageRefused",
           values: { reason: outcome.reason },
         },
-        offerFork: canFork,
+        offerFork: canFork && !NO_FORK_REASONS.has(outcome.reason),
       }
     case "unresolved":
       // The message has no rewind point the agent can name (a message the

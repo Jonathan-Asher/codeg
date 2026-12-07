@@ -657,53 +657,73 @@ describe("MessageListView: in-place edits (an agent that rewinds)", () => {
     )
   })
 
-  // A forked Codex conversation's inherited history, its first message after
-  // the fork, a history Codex can't rewind: the transcript says the agent
-  // can't cut its session back there, so the editor opens on the fork.
-  it.each([
-    ["inherited", L.editForkOnlyInherited],
-    ["first_own_turn", L.editForkOnlyFirstOwnTurn],
-    ["history_format", L.editForkOnlyHistoryFormat],
-  ] as const)(
-    "opens a message the agent can't rewind (%s) on the fork, saying why",
-    async (block, explanation) => {
-      const { field, editor, onEditUserMessage } = await openEditor(
-        "turn-2",
-        {},
-        [NAMED[0], NAMED[1], { ...NAMED[2], rewind_block: block }, NAMED[3]]
+  it("opens a message in a history the agent can't rewind on the fork, saying why", async () => {
+    // A Codex conversation started before codex had paginated history.
+    const { field, editor, onEditUserMessage } = await openEditor(
+      "turn-2",
+      {},
+      NAMED.map((turn) =>
+        turn.role === "user"
+          ? { ...turn, rewind_block: "history_format" as const }
+          : turn
       )
-      expect(within(editor).getByText(explanation)).toBeInTheDocument()
-      // Worded as the fork it is, with nothing in place to fall back from.
-      expect(screen.queryByText(L.editHintRewind)).toBeNull()
-      expect(
-        screen.queryByRole("button", { name: L.editSaveAsFork })
-      ).toBeNull()
-      await userEvent.type(field, "!")
-      await userEvent.click(screen.getByRole("button", { name: L.editSave }))
-      const request = onEditUserMessage.mock.calls[0][0]
-      expect(request.rewind).toBeUndefined()
-      expect(request.forkFromTurnId).toBe("turn-1")
-      expect(request.text).toBe("second question!")
+    )
+    expect(
+      within(editor).getByText(L.editForkOnlyHistoryFormat)
+    ).toBeInTheDocument()
+    // Worded as the fork it is, with nothing in place to fall back from.
+    expect(screen.queryByText(L.editHintRewind)).toBeNull()
+    expect(screen.queryByRole("button", { name: L.editSaveAsFork })).toBeNull()
+    await userEvent.type(field, "!")
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    const request = onEditUserMessage.mock.calls[0][0]
+    expect(request.rewind).toBeUndefined()
+    expect(request.forkFromTurnId).toBe("turn-1")
+    expect(request.text).toBe("second question!")
+  })
+
+  // A forked Codex conversation's inherited history, and its first message
+  // after the fork point: codex-acp can neither cut its session back there
+  // nor fork at the reply before it, which is inherited too.
+  it.each([
+    ["inherited", L.editBlockedInherited],
+    ["first_own_turn", L.editBlockedFirstOwnTurn],
+  ] as const)(
+    "greys out Edit on a message the agent can't reach (%s), saying why",
+    async (block, reason) => {
+      await seed([
+        NAMED[0],
+        NAMED[1],
+        { ...NAMED[2], rewind_block: block },
+        NAMED[3],
+      ])
+      const onEditUserMessage = vi.fn(() => Promise.resolve(true))
+      const view = renderList({ rewindEdits: true, onEditUserMessage })
+      const edit = editButton(view.container, "turn-2")!
+      expect(edit).toHaveAttribute("aria-disabled", "true")
+      await userEvent.hover(edit)
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(reason)
+      await userEvent.click(edit)
+      expect(screen.queryByRole("group", { name: L.editMessage })).toBeNull()
+      expect(onEditUserMessage).not.toHaveBeenCalled()
     }
   )
 
-  it("offers no edit of a message the agent can't rewind where no fork can reach", async () => {
-    await seed([
-      ...NAMED.slice(0, 2),
-      userTurn("turn-2", "unanswered", { agent_message_id: "uuid-2" }),
-      userTurn("turn-3", "follow-up", {
-        agent_message_id: "uuid-3",
-        rewind_block: "first_own_turn",
-      }),
-      replyTurn("turn-4", "late answer"),
+  it("still edits the messages after the fork's first in place", async () => {
+    const { onEditUserMessage } = await openEditor("turn-4", {}, [
+      { ...NAMED[0], rewind_block: "inherited" },
+      NAMED[1],
+      { ...NAMED[2], rewind_block: "first_own_turn" },
+      NAMED[3],
+      userTurn("turn-4", "third question", { agent_message_id: "uuid-4" }),
+      replyTurn("turn-5", "third answer"),
     ])
-    const view = renderList({
-      rewindEdits: true,
-      onEditUserMessage: () => Promise.resolve(true),
+    expect(screen.getByText(L.editHintRewind)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+    expect(onEditUserMessage.mock.calls[0][0]).toMatchObject({
+      forkFromTurnId: "turn-3",
+      rewind: { agentMessageId: "uuid-4" },
     })
-    expect(editButton(view.container, "turn-3")).toBeNull()
-    // The message before it still rewinds.
-    expect(editButton(view.container, "turn-2")).not.toBeNull()
   })
 
   it("edits a named message no fork can reach, in place only", async () => {

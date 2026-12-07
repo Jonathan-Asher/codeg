@@ -236,6 +236,28 @@ describe("rewindEditReport", () => {
     ).toBe(false)
   })
 
+  it("offers no fork where the reply before the message is out of reach too", () => {
+    // A forked Codex conversation's inherited message, or its first after the
+    // fork point: codex-acp can't fork at the inherited reply before it either.
+    for (const reason of ["forkedHistory", "firstTurn"]) {
+      expect(
+        rewindEditReport({ kind: "refused", reason }, true, describeError)
+      ).toEqual({
+        level: "warning",
+        title: { key: "editMessageRefused", values: { reason } },
+        offerFork: false,
+      })
+    }
+    // A history Codex can't rewind still forks.
+    expect(
+      rewindEditReport(
+        { kind: "refused", reason: "notRewindable" },
+        true,
+        describeError
+      ).offerFork
+    ).toBe(true)
+  })
+
   it("offers the fork after any other refusal, where a fork can take it", () => {
     expect(
       rewindEditReport(
