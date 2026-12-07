@@ -4112,7 +4112,7 @@ mod tests {
             err.i18n_key.as_deref(),
             Some("errors.clipboardCopy.tooLarge")
         );
-        let params = err.i18n_params.expect("params");
+        let params = err.i18n_params.as_ref().expect("params");
         assert_eq!(params.get("size").map(String::as_str), Some("700"));
         assert_eq!(params.get("limit").map(String::as_str), Some("500"));
         // The wire shape the frontend parses.
