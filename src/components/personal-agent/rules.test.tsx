@@ -34,6 +34,7 @@ vi.mock("@/lib/api", () => api)
 vi.mock("@/lib/platform", () => ({ openUrl: vi.fn() }))
 vi.mock("@/lib/link-open", () => ({ openInSystemBrowser: vi.fn() }))
 const nav = vi.hoisted(() => ({
+  openSession: vi.fn(),
   openConversations: vi.fn(),
   openTab: vi.fn(),
   openNewConversationTab: vi.fn(),
@@ -50,6 +51,10 @@ vi.mock("@/contexts/personal-agent-context", () => ({
     requestQuoted: () => {},
     rows: [],
   }),
+}))
+// A session link goes to the session in its space (`./session-link`).
+vi.mock("./session-link", () => ({
+  useSessionLinkOpener: () => nav.openSession,
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useWorkbenchRoute: () => ({
@@ -351,7 +356,7 @@ describe("a rule's card", () => {
     expect(screen.getByText("A session is waiting for you")).toBeTruthy()
     expect(screen.getByText(/Asking you · Keep the old API\?/)).toBeTruthy()
     fireEvent.click(screen.getByText("Open the session"))
-    await waitFor(() => expect(nav.openTab).toHaveBeenCalled())
+    await waitFor(() => expect(nav.openSession).toHaveBeenCalledWith(9))
     expect(api.personalAgentNoticeAct).toHaveBeenCalledWith(
       41,
       "open",
