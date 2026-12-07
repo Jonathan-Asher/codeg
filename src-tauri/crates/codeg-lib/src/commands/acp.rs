@@ -9775,6 +9775,13 @@ fn persist_agent_local_config_json(
     if agent_type == AgentType::Cline {
         return persist_cline_local_config(config_patch_json);
     }
+    if agent_type == AgentType::Antigravity {
+        // The CLI's own settings.json (AI credits, its permissions, …) is the
+        // CLI's: the panel keeps its choices in codeg's database and passes
+        // them at launch, and nothing merges into the CLI's file — least of
+        // all the env map with its keys.
+        return Ok(());
+    }
     if agent_type == AgentType::KimiCode {
         // Kimi's config.toml is written exclusively through the dedicated
         // `acp_update_kimi_code_config` command (structured/raw modes). The
