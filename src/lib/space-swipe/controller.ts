@@ -165,6 +165,8 @@ interface Transition {
   gesture: SwipeGesture | null
   phase: "tracking" | "settling" | "landing" | "finishing"
   animations: Animation[]
+  /** When it started (`performance.now()`). */
+  startedAt: number
 }
 
 let current: Transition | null = null
@@ -175,6 +177,14 @@ let landingSwitch = false
 /** Whether a transition is under way (a gesture starting now is ignored). */
 export function isSpaceTransitionBusy(): boolean {
   return current != null
+}
+
+/** The transition under way, for a trace line: its phase and how long it
+ *  has run (`landing 1840ms`); null when there is none. */
+export function describeSpaceTransition(): string | null {
+  const t = current
+  if (!t) return null
+  return `${t.phase} ${Math.round(performance.now() - t.startedAt)}ms`
 }
 
 /** Whether the window is switching space at the end of a transition: the
@@ -470,6 +480,7 @@ function start(
     gesture,
     phase: gesture ? "tracking" : "settling",
     animations: [],
+    startedAt: performance.now(),
   }
   current = t
   if (labelTimer) {

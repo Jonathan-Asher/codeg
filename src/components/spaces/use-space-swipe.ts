@@ -13,13 +13,21 @@
  * read from the sidebar's own wheel events (`lib/space-swipe/wheel-source.ts`).
  *
  * A gesture over something in the sidebar that scrolls sideways itself while
- * it still can (the space bar with many spaces) is that thing's.
+ * it still can (the space bar with many spaces) is that thing's; anywhere
+ * else over the sidebar it is the swipe's, whatever holds the keyboard (the
+ * composer keeps its focus and its draft through a switch).
+ *
+ * The native side reads a gesture as the sidebar's only inside the box it
+ * was last given, so that box is kept up as the sidebar moves, not only when
+ * it resizes (`lib/space-swipe/region.ts`: it slides open at its full width).
+ * Each gesture's start is one trace line (`lib/swipe-trace.ts`).
  */
 
 import { useEffect, type RefObject } from "react"
 import {
   beginSwipe,
   cancelSwipe,
+  describeSpaceTransition,
   endSwipe,
   isSwipeTracking,
   moveSwipe,
@@ -33,32 +41,69 @@ import {
 } from "@/lib/space-swipe/wheel-source"
 import {
   SPACE_SWIPE_EVENT,
+  lastNativeSwipeRegion,
   nativeSpaceGesturesPossible,
   setNativeSwipeRegion,
   subscribeNative,
   type NativeSwipePayload,
 } from "@/lib/space-swipe/native"
+import { watchRegion } from "@/lib/space-swipe/region"
+import { sidewaysScrollerAt } from "@/lib/space-swipe/under-fingers"
+import {
+  traceSwipeStart,
+  type SwipeDecision,
+  type SwipeSource,
+} from "@/lib/swipe-trace"
 
-/** Whether something between `target` and `root` would scroll sideways by
- *  `dx` itself. */
+/** Whether something between `target` and `root` (the sidebar) would scroll
+ *  sideways by `dx` itself. */
 export function scrollsItself(
   target: EventTarget | null,
   root: HTMLElement,
   dx: number
 ): boolean {
-  let el = target instanceof Element ? target : null
-  while (el && el !== root.parentElement) {
-    if (el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 1) {
-      const overflow = getComputedStyle(el).overflowX
-      if (overflow === "auto" || overflow === "scroll") {
-        const max = el.scrollWidth - el.clientWidth
-        if (dx > 0 ? el.scrollLeft < max - 1 : el.scrollLeft > 1) return true
-      }
-    }
-    if (el === root) break
-    el = el.parentElement
+  return sidewaysScrollerAt(target, root, dx) != null
+}
+
+/** One trace line for a sidebar gesture's start. */
+function traceStart(
+  source: SwipeSource,
+  decision: SwipeDecision,
+  info: {
+    dx: number
+    under: Element | null
+    x?: number | null
+    y?: number | null
+    by?: Element | null
   }
-  return false
+) {
+  traceSwipeStart({
+    surface: "sidebar",
+    source,
+    decision,
+    ...info,
+    region: source === "native" ? lastNativeSwipeRegion() : undefined,
+    busy: decision === "busy" ? describeSpaceTransition() : null,
+  })
+}
+
+/** Begin the transition for a gesture read as sideways, and say how it went
+ *  (`busy`: a transition was under way; `refused`: no spaces). */
+function beginTraced(
+  source: SwipeSource,
+  at: number,
+  width: number,
+  info: {
+    dx: number
+    under: Element | null
+    x?: number | null
+    y?: number | null
+  }
+): boolean {
+  const busy = describeSpaceTransition() != null
+  const taken = beginSwipe(at, width)
+  traceStart(source, taken ? "track" : busy ? "busy" : "refused", info)
+  return taken
 }
 
 /**
@@ -89,10 +134,18 @@ function createWheelDriver(): WheelDriver {
 const domWheel = createWheelDriver()
 const nativeWheel = createWheelDriver()
 
-function route(driver: WheelDriver, actions: WheelAction[], width: number) {
+function route(
+  driver: WheelDriver,
+  actions: WheelAction[],
+  width: number,
+  under: () => Element | null
+) {
   for (const action of actions) {
     if (action.kind === "began") {
-      driver.owns = beginSwipe(action.at, width)
+      driver.owns = beginTraced("wheel", action.at, width, {
+        dx: action.dx,
+        under: under(),
+      })
       if (driver.owns) moveSwipe(action.dx, action.at)
     } else if (action.kind === "changed") {
       if (driver.owns) moveSwipe(action.dx, action.at)
@@ -106,9 +159,10 @@ function route(driver: WheelDriver, actions: WheelAction[], width: number) {
 function feedWheel(
   driver: WheelDriver,
   sample: Parameters<WheelGestureSource["feed"]>[0],
-  width: () => number
+  width: () => number,
+  under: Element | null = null
 ) {
-  route(driver, driver.source.feed(sample), width())
+  route(driver, driver.source.feed(sample), width(), () => under)
   driver.lastAt = sample.timeStamp
   driver.lastSeen = performance.now()
   if (driver.timer) clearTimeout(driver.timer)
@@ -118,7 +172,7 @@ function feedWheel(
   const check = () => {
     driver.timer = null
     const now = driver.lastAt + (performance.now() - driver.lastSeen)
-    route(driver, driver.source.idle(now), width())
+    route(driver, driver.source.idle(now), width(), () => null)
     if (driver.source.busy) driver.timer = setTimeout(check, GESTURE_GAP_MS)
   }
   driver.timer = setTimeout(check, GESTURE_GAP_MS + 5)
@@ -135,6 +189,9 @@ export function useSpaceSwipe(
     const width = () => root.clientWidth
     let disposed = false
     let native = false
+    // When the page's wheel stream last went to a scroller instead (one trace
+    // line per stream, not per event).
+    let yieldedAt = -Infinity
     schedulePreviewPrefetch(2500)
 
     // ── The page's own wheel events (until the native side answers, and
@@ -143,14 +200,22 @@ export function useSpaceSwipe(
       if (native) return
       if (event.ctrlKey) return // a pinch
       const horizontal = Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      if (
-        !domWheel.source.busy &&
-        horizontal &&
-        scrollsItself(event.target, root, event.deltaX)
-      ) {
-        return
+      const under = event.target instanceof Element ? event.target : null
+      if (!domWheel.source.busy && horizontal) {
+        const scroller = sidewaysScrollerAt(under, root, event.deltaX)
+        if (scroller) {
+          if (event.timeStamp - yieldedAt > GESTURE_GAP_MS) {
+            traceStart("wheel", "scroller", {
+              dx: event.deltaX,
+              under,
+              by: scroller,
+            })
+          }
+          yieldedAt = event.timeStamp
+          return
+        }
       }
-      feedWheel(domWheel, event, width)
+      feedWheel(domWheel, event, width, under)
       // A sideways stream here is ours: keep the browser from reading it as
       // back / forward.
       if (horizontal && event.cancelable && domWheel.source.tracking) {
@@ -161,24 +226,8 @@ export function useSpaceSwipe(
 
     // ── The native side (macOS app) ────────────────────────────────────────
     let off = () => {}
-    let observer: ResizeObserver | null = null
-    let reportFrame: number | null = null
+    let stopRegion = () => {}
     let ignoring = false
-    const report = () => {
-      reportFrame = null
-      const rect = root.getBoundingClientRect()
-      void setNativeSwipeRegion({
-        x: rect.left,
-        y: rect.top,
-        width: rect.width,
-        height: rect.height,
-      }).then((answer) => {
-        if (!disposed) native = answer
-      })
-    }
-    const scheduleReport = () => {
-      if (reportFrame == null) reportFrame = requestAnimationFrame(report)
-    }
     if (nativeSpaceGesturesPossible()) {
       off = subscribeNative<NativeSwipePayload>(
         SPACE_SWIPE_EVENT,
@@ -186,13 +235,29 @@ export function useSpaceSwipe(
           native = true
           switch (payload.kind) {
             case "began": {
+              const at = { x: payload.x, y: payload.y }
               const under =
                 payload.x != null && payload.y != null
                   ? document.elementFromPoint(payload.x, payload.y)
                   : null
-              ignoring = scrollsItself(under, root, payload.dx)
-              if (ignoring) return
-              if (beginSwipe(payload.t, width()))
+              const scroller = sidewaysScrollerAt(under, root, payload.dx)
+              ignoring = scroller != null
+              if (scroller) {
+                traceStart("native", "scroller", {
+                  ...at,
+                  dx: payload.dx,
+                  under,
+                  by: scroller,
+                })
+                return
+              }
+              if (
+                beginTraced("native", payload.t, width(), {
+                  ...at,
+                  dx: payload.dx,
+                  under,
+                })
+              )
                 moveSwipe(payload.dx, payload.t)
               return
             }
@@ -220,28 +285,29 @@ export function useSpaceSwipe(
                   deltaMode: 0,
                   timeStamp: payload.t,
                 },
-                width
+                width,
+                payload.x != null && payload.y != null
+                  ? document.elementFromPoint(payload.x, payload.y)
+                  : null
               )
               return
           }
         }
       )
-      report()
-      observer =
-        typeof ResizeObserver === "function"
-          ? new ResizeObserver(scheduleReport)
-          : null
-      observer?.observe(root)
-      window.addEventListener("resize", scheduleReport)
+      // Where the sidebar is, kept up as it moves as well as when it
+      // resizes.
+      stopRegion = watchRegion(root, (region) => {
+        void setNativeSwipeRegion(region).then((answer) => {
+          if (!disposed) native = answer
+        })
+      })
     }
 
     return () => {
       disposed = true
       root.removeEventListener("wheel", onWheel)
       off()
-      observer?.disconnect()
-      window.removeEventListener("resize", scheduleReport)
-      if (reportFrame != null) cancelAnimationFrame(reportFrame)
+      stopRegion()
       if (nativeSpaceGesturesPossible()) void setNativeSwipeRegion(null)
     }
   }, [ref, enabled])

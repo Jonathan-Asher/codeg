@@ -26,6 +26,7 @@ import {
 } from "@/lib/space-swipe/gesture"
 import { isSpaceTransitionBusy } from "@/lib/space-swipe/controller"
 import { hasOpenMessageEdit } from "@/lib/open-message-edits"
+import { sidewaysScrollerAt } from "@/lib/space-swipe/under-fingers"
 import { tabSwipeFrame, type TabSwipeLayerStyle } from "@/lib/tab-swipe/frame"
 import type { TabHistoryEntry } from "@/lib/tab-history"
 import { tabHistoryTarget, useTabStore } from "@/stores/tab-store"
@@ -188,19 +189,7 @@ export function shouldYieldToScroller(
   root: Element,
   dx: number
 ): boolean {
-  let el: Element | null = target
-  while (el) {
-    if (el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 1) {
-      const overflow = getComputedStyle(el).overflowX
-      if (overflow === "auto" || overflow === "scroll") {
-        const max = el.scrollWidth - el.clientWidth
-        if (dx > 0 ? el.scrollLeft < max - 1 : el.scrollLeft > 1) return true
-      }
-    }
-    if (el === root) break
-    el = el.parentElement
-  }
-  return false
+  return sidewaysScrollerAt(target, root, dx) != null
 }
 
 // ── The gesture ────────────────────────────────────────────────────────────
