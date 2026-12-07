@@ -111,6 +111,7 @@ vi.mock("@/hooks/use-connection", () => ({
 }))
 
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
+import { useConnectionPreparingStore } from "@/stores/connection-preparing-store"
 import type { SelectorValues } from "@/lib/selector-display"
 import type { AgentType, SessionConfigOptionInfo } from "@/lib/types"
 
@@ -189,6 +190,22 @@ describe("useConnectionLifecycle opening legs", () => {
     ])
     expect(result.current.modeLoading).toBe(true)
     expect(result.current.configOptionsLoading).toBe(true)
+  })
+
+  // The composer's heart reads the same wait as the session opening
+  // (`connection-preparing-store`): marked before the frame that first shows
+  // the view, let go once the connect can start or the view goes.
+  it("marks its key as opening while it prepares, and lets go after", () => {
+    const opening = () =>
+      useConnectionPreparingStore.getState().holds.get("ctx-1") ?? 0
+    const { rerender, unmount } = renderLifecycle(true)
+    expect(opening()).toBe(1)
+    act(() => rerender({ preparing: false }))
+    expect(opening()).toBe(0)
+    act(() => rerender({ preparing: true }))
+    expect(opening()).toBe(1)
+    unmount()
+    expect(opening()).toBe(0)
   })
 
   it("hands the row over from `preparing` to `connecting` rather than keeping stale wording", () => {

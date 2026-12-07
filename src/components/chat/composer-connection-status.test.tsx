@@ -60,6 +60,10 @@ vi.mock("@/contexts/acp-connections-context", () => ({
 }))
 
 import { ComposerConnectionStatus } from "./composer-connection-status"
+import {
+  __resetConnectionPreparingForTests,
+  markConnectionPreparing,
+} from "@/stores/connection-preparing-store"
 
 const copy = enMessages.Folder.statusBar.connection
 
@@ -118,6 +122,7 @@ describe("ComposerConnectionStatus", () => {
     fake.state.reconnect = vi.fn(async () => true)
     fake.state.reconnectedKeys = []
     fake.state.listeners.clear()
+    __resetConnectionPreparingForTests()
   })
 
   it("draws nothing again while only a streaming reply moves through the connection", () => {
@@ -154,6 +159,32 @@ describe("ComposerConnectionStatus", () => {
     expect(draws).toBeGreaterThan(settled)
     expect(
       screen.getByRole("button", { name: `${copy.title}: ${copy.connected}` })
+    ).toBeInTheDocument()
+  })
+
+  // A reopened conversation confirms its session id before it connects (a
+  // space shown for the first time, a tab restored after a restart): the
+  // heart says the session is opening from the first render, as the status
+  // bar does, not "disconnected" until connect() starts.
+  it("reads a view preparing its connect as connecting, from its first render", () => {
+    fake.state.conn = undefined
+    fake.state.connectError = {
+      title: "Couldn't connect",
+      detail: null,
+      agentType: "claude_code",
+    } as unknown as ConnectErrorInfo
+    const release = markConnectionPreparing("tab-1")
+    renderStatus()
+    expect(
+      screen.getByRole("button", { name: `${copy.title}: ${copy.connecting}` })
+    ).toBeInTheDocument()
+    // Another tab's wait is not this one's.
+    act(() => release())
+    act(() => {
+      markConnectionPreparing("tab-2")
+    })
+    expect(
+      screen.getByRole("button", { name: `${copy.title}: ${copy.error}` })
     ).toBeInTheDocument()
   })
 
