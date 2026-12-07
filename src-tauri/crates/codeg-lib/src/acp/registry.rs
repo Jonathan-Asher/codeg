@@ -5805,41 +5805,87 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             supports_mcp: true,
             name: "Gemini CLI",
             description: "Google's official CLI for Gemini",
-            // 0.59.0 → 0.60.0 is a sandbox / path-security release and touches
-            // nothing codeg reads. Verified by slicing both bundles on their
-            // `// packages/<pkg>/src/<file>.ts` source markers and diffing per
-            // source file, after normalising two esbuild artefacts that make an
-            // unnormalised diff useless here: identifier renumbering (`fs30` →
-            // `fs32`) and inconsistent const-enum inlining (`"proceed_once" /*
-            // ProceedOnce */` on one side, `ToolConfirmationOutcome.ProceedOnce`
-            // on the other — the dispatcher shows BOTH directions at once, which
-            // is what proves it is bundling noise and not a rename). That takes
-            // 425 changed files down to 41 real ones.
+            // 0.60.0 → 0.72.0 (twelve minor releases). Checked the way the 0.60
+            // pin was: slice both bundles on their `// packages/<pkg>/src/<file>.ts`
+            // source markers and diff per source file, after normalising
+            // esbuild's identifier renumbering (`fs30` → `fs32`, `match2` →
+            // `match`) and its inconsistent const-enum inlining (`"proceed_once"
+            // /* ProceedOnce */` on one side, `ToolConfirmationOutcome.ProceedOnce`
+            // on the other). Of the 633 own source files that differ byte-wise,
+            // 279 still differ after that, plus 19 new ones; the release notes
+            // of every tag in between were read alongside.
             //
-            // What survives is all sandbox managers (new, per-OS), the
-            // extensions registry, MCP OAuth, the policy engine and path
-            // security. Of the surfaces codeg depends on:
+            // Still true at 0.72.0:
             //
-            // - `loadConversationRecord` (the parser's contract — the four
-            //   record kinds) is byte-identical modulo the renumbering.
-            // - All four `packages/cli/src/acp/*` files normalise to identical:
-            //   the permission option IDs, `toAcpToolKind` and the auth methods
-            //   are unchanged.
-            // - `tokenLimits.ts` does not appear in the diff at all, so the
-            //   1 << 20 window still holds.
-            // - `--acp` and `--skip-trust` are both still registered, and the
-            //   sandbox is opt-in (`argv.sandbox ?? settings.tools?.sandbox`,
-            //   undefined by default), so the launch line is unaffected.
+            // - `--acp` and `--skip-trust` are registered with the same meaning
+            //   (`--experimental-acp` is still the deprecated alias,
+            //   `--skip-trust` still only sets `GEMINI_CLI_TRUST_WORKSPACE=true`)
+            //   and the sandbox is still opt-in (`argv.sandbox ??
+            //   settings.tools?.sandbox`). No new flag is required.
+            // - The permission option ids, `toAcpToolKind`, the four auth
+            //   methods, the `initialize` capabilities (`loadSession: true`), the
+            //   modes and the `[MODE_UPDATE] <mode>` prose chunk are unchanged.
+            //   Tool calls still carry no `rawInput`, and the titles
+            //   `gemini_synthesize_tool_input` reads (shell command, read-file's
+            //   single location, web search, web fetch) are unchanged.
+            // - `tokenLimit()` is unchanged (1 << 20, 256 000 for Gemma); 0.70
+            //   only adds a separate `outputTokenLimit()`. `engines.node` stays
+            //   `>=20` and `BLOCKED_EXECUTION_ENVS` is unchanged.
+            // - Sessions are still `tmp/<project>/chats/session-<ts>-<shortId>.jsonl`
+            //   (0.63 puts a counter before the short id on a same-minute
+            //   collision) and subagents `chats/<parentSessionId>/<sessionId>.jsonl`.
             //
-            // One change is worth naming because it is adjacent to us:
-            // `mcp-client.ts` now drops MCP-server env entries whose key is in
-            // `BLOCKED_EXECUTION_ENVS`. That list is loader/interpreter hijacks
-            // (`NODE_OPTIONS`, `LD_PRELOAD`, `DYLD_*`, `PYTHONPATH`, `BASH_ENV`,
-            // …); codeg injects `codeg-mcp` with `CODEG_*`, so nothing we send
-            // is dropped. `engines.node` stays `>=20`.
+            // Changed, and `parsers::gemini` does not follow it yet: 0.64
+            // (#29568) adds a fifth transcript record kind, `{"$patch": {id?,
+            // content?, toolCalls?, updates?, removeIds?, orderIds?}}`, tested
+            // right after `$rewindTo` (a record carrying `$patch` is not a
+            // message). `updateMessagesFromHistory` no longer writes
+            // `$set.messages` snapshots: new turns are appended as message lines,
+            // content and tool-result edits go out as `updates`, dropped turns as
+            // `removeIds`, a reorder as `orderIds` (the listed ids move to the
+            // end, in that order) and a pure tail rollback as `$rewindTo`.
+            // A compression restarts the chat on the compressed history, which
+            // gets fresh ids, so with `$patch` ignored the old turns stay
+            // visible, followed by the summary and a second copy of the turns it
+            // kept; the continue / interrupted rewrites of the last turn are
+            // lost too.
+            // Files written before 0.64 are unaffected; a user's own newer
+            // gemini-cli already writes this.
+            //
+            // Adjacent, no change needed:
+            //
+            // - ACP order and extras: a pending `tool_call` now precedes
+            //   `request_permission` (0.62); a declined permission ends the call
+            //   with a failed `tool_call_update` instead of nothing; every model
+            //   response sends `usage_update {used, size: tokenLimit(model)}` and
+            //   the prompt response carries ACP `usage` (0.64); a mid-stream
+            //   retry is announced as a thought chunk and marks the first new
+            //   message chunk `_meta.retry.reset` (0.69; codeg ignores the mark,
+            //   so the retried text still follows the partial one, as before);
+            //   `session/load` sends its whole history replay before answering
+            //   (0.68), the order the load drain already assumes, and since 0.64
+            //   rejects a session id outside `[A-Za-z0-9_-]`.
+            // - An MCP call with arguments is titled `<tool>(<key>: <value>, …)`
+            //   rather than `<tool> (<server> MCP Server)` (0.62; a `command`
+            //   argument is still the whole title); the title still contains
+            //   `delegate_to_agent`, so `is_delegation_invocation` still matches.
+            //   Its permission request carries `_meta["gemini-cli"].mcp`.
+            // - In autoEdit an edit to a build file asks for permission (0.61).
+            // - Under the macOS seatbelt sandbox (`SANDBOX=sandbox-exec`) `tmp/`,
+            //   `history/` and `projects.json` move to `~/.cache/.gemini` (0.61).
+            //   codeg never turns the sandbox on, but a user's `tools.sandbox`
+            //   setting would hide those sessions from the parser.
+            // - `GEMINI_CLI_IN_SHELL=1` (exported by gemini's own shell tool) or
+            //   `GEMINI_CLI_NESTED_SESSION=1` in the environment makes `--acp`
+            //   exit 1 with the nested-session error (0.69). `launch_env` scrubs
+            //   neither, so a codeg started from a gemini shell command cannot
+            //   launch Gemini.
+            //
+            // Not verified: no live ACP session or transcript was run against
+            // 0.72.0; everything above comes from the bundle and the notes.
             distribution: AgentDistribution::Npx {
-                version: "0.60.0",
-                package: "@google/gemini-cli@0.60.0",
+                version: "0.72.0",
+                package: "@google/gemini-cli@0.72.0",
                 cmd: "gemini",
                 args: &["--acp", "--skip-trust"],
                 env: &[],
@@ -11910,8 +11956,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Gemini,
-            "0.60.0",
-            "@google/gemini-cli@0.60.0",
+            "0.72.0",
+            "@google/gemini-cli@0.72.0",
             Some("20.0.0"),
         );
         // OpenClaw's floor is a RUNTIME gate (`node-version.mjs`), not just
