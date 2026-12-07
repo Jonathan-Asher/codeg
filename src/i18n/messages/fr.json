@@ -3308,6 +3308,11 @@
       "done": "Téléchargé",
       "failed": "Échec du téléchargement",
       "cancelled": "Téléchargement annulé",
+      "copying": "Copie dans le presse-papiers",
+      "copied": "Copié dans le presse-papiers",
+      "copiedHint": "collez-le dans n'importe quelle app",
+      "copyFailed": "Échec de la copie",
+      "copyCancelled": "Copie annulée",
       "cancel": "Annuler",
       "cancelling": "Annulation…",
       "dismiss": "Fermer",
@@ -4203,7 +4208,11 @@
         "pathCopied": "Chemin copié",
         "copyPathFailed": "Échec de la copie du chemin",
         "fileCopied": "{name} copié",
-        "copyFileFailed": "Échec de la copie de {name}"
+        "copyFileFailed": "Échec de la copie de {name}",
+        "copyFileLargeTitle": "Copier {name} ({size}) ?",
+        "copyFileLargeUnknownSize": "plus de {limit}",
+        "copyFileLargeDescription": "Les fichiers de plus de {limit} sont téléchargés sur cet ordinateur avant d'aller dans le presse-papiers.",
+        "copyAnyway": "Copier quand même"
       },
       "createDialog": {
         "newFile": "Nouveau fichier",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "Ouvrir dans le gestionnaire de fichiers",
         "copyRelativePath": "Copier le chemin relatif",
         "copyAbsolutePath": "Copier le chemin absolu",
+        "copyFile": "Copier le fichier",
         "download": "Télécharger le fichier",
         "pathCopied": "Chemin copié",
         "copyPathFailed": "Échec de la copie du chemin",

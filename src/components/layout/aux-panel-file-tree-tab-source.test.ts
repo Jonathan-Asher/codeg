@@ -126,14 +126,23 @@ describe("aux file tree Copy submenu", () => {
 
   it("marks the workspace as remote from webMode, never from a constant", () => {
     // webMode covers the browser AND a remote-desktop window. In both the
-    // files live on another host, so the native copy would fill the SERVER's
-    // clipboard — the submenu drops that row on `remote`.
+    // files live on another host, so copying the entry where it is would fill
+    // the SERVER's clipboard — on `remote` the submenu drops the row (browser)
+    // or fetches the file to this machine first (remote-desktop window).
     const flags = auxSource.match(/remote=\{[^}]*\}/g) ?? []
     expect(flags).toEqual([
       "remote={webMode}",
       "remote={webMode}",
       "remote={webMode}",
     ])
+  })
+
+  it("gives the file row the root a remote copy fetches the file from", () => {
+    // The same root the Download row fetches from: the workspace folder the
+    // node's relative path is under.
+    expect(auxSource).toMatch(
+      /kind="file"\s*remote=\{webMode\}\s*downloadRoot=\{workspacePath\}/
+    )
   })
 })
 

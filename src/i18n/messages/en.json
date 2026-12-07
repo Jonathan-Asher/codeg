@@ -3308,6 +3308,11 @@
       "done": "Downloaded",
       "failed": "Download failed",
       "cancelled": "Download cancelled",
+      "copying": "Copying to clipboard",
+      "copied": "Copied to clipboard",
+      "copiedHint": "paste it into any app",
+      "copyFailed": "Copy failed",
+      "copyCancelled": "Copy cancelled",
       "cancel": "Cancel",
       "cancelling": "Cancelling…",
       "dismiss": "Dismiss",
@@ -4203,7 +4208,11 @@
         "pathCopied": "Path copied",
         "copyPathFailed": "Failed to copy path",
         "fileCopied": "Copied {name}",
-        "copyFileFailed": "Failed to copy {name}"
+        "copyFileFailed": "Failed to copy {name}",
+        "copyFileLargeTitle": "Copy {name} ({size})?",
+        "copyFileLargeUnknownSize": "over {limit}",
+        "copyFileLargeDescription": "Files over {limit} are downloaded to this computer before they go on the clipboard.",
+        "copyAnyway": "Copy anyway"
       },
       "createDialog": {
         "newFile": "New file",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "Open in file manager",
         "copyRelativePath": "Copy relative path",
         "copyAbsolutePath": "Copy absolute path",
+        "copyFile": "Copy file",
         "download": "Download file",
         "pathCopied": "Path copied",
         "copyPathFailed": "Failed to copy path",

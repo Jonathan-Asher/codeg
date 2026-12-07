@@ -7,11 +7,18 @@
 //! Desktop only, and deliberately so. The clipboard belongs to the machine
 //! running the UI, while a web or remote-desktop window's workspace lives on
 //! whatever host serves it — a file "copied" there would land on the *server's*
-//! clipboard, where nobody can paste it. The file tree therefore offers the
-//! action only in pure-desktop mode, and this command has no HTTP twin for web
-//! mode to reach in the first place.
+//! clipboard, where nobody can paste it. This command therefore has no HTTP
+//! twin for web mode to reach in the first place.
+//!
+//! A remote-desktop window still copies a file, by bringing it here first:
+//! `remote_proxy::remote_copy_workspace_file_to_clipboard` downloads it into
+//! a staging folder of this machine's app cache, under its real name, and
+//! puts that local copy on the clipboard. The staging helpers below (the
+//! name, the folder, the cleanup of old copies) are that command's; they
+//! stay compiled in every mode so their tests run without the tauri stack.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -150,7 +157,18 @@ pub async fn copy_files_to_clipboard(
     paths: Vec<String>,
 ) -> Result<(), AppCommandError> {
     let resolved = resolve_clipboard_paths(&paths)?;
-    platform::write_files(&app, resolved).map_err(|detail| {
+    write_files_to_clipboard(&app, resolved)
+}
+
+/// Put already-resolved local entries on the clipboard as files. Shared by
+/// the command above and the remote copy, which hands over the local copy it
+/// just downloaded.
+#[cfg(feature = "tauri-runtime")]
+pub(crate) fn write_files_to_clipboard(
+    app: &tauri::AppHandle,
+    paths: Vec<PathBuf>,
+) -> Result<(), AppCommandError> {
+    platform::write_files(app, paths).map_err(|detail| {
         AppCommandError::io_error("failed to copy the files to the clipboard").with_detail(detail)
     })
 }
@@ -166,6 +184,156 @@ pub async fn read_clipboard_files(
         AppCommandError::io_error("failed to read the files on the clipboard").with_detail(detail)
     })?;
     Ok(describe_clipboard_files(paths))
+}
+
+// ─── Staging a remote file for the clipboard ─────────────────────────
+
+/// The folder, under the app cache, that holds the local copies of remote
+/// files put on the clipboard: `<cache>/clipboard/<unique>/<name>`.
+pub const CLIPBOARD_STAGING_DIR: &str = "clipboard";
+
+/// How long a staged copy is kept. A paste reads the file when it happens,
+/// so the copy has to outlive the copy action; a day covers "copy now, paste
+/// after lunch" without letting a week of copied videos pile up.
+pub const CLIPBOARD_STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Longest staged name, in bytes. The download first writes a sibling
+/// `<name>.codeg-download-<id>.part`, which must itself fit the usual
+/// 255-byte name limit.
+const CLIPBOARD_STAGING_NAME_MAX_BYTES: usize = 150;
+
+/// An extension longer than this is not kept whole when a name is shortened:
+/// it is more likely part of the name than a type.
+const CLIPBOARD_STAGING_EXTENSION_MAX_BYTES: usize = 16;
+
+/// The local file name for a copy of the remote file at `remote_path` (a
+/// workspace-relative path, `/`-separated): its own final component, so a
+/// paste in Finder or an attachment in Mail shows the real name.
+///
+/// The name is the only part of the remote path that reaches the local
+/// disk, and it is checked to be exactly one plain component, so joining it
+/// onto the staging folder can never leave that folder (`..`, a separator,
+/// a drive prefix). Control characters are dropped, and on Windows the
+/// characters its file names cannot hold become `_`, as does the start of a
+/// device name (`CON`, `nul.txt`), which would open the device, not a file.
+pub fn clipboard_staging_file_name(remote_path: &str) -> Result<String, AppCommandError> {
+    let last = remote_path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let cleaned: String = last
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| {
+            if cfg!(windows) && matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if cleaned.trim().is_empty() || cleaned == "." || cleaned == ".." {
+        return Err(AppCommandError::invalid_input(format!(
+            "the path does not name a file: {remote_path}"
+        )));
+    }
+    let mut name = shorten_file_name(&cleaned, CLIPBOARD_STAGING_NAME_MAX_BYTES);
+    if cfg!(windows) && is_windows_device_name(&name) {
+        name.insert(0, '_');
+    }
+    let mut components = Path::new(&name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(name),
+        _ => Err(AppCommandError::invalid_input(format!(
+            "the path does not name a file: {remote_path}"
+        ))),
+    }
+}
+
+/// Whether Windows reads `name` as a device (`CON`, `aux.txt`, `COM1.log`):
+/// the part before the first dot, in any case, is a reserved device name.
+fn is_windows_device_name(name: &str) -> bool {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    if DEVICES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+    {
+        return true;
+    }
+    let bytes = stem.as_bytes();
+    bytes.len() == 4
+        && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
+        && (b'1'..=b'9').contains(&bytes[3])
+}
+
+/// `name` cut to at most `max_bytes` bytes on a character boundary, keeping a
+/// short extension whole so the copy still opens with the right app.
+fn shorten_file_name(name: &str, max_bytes: usize) -> String {
+    if name.len() <= max_bytes {
+        return name.to_string();
+    }
+    let extension = name
+        .rfind('.')
+        .filter(|&dot| dot > 0 && name.len() - dot <= CLIPBOARD_STAGING_EXTENSION_MAX_BYTES)
+        .map(|dot| &name[dot..])
+        .unwrap_or("");
+    let stem = &name[..name.len() - extension.len()];
+    let mut end = max_bytes.saturating_sub(extension.len()).min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{extension}", &stem[..end])
+}
+
+/// Remove the staged copies older than `max_age`, returning how many went.
+/// Best effort: an entry that cannot be read or removed is left for the next
+/// copy. Each entry's own modification time is its age — a staging folder is
+/// last changed when its download is renamed into place, which is the moment
+/// of the copy. Symlinks are removed as links, never followed.
+pub fn prune_clipboard_staging(root: &Path, now: SystemTime, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        // A clock set back makes the entry look newer than now: not old.
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age <= max_age {
+            continue;
+        }
+        let outcome = if meta.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if outcome.is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// A fresh, empty folder under `root` for one staged copy, so two copies of
+/// files with the same name never overwrite each other (the clipboard may
+/// still point at the first).
+pub fn create_clipboard_staging_dir(root: &Path) -> Result<PathBuf, AppCommandError> {
+    std::fs::create_dir_all(root).map_err(|e| {
+        AppCommandError::io_error("failed to create the clipboard staging folder")
+            .with_detail(format!("{}: {e}", root.display()))
+    })?;
+    let dir = root.join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir(&dir).map_err(|e| {
+        AppCommandError::io_error("failed to create the clipboard staging folder")
+            .with_detail(format!("{}: {e}", dir.display()))
+    })?;
+    Ok(dir)
 }
 
 /// The per-OS clipboard writers and readers. Each writer takes ownership of
@@ -634,5 +802,150 @@ mod tests {
             vec!["file:///x"]
         );
         assert!(gnome_copied_file_uris(b"").is_empty());
+    }
+
+    // ─── Staging a remote file ──────────────────────────────────────────
+
+    #[test]
+    fn stages_a_remote_file_under_its_own_name() {
+        assert_eq!(
+            clipboard_staging_file_name("docs/Quarterly report.pdf").expect("name"),
+            "Quarterly report.pdf"
+        );
+        assert_eq!(
+            clipboard_staging_file_name("说明.md").expect("name"),
+            "说明.md"
+        );
+        assert_eq!(
+            clipboard_staging_file_name("src\\win\\app.ts").expect("name"),
+            "app.ts"
+        );
+    }
+
+    #[test]
+    fn a_staged_name_cannot_leave_the_staging_folder() {
+        // Only the final component reaches the local disk, and it has to be
+        // one plain name: no `..`, no separator, nothing empty.
+        for path in ["", "docs/", "..", "a/..", ".", "a/.", "/", "\\"] {
+            let err = clipboard_staging_file_name(path).expect_err(path);
+            assert!(
+                err.message.contains("does not name a file"),
+                "{path}: {err:?}"
+            );
+        }
+        assert_eq!(
+            clipboard_staging_file_name("../../etc/passwd").expect("name"),
+            "passwd"
+        );
+    }
+
+    #[test]
+    fn recognises_windows_device_names() {
+        for name in ["CON", "con.txt", "Nul", "aux.tar.gz", "COM1", "lpt9.log"] {
+            assert!(is_windows_device_name(name), "{name}");
+        }
+        for name in [
+            "console.txt",
+            "COM0",
+            "COM10",
+            "LPT",
+            "nul_.txt",
+            "说明.md",
+            "a.CON",
+            "a说",
+        ] {
+            assert!(!is_windows_device_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn drops_control_characters_from_a_staged_name() {
+        assert_eq!(
+            clipboard_staging_file_name("a\nb\u{0}c.txt").expect("name"),
+            "abc.txt"
+        );
+        assert!(clipboard_staging_file_name("\n\t").is_err());
+    }
+
+    #[test]
+    fn shortens_a_long_name_but_keeps_its_extension() {
+        let long = format!("{}.mov", "x".repeat(400));
+        let name = clipboard_staging_file_name(&long).expect("name");
+        assert_eq!(name.len(), CLIPBOARD_STAGING_NAME_MAX_BYTES);
+        assert!(name.ends_with(".mov"), "{name}");
+
+        // Multi-byte characters are never split.
+        let wide = format!("{}.md", "说".repeat(100));
+        let name = clipboard_staging_file_name(&wide).expect("name");
+        assert!(name.len() <= CLIPBOARD_STAGING_NAME_MAX_BYTES);
+        assert!(name.ends_with(".md"), "{name}");
+        assert!(name.starts_with('说'));
+    }
+
+    #[test]
+    fn each_staged_copy_gets_its_own_folder() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let staging = root.path().join(CLIPBOARD_STAGING_DIR);
+        let first = create_clipboard_staging_dir(&staging).expect("first");
+        let second = create_clipboard_staging_dir(&staging).expect("second");
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), Some(staging.as_path()));
+        assert!(first.is_dir() && second.is_dir());
+        assert_eq!(std::fs::read_dir(&first).expect("read").count(), 0);
+    }
+
+    #[test]
+    fn prunes_staged_copies_older_than_the_limit() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let old = create_clipboard_staging_dir(root.path()).expect("old");
+        std::fs::write(old.join("old.mov"), b"x").expect("write");
+        let fresh = create_clipboard_staging_dir(root.path()).expect("fresh");
+        std::fs::write(fresh.join("fresh.mov"), b"y").expect("write");
+        let stray = root.path().join("stray.part");
+        std::fs::write(&stray, b"z").expect("write");
+
+        // Seen from two days on, everything here is old.
+        let later = SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60);
+        // From now, nothing is.
+        assert_eq!(
+            prune_clipboard_staging(root.path(), SystemTime::now(), CLIPBOARD_STAGING_MAX_AGE),
+            0
+        );
+        assert!(old.exists() && fresh.exists() && stray.exists());
+
+        assert_eq!(
+            prune_clipboard_staging(root.path(), later, CLIPBOARD_STAGING_MAX_AGE),
+            3
+        );
+        assert!(!old.exists() && !fresh.exists() && !stray.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pruning_removes_a_link_without_following_it() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        let keep = outside.path().join("keep.txt");
+        std::fs::write(&keep, b"keep").expect("write");
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(outside.path(), &link).expect("symlink");
+
+        let later = SystemTime::now() + Duration::from_secs(2 * 24 * 60 * 60);
+        assert_eq!(
+            prune_clipboard_staging(root.path(), later, CLIPBOARD_STAGING_MAX_AGE),
+            1
+        );
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert!(keep.exists(), "the link's target must survive");
+    }
+
+    #[test]
+    fn pruning_a_missing_folder_is_a_no_op() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let missing = root.path().join("never-created");
+        assert_eq!(
+            prune_clipboard_staging(&missing, SystemTime::now(), CLIPBOARD_STAGING_MAX_AGE),
+            0
+        );
     }
 }

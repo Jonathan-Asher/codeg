@@ -3308,6 +3308,11 @@
       "done": "已下載",
       "failed": "下載失敗",
       "cancelled": "下載已取消",
+      "copying": "正在複製到剪貼簿",
+      "copied": "已複製到剪貼簿",
+      "copiedHint": "可貼到任何應用程式",
+      "copyFailed": "複製失敗",
+      "copyCancelled": "已取消複製",
       "cancel": "取消",
       "cancelling": "正在取消…",
       "dismiss": "關閉",
@@ -4203,7 +4208,11 @@
         "pathCopied": "已複製路徑",
         "copyPathFailed": "複製路徑失敗",
         "fileCopied": "已複製 {name}",
-        "copyFileFailed": "複製 {name} 失敗"
+        "copyFileFailed": "複製 {name} 失敗",
+        "copyFileLargeTitle": "複製 {name}（{size}）？",
+        "copyFileLargeUnknownSize": "超過 {limit}",
+        "copyFileLargeDescription": "超過 {limit} 的檔案會先下載到這台電腦，再放到剪貼簿。",
+        "copyAnyway": "仍要複製"
       },
       "createDialog": {
         "newFile": "新建檔案",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "在檔案管理器開啟",
         "copyRelativePath": "複製相對路徑",
         "copyAbsolutePath": "複製絕對路徑",
+        "copyFile": "複製檔案",
         "download": "下載檔案",
         "pathCopied": "已複製路徑",
         "copyPathFailed": "複製路徑失敗",

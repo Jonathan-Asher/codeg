@@ -14,6 +14,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { useCopyFileToClipboard } from "@/hooks/use-copy-file-to-clipboard"
 import {
   downloadWorkspaceFile,
   isWorkspaceFileApiAvailable,
@@ -29,7 +30,12 @@ import {
   toAbsoluteFilePath,
   toFolderRelativePath,
 } from "@/lib/file-path-display"
-import { isLocalDesktop, openLocalFile, revealItemInDir } from "@/lib/platform"
+import {
+  isLocalDesktop,
+  isRemoteDesktopWindow,
+  openLocalFile,
+  revealItemInDir,
+} from "@/lib/platform"
 import { copyTextFromMenu } from "@/lib/utils"
 import { isTransferErrorReported } from "@/lib/workspace-transfers"
 
@@ -157,6 +163,7 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
     return { paths: resolved, folderPath: base }
   }, [target, transcriptRoot, activeFolderPath])
   const renderPageMenu = useContext(FileReferenceMenuContext)
+  const copyFile = useCopyFileToClipboard()
   if (renderPageMenu) {
     return renderPageMenu({
       target,
@@ -188,6 +195,26 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
     void copyTextFromMenu(value).then((ok) => {
       if (ok) toast.success(t("pathCopied"))
       else toast.error(t("copyPathFailed"))
+    })
+  }
+
+  // The file itself onto the clipboard of the machine in front of the user:
+  // straight off the disk in a local window; a remote-desktop window fetches
+  // it from the folder first, the way the download below does — so only a
+  // file with a relative form can be fetched.
+  const remoteWindow = isRemoteDesktopWindow()
+  const handleCopyFile = () => {
+    if (!paths) return
+    const absolute = paths.absolute
+    copyFile({
+      name: absolute.split("/").pop() || absolute,
+      remote: remoteWindow,
+      localPath: () =>
+        isHomeRelativePath(absolute)
+          ? expandHomePath(absolute)
+          : Promise.resolve(absolute),
+      rootPath: folderPath ?? null,
+      relativePath: paths.relative,
     })
   }
 
@@ -254,6 +281,16 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
       >
         {t("copyAbsolutePath")}
       </ContextMenuItem>
+      {/* A browser has no OS clipboard for files, so the row is desktop-only;
+          a remote window needs the relative form to fetch the file by. */}
+      {(isLocalDesktop() || remoteWindow) && (
+        <ContextMenuItem
+          disabled={remoteWindow ? !paths?.relative || !folderPath : !paths}
+          onSelect={handleCopyFile}
+        >
+          {t("copyFile")}
+        </ContextMenuItem>
+      )}
       {/* Web and remote-desktop windows have no reach into the machine that
           holds the file, so downloading is how the byte stream gets to the
           user — mirroring the file tree's own row. A local desktop window can
@@ -272,9 +309,9 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
  * PlainTextWithBadges, assistant markdown via MarkdownLink) so that right-
  * clicking the file name opens its actions: open with the default application,
  * reveal in the OS file manager (both only in a local desktop window), copy
- * relative path, copy absolute path, and — where the file lives on another host
- * — download it. A non-file target renders its children untouched, with no menu
- * attached.
+ * relative path, copy absolute path, copy the file itself (desktop windows,
+ * local or remote) and — where the file lives on another host — download it.
+ * A non-file target renders its children untouched, with no menu attached.
  *
  * A context menu (not a hover popover, and not a click target of its own) is
  * what leaves the badge's own behaviour intact: a left click still opens the

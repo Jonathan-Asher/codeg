@@ -42,7 +42,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioIo;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, EventTarget, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
@@ -71,6 +71,7 @@ const OUTBOUND_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 use crate::app_error::{
     AppCommandError, AppErrorCode, UPLOAD_I18N_KEY_NOT_A_FILE, UPLOAD_I18N_KEY_TOO_LARGE,
 };
+use crate::commands::clipboard;
 use crate::db::service::remote_workspace_connection_service;
 use crate::db::AppDatabase;
 use crate::models::{RemoteWorkspaceConnectionInfo, ToHeaderMap};
@@ -1470,6 +1471,7 @@ pub async fn remote_download_workspace_file(
         path,
         save_path,
         transfer_id,
+        None,
     )
     .await
 }
@@ -1498,6 +1500,7 @@ pub async fn remote_download_workspace_dir(
         path,
         save_path,
         transfer_id,
+        None,
     )
     .await
 }
@@ -1532,6 +1535,7 @@ async fn remote_workspace_download_stream(
     path: String,
     save_path: String,
     requested_transfer_id: Option<String>,
+    max_bytes: Option<u64>,
 ) -> Result<RemoteWorkspaceDownloadResult, AppCommandError> {
     let conn = remote_workspace_connection_service::get(&db.conn, connection_id)
         .await
@@ -1619,6 +1623,14 @@ async fn remote_workspace_download_stream(
             return remote_error_from_response(status, response).await;
         }
         let total = response.content_length();
+        // A capped download says no before a byte is written when the remote
+        // announces the size; `cap_download_stream` below catches one that
+        // does not.
+        if let (Some(limit), Some(size)) = (max_bytes, total) {
+            if size > limit {
+                return Err(clipboard_copy_too_large(Some(size), limit));
+            }
+        }
         emit_workspace_transfer_progress(
             &app,
             WorkspaceTransferProgress {
@@ -1637,6 +1649,7 @@ async fn remote_workspace_download_stream(
                     .with_detail(e.to_string())
             })
         });
+        let stream = cap_download_stream(stream, max_bytes);
         let mut last_emit = Instant::now();
         let bytes = write_response_stream_to_partial(
             stream,
@@ -1705,6 +1718,134 @@ async fn remote_workspace_download_stream(
         );
     }
     transfers.finish_transfer(&transfer_id).await;
+    result
+}
+
+/// Error key stamped on a clipboard copy refused for its size. Params:
+/// `limit`, and `size` when the remote announced it. MUST match
+/// `CLIPBOARD_COPY_I18N_KEY_TOO_LARGE` in `src/lib/api.ts`, which branches on
+/// it to ask before copying anyway.
+pub const CLIPBOARD_COPY_I18N_KEY_TOO_LARGE: &str = "errors.clipboardCopy.tooLarge";
+
+fn clipboard_copy_too_large(size: Option<u64>, limit: u64) -> AppCommandError {
+    let mut params = BTreeMap::from([("limit".to_string(), limit.to_string())]);
+    if let Some(size) = size {
+        params.insert("size".to_string(), size.to_string());
+    }
+    AppCommandError::invalid_input("The file is too large to copy to the clipboard")
+        .with_detail(match size {
+            Some(size) => format!("{size} bytes, limit {limit} bytes"),
+            None => format!("more than {limit} bytes"),
+        })
+        .with_i18n(CLIPBOARD_COPY_I18N_KEY_TOO_LARGE, params)
+}
+
+/// Fail a download once more than `limit` bytes have arrived — the check for
+/// a remote that sent no `Content-Length` to refuse on up front. Without a
+/// limit the stream passes through untouched.
+fn cap_download_stream<S>(
+    stream: S,
+    limit: Option<u64>,
+) -> impl Stream<Item = Result<Bytes, AppCommandError>> + Unpin
+where
+    S: Stream<Item = Result<Bytes, AppCommandError>> + Unpin,
+{
+    let mut received: u64 = 0;
+    stream.map(move |chunk| {
+        let chunk = chunk?;
+        received = received.saturating_add(chunk.len() as u64);
+        match limit {
+            Some(limit) if received > limit => Err(clipboard_copy_too_large(None, limit)),
+            _ => Ok(chunk),
+        }
+    })
+}
+
+/// What a remote file copied onto this machine's clipboard came to.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteClipboardCopyResult {
+    pub transfer_id: String,
+    pub bytes: u64,
+    /// The local copy the clipboard points at.
+    pub local_path: String,
+}
+
+/// "Copy file" in a remote-desktop window: the file lives on the remote, the
+/// clipboard on this machine. So the file is downloaded first — through the
+/// same ticketed, progress-reporting, cancellable path as a download — into
+/// a fresh folder of this machine's app cache, under its real name
+/// (`<cache>/clipboard/<unique>/<name>`), and that local copy goes on the
+/// clipboard. A paste in Finder, Mail or a chat app then takes the file.
+///
+/// Staged copies older than a day are removed on the way in. `max_bytes`
+/// refuses a larger file with `CLIPBOARD_COPY_I18N_KEY_TOO_LARGE` before
+/// anything is written; the frontend asks and comes back without it. Files
+/// only: the remote serves a folder as a ZIP, which is not the folder.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn remote_copy_workspace_file_to_clipboard(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    proxy: State<'_, Arc<RemoteProxyState>>,
+    transfers: State<'_, Arc<WorkspaceTransferManager>>,
+    connection_id: i32,
+    root_path: String,
+    path: String,
+    transfer_id: Option<String>,
+    max_bytes: Option<u64>,
+) -> Result<RemoteClipboardCopyResult, AppCommandError> {
+    let name = clipboard::clipboard_staging_file_name(&path)?;
+    let staging_root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| {
+            AppCommandError::io_error("Failed to locate the app cache folder")
+                .with_detail(e.to_string())
+        })?
+        .join(clipboard::CLIPBOARD_STAGING_DIR);
+    let dir = tokio::task::spawn_blocking(move || {
+        clipboard::prune_clipboard_staging(
+            &staging_root,
+            std::time::SystemTime::now(),
+            clipboard::CLIPBOARD_STAGING_MAX_AGE,
+        );
+        clipboard::create_clipboard_staging_dir(&staging_root)
+    })
+    .await
+    .map_err(|e| {
+        AppCommandError::task_execution_failed("Failed to prepare the clipboard copy")
+            .with_detail(e.to_string())
+    })??;
+    let local_path = dir.join(&name);
+    let save_path = local_path.to_string_lossy().into_owned();
+
+    let downloaded = remote_workspace_download_stream(
+        app.clone(),
+        db,
+        proxy,
+        transfers,
+        connection_id,
+        "file",
+        root_path,
+        path,
+        save_path.clone(),
+        transfer_id,
+        max_bytes,
+    )
+    .await;
+    let result = downloaded.and_then(|downloaded| {
+        clipboard::write_files_to_clipboard(&app, vec![local_path])?;
+        Ok(RemoteClipboardCopyResult {
+            transfer_id: downloaded.transfer_id,
+            bytes: downloaded.bytes,
+            local_path: save_path,
+        })
+    });
+    if result.is_err() {
+        // Nothing points at the copy: don't leave it for the day-old sweep.
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
     result
 }
 
@@ -3905,6 +4046,79 @@ mod tests {
         .unwrap_err();
         assert!(err.message.contains("cancelled"));
         assert!(!save_path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_capped_download_stops_once_past_the_limit() {
+        // A remote that sent no Content-Length is still held to the cap: the
+        // write fails on the chunk that crosses it and leaves nothing behind.
+        let dir = tempfile::tempdir().unwrap();
+        let save_path = dir.path().join("big.mov");
+        let stream = futures::stream::iter([
+            Ok::<_, AppCommandError>(Bytes::from_static(b"abcd")),
+            Ok(Bytes::from_static(b"efgh")),
+            Ok(Bytes::from_static(b"ijkl")),
+        ]);
+        let err = write_response_stream_to_partial(
+            cap_download_stream(stream, Some(6)),
+            &save_path.to_string_lossy(),
+            "capped-transfer",
+            CancellationToken::new(),
+            Duration::from_secs(30),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.i18n_key.as_deref(),
+            Some(CLIPBOARD_COPY_I18N_KEY_TOO_LARGE)
+        );
+        let params = err.i18n_params.expect("params");
+        assert_eq!(params.get("limit").map(String::as_str), Some("6"));
+        assert!(!params.contains_key("size"), "the size was never announced");
+        assert!(!save_path.exists());
+        let partial = partial_download_path(&save_path.to_string_lossy(), "capped-transfer");
+        assert!(!Path::new(&partial).exists());
+    }
+
+    #[tokio::test]
+    async fn a_capped_download_within_the_limit_or_uncapped_passes_through() {
+        for limit in [Some(8), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let save_path = dir.path().join("ok.bin");
+            let stream = futures::stream::iter([
+                Ok::<_, AppCommandError>(Bytes::from_static(b"abcd")),
+                Ok(Bytes::from_static(b"efgh")),
+            ]);
+            let bytes = write_response_stream_to_partial(
+                cap_download_stream(stream, limit),
+                &save_path.to_string_lossy(),
+                "fits-transfer",
+                CancellationToken::new(),
+                Duration::from_secs(30),
+                |_| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(bytes, 8, "{limit:?}");
+            assert_eq!(std::fs::read(&save_path).unwrap(), b"abcdefgh");
+        }
+    }
+
+    #[test]
+    fn a_too_large_copy_names_the_size_and_the_limit() {
+        let err = clipboard_copy_too_large(Some(700), 500);
+        assert_eq!(
+            err.i18n_key.as_deref(),
+            Some("errors.clipboardCopy.tooLarge")
+        );
+        let params = err.i18n_params.as_ref().expect("params");
+        assert_eq!(params.get("size").map(String::as_str), Some("700"));
+        assert_eq!(params.get("limit").map(String::as_str), Some("500"));
+        // The wire shape the frontend parses.
+        let wire = serde_json::to_value(&err).unwrap();
+        assert_eq!(wire["code"], "invalid_input");
+        assert_eq!(wire["i18n_params"]["size"], "700");
     }
 
     #[tokio::test]

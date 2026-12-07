@@ -3308,6 +3308,11 @@
       "done": "ダウンロード完了",
       "failed": "ダウンロードに失敗しました",
       "cancelled": "ダウンロードをキャンセルしました",
+      "copying": "クリップボードにコピー中",
+      "copied": "クリップボードにコピーしました",
+      "copiedHint": "任意のアプリに貼り付けできます",
+      "copyFailed": "コピーに失敗しました",
+      "copyCancelled": "コピーをキャンセルしました",
       "cancel": "キャンセル",
       "cancelling": "キャンセル中…",
       "dismiss": "閉じる",
@@ -4203,7 +4208,11 @@
         "pathCopied": "パスをコピーしました",
         "copyPathFailed": "パスのコピーに失敗しました",
         "fileCopied": "{name} をコピーしました",
-        "copyFileFailed": "{name} のコピーに失敗しました"
+        "copyFileFailed": "{name} のコピーに失敗しました",
+        "copyFileLargeTitle": "{name}（{size}）をコピーしますか？",
+        "copyFileLargeUnknownSize": "{limit} 超",
+        "copyFileLargeDescription": "{limit} を超えるファイルは、クリップボードに入れる前にこのコンピュータへダウンロードされます。",
+        "copyAnyway": "コピーする"
       },
       "createDialog": {
         "newFile": "新規ファイル",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "ファイルマネージャーで開く",
         "copyRelativePath": "相対パスをコピー",
         "copyAbsolutePath": "絶対パスをコピー",
+        "copyFile": "ファイルをコピー",
         "download": "ファイルをダウンロード",
         "pathCopied": "パスをコピーしました",
         "copyPathFailed": "パスのコピーに失敗しました",

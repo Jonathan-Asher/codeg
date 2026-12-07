@@ -15,6 +15,7 @@ import {
 import {
   beginTrackedDownload,
   completeTrackedDownload,
+  dismissTrackedTransfer,
   failTrackedDownload,
   markTrackedDownloadCancelled,
   markTransferErrorReported,
@@ -7761,6 +7762,108 @@ async function downloadWorkspaceViaRemoteProxy(opts: {
     transferId: result.transferId,
     reported: true,
   }
+}
+
+// ─── Copy a remote file onto this machine's clipboard ───
+
+/**
+ * Error key the Rust side stamps on a copy refused for its size. MUST match
+ * `remote_proxy::CLIPBOARD_COPY_I18N_KEY_TOO_LARGE`. Params: `limit`, and
+ * `size` when the remote announced it.
+ */
+export const CLIPBOARD_COPY_I18N_KEY_TOO_LARGE = "errors.clipboardCopy.tooLarge"
+
+/** Largest remote file "Copy file" fetches without asking first. */
+export const REMOTE_CLIPBOARD_COPY_MAX_BYTES = 500 * 1024 * 1024
+
+export type RemoteClipboardCopyResult =
+  | { status: "copied"; bytes: number }
+  | { status: typeof WORKSPACE_DOWNLOAD_CANCELLED }
+  /** Over the limit and not fetched; `size` is null when the remote didn't
+   *  say up front (the copy stopped once past the limit). */
+  | { status: "tooLarge"; size: number | null; limit: number }
+
+function parseByteCount(value: string | undefined): number | null {
+  if (value == null) return null
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
+/**
+ * Put a file of the remote workspace on THIS machine's clipboard, so a paste
+ * in Finder, Mail or a chat app takes the file itself — "Copy file" in a
+ * remote-desktop window. The Rust side downloads it into the app cache under
+ * its real name, then puts that local copy on the clipboard
+ * (`remote_copy_workspace_file_to_clipboard`).
+ *
+ * It runs as a tracked transfer, so the transfer toast shows "Copying…" with
+ * progress and Cancel, and then "Copied" or the failure — a caller has
+ * nothing to announce on success, and a failure it is handed is already
+ * tagged as reported. A file over {@link REMOTE_CLIPBOARD_COPY_MAX_BYTES} is
+ * not fetched: the result says so, for the caller to ask and call again
+ * with `allowLarge`.
+ *
+ * Files only: a folder comes from the remote as a ZIP, which is not the
+ * folder a paste should produce.
+ */
+export async function copyRemoteWorkspaceFileToClipboard(args: {
+  rootPath: string
+  path: string
+  name: string
+  allowLarge?: boolean
+}): Promise<RemoteClipboardCopyResult> {
+  const connectionId = getActiveRemoteConnectionId()
+  if (!isDesktop() || connectionId === null) {
+    throw new Error(
+      "copyRemoteWorkspaceFileToClipboard: only a remote-desktop window copies a remote file"
+    )
+  }
+  const transferId = newTransferId()
+  beginTrackedDownload({
+    id: transferId,
+    name: args.name,
+    savePath: null,
+    purpose: "clipboard",
+  })
+  const { invoke } = await import("@tauri-apps/api/core")
+  let result: { transferId: string; bytes: number; localPath: string }
+  try {
+    result = await invoke<{
+      transferId: string
+      bytes: number
+      localPath: string
+    }>("remote_copy_workspace_file_to_clipboard", {
+      connectionId,
+      rootPath: args.rootPath,
+      path: args.path,
+      transferId,
+      maxBytes: args.allowLarge ? null : REMOTE_CLIPBOARD_COPY_MAX_BYTES,
+    })
+  } catch (err) {
+    if (wasCancelRequested(transferId) || isTransferCancelledError(err)) {
+      markTrackedDownloadCancelled(transferId)
+      return { status: WORKSPACE_DOWNLOAD_CANCELLED }
+    }
+    const appError = extractAppCommandError(err)
+    if (appError?.i18n_key === CLIPBOARD_COPY_I18N_KEY_TOO_LARGE) {
+      // A question for the user, not a failure: no transfer row stays up.
+      dismissTrackedTransfer(transferId)
+      return {
+        status: "tooLarge",
+        size: parseByteCount(appError.i18n_params?.size),
+        limit:
+          parseByteCount(appError.i18n_params?.limit) ??
+          REMOTE_CLIPBOARD_COPY_MAX_BYTES,
+      }
+    }
+    failTrackedDownload(transferId, transferErrorMessage(err))
+    if (isRemoteAuthenticationFailed(err)) {
+      notifyRemoteDesktopUnauthorized()
+    }
+    throw markTransferErrorReported(err)
+  }
+  completeTrackedDownload(transferId, result.bytes)
+  return { status: "copied", bytes: result.bytes }
 }
 
 // Video preview streaming

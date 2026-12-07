@@ -867,6 +867,7 @@ function RenderNode({
               absolutePath={absolutePath}
               kind="file"
               remote={webMode}
+              downloadRoot={workspacePath}
             />
           </ContextMenuSub>
           {webMode && (

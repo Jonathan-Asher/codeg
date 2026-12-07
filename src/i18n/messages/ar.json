@@ -3308,6 +3308,11 @@
       "done": "تم التنزيل",
       "failed": "فشل التنزيل",
       "cancelled": "تم إلغاء التنزيل",
+      "copying": "جارٍ النسخ إلى الحافظة",
+      "copied": "تم النسخ إلى الحافظة",
+      "copiedHint": "الصقه في أي تطبيق",
+      "copyFailed": "فشل النسخ",
+      "copyCancelled": "تم إلغاء النسخ",
       "cancel": "إلغاء",
       "cancelling": "جارٍ الإلغاء…",
       "dismiss": "إغلاق",
@@ -4203,7 +4208,11 @@
         "pathCopied": "تم نسخ المسار",
         "copyPathFailed": "فشل نسخ المسار",
         "fileCopied": "تم نسخ {name}",
-        "copyFileFailed": "فشل نسخ {name}"
+        "copyFileFailed": "فشل نسخ {name}",
+        "copyFileLargeTitle": "نسخ {name} ({size})؟",
+        "copyFileLargeUnknownSize": "أكثر من {limit}",
+        "copyFileLargeDescription": "الملفات التي تزيد عن {limit} تُنزَّل إلى هذا الكمبيوتر قبل وضعها في الحافظة.",
+        "copyAnyway": "النسخ على أي حال"
       },
       "createDialog": {
         "newFile": "ملف جديد",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "فتح في مدير الملفات",
         "copyRelativePath": "نسخ المسار النسبي",
         "copyAbsolutePath": "نسخ المسار المطلق",
+        "copyFile": "نسخ الملف",
         "download": "تنزيل ملف",
         "pathCopied": "تم نسخ المسار",
         "copyPathFailed": "فشل نسخ المسار",

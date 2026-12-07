@@ -4,8 +4,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   copyTextFromMenu: vi.fn(async () => true),
   copyFilesToClipboard: vi.fn(async () => undefined),
+  copyRemoteWorkspaceFileToClipboard: vi.fn<
+    (args: {
+      rootPath: string
+      path: string
+      name: string
+      allowLarge?: boolean
+    }) => Promise<
+      | { status: "copied"; bytes: number }
+      | { status: "tooLarge"; size: number | null; limit: number }
+    >
+  >(async () => ({ status: "copied", bytes: 1 })),
+  remoteDesktopWindow: false,
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  toastWarning: vi.fn(),
 }))
 
 vi.mock("@/lib/utils", async () => {
@@ -18,8 +31,20 @@ vi.mock("@/lib/clipboard-files", () => ({
   copyFilesToClipboard: mocks.copyFilesToClipboard,
 }))
 
+vi.mock("@/lib/api", () => ({
+  copyRemoteWorkspaceFileToClipboard: mocks.copyRemoteWorkspaceFileToClipboard,
+}))
+
+vi.mock("@/lib/platform", () => ({
+  isRemoteDesktopWindow: () => mocks.remoteDesktopWindow,
+}))
+
 vi.mock("sonner", () => ({
-  toast: { success: mocks.toastSuccess, error: mocks.toastError },
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+    warning: mocks.toastWarning,
+  },
 }))
 
 vi.mock("next-intl", () => ({
@@ -42,10 +67,11 @@ import { FileTreeCopySubContent } from "./file-tree-copy-menu"
 function renderMenu(
   overrides: Partial<{
     name: string
-    relativePath: string
+    relativePath: string | null
     absolutePath: string
     kind: "file" | "dir"
     remote: boolean
+    downloadRoot: string | null
   }> = {}
 ) {
   const props = {
@@ -81,6 +107,11 @@ describe("FileTreeCopySubContent", () => {
     vi.clearAllMocks()
     mocks.copyTextFromMenu.mockResolvedValue(true)
     mocks.copyFilesToClipboard.mockResolvedValue(undefined)
+    mocks.copyRemoteWorkspaceFileToClipboard.mockResolvedValue({
+      status: "copied",
+      bytes: 1,
+    })
+    mocks.remoteDesktopWindow = false
   })
 
   it("copies the workspace-relative path, not the absolute one", async () => {
@@ -148,14 +179,123 @@ describe("FileTreeCopySubContent", () => {
     expect(mocks.toastSuccess).not.toHaveBeenCalled()
   })
 
-  it("hides the copy-the-file-itself row when the workspace is remote", () => {
-    // Web and remote-desktop both put the files on another host: the native
-    // copy would fill the SERVER's clipboard, so the row must not exist.
-    renderMenu({ remote: true })
+  it("hides the copy-the-file-itself row in a browser", () => {
+    // A browser has no OS clipboard for files, and the files are on another
+    // host anyway: the row must not exist.
+    renderMenu({ remote: true, downloadRoot: "/Users/me/repo" })
     expect(item("copyRelativePath")).toBeTruthy()
     expect(item("copyAbsolutePath")).toBeTruthy()
     expect(
       screen.queryByRole("menuitem", { name: "copyFileItself" })
     ).toBeNull()
+  })
+
+  describe("in a remote-desktop window", () => {
+    beforeEach(() => {
+      mocks.remoteDesktopWindow = true
+    })
+
+    it("fetches the file from the server, never the server's clipboard", async () => {
+      renderMenu({ remote: true, downloadRoot: "/srv/repo" })
+      fireEvent.click(item("copyFileItself"))
+      await waitFor(() =>
+        expect(mocks.copyRemoteWorkspaceFileToClipboard).toHaveBeenCalledWith({
+          rootPath: "/srv/repo",
+          path: "src/lib/api.ts",
+          name: "api.ts",
+          allowLarge: false,
+        })
+      )
+      expect(mocks.copyFilesToClipboard).not.toHaveBeenCalled()
+      // The transfer toast announces the copy; no second toast here.
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    })
+
+    it("leaves a folder out: it would only arrive as a ZIP", () => {
+      renderMenu({
+        remote: true,
+        kind: "dir",
+        name: "lib",
+        relativePath: "src/lib",
+        downloadRoot: "/srv/repo",
+      })
+      expect(
+        screen.queryByRole("menuitem", { name: "copyDirectoryItself" })
+      ).toBeNull()
+    })
+
+    it("disables the row when there is no root to fetch the file under", () => {
+      renderMenu({
+        remote: true,
+        relativePath: null,
+        downloadRoot: "/srv/repo",
+      })
+      expect(item("copyFileItself")).toHaveAttribute("data-disabled")
+    })
+
+    it("asks before copying a file over the limit, then copies it anyway", async () => {
+      mocks.copyRemoteWorkspaceFileToClipboard.mockResolvedValueOnce({
+        status: "tooLarge",
+        size: 734003200,
+        limit: 524288000,
+      })
+      renderMenu({ remote: true, downloadRoot: "/srv/repo" })
+      fireEvent.click(item("copyFileItself"))
+      await waitFor(() => expect(mocks.toastWarning).toHaveBeenCalled())
+
+      const [title, options] = mocks.toastWarning.mock.calls[0] as [
+        string,
+        {
+          description: string
+          action: { label: string; onClick: () => void }
+        },
+      ]
+      expect(title).toBe(
+        'toasts.copyFileLargeTitle:{"name":"api.ts","size":"700.0 MB"}'
+      )
+      expect(options.description).toBe(
+        'toasts.copyFileLargeDescription:{"limit":"500.0 MB"}'
+      )
+      expect(options.action.label).toBe("toasts.copyAnyway")
+
+      options.action.onClick()
+      await waitFor(() =>
+        expect(
+          mocks.copyRemoteWorkspaceFileToClipboard
+        ).toHaveBeenLastCalledWith(
+          expect.objectContaining({ allowLarge: true })
+        )
+      )
+    })
+
+    it("says over-the-limit when the server never said the size", async () => {
+      mocks.copyRemoteWorkspaceFileToClipboard.mockResolvedValueOnce({
+        status: "tooLarge",
+        size: null,
+        limit: 524288000,
+      })
+      renderMenu({ remote: true, downloadRoot: "/srv/repo" })
+      fireEvent.click(item("copyFileItself"))
+      await waitFor(() =>
+        expect(mocks.toastWarning).toHaveBeenCalledWith(
+          'toasts.copyFileLargeTitle:{"name":"api.ts","size":"toasts.copyFileLargeUnknownSize:{\\"limit\\":\\"500.0 MB\\"}"}',
+          expect.anything()
+        )
+      )
+    })
+
+    it("toasts a failure the transfer row did not already show", async () => {
+      mocks.copyRemoteWorkspaceFileToClipboard.mockRejectedValueOnce(
+        new Error("connection lost")
+      )
+      renderMenu({ remote: true, downloadRoot: "/srv/repo" })
+      fireEvent.click(item("copyFileItself"))
+      await waitFor(() =>
+        expect(mocks.toastError).toHaveBeenCalledWith(
+          'toasts.copyFileFailed:{"name":"api.ts"}',
+          { description: "connection lost" }
+        )
+      )
+    })
   })
 })
