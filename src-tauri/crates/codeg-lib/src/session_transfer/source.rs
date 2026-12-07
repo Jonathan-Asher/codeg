@@ -567,6 +567,28 @@ pub fn is_duplicate(probe: &ImportProbeResponse) -> bool {
     probe.existing_conversation_id.is_some() || probe.history_exists
 }
 
+/// Keep who the saved connection's server says it is, so the link to the
+/// moved session (`?server=<instance>`) opens in that server's window.
+async fn remember_target(db: &AppDatabase, target: &TargetLink, answer: &ImportProbeResponse) {
+    let (Some(connection_id), Some(instance_id)) = (target.connection_id, &answer.instance_id)
+    else {
+        return;
+    };
+    if !crate::instance_identity::is_instance_id(instance_id) {
+        return;
+    }
+    let identity = crate::instance_identity::InstanceIdentity {
+        instance_id: instance_id.clone(),
+        name: answer.instance_name.clone().unwrap_or_default(),
+    };
+    if let Err(e) =
+        crate::instance_identity::remember_remote_identity(&db.conn, connection_id, Some(&identity))
+            .await
+    {
+        tracing::warn!("[session-transfer] identity of connection {connection_id} not kept: {e}");
+    }
+}
+
 /// The target is this codeg itself (a saved connection back to it).
 fn is_this_instance(probe: &ImportProbeResponse) -> bool {
     probe.instance_id.is_some()
@@ -701,6 +723,7 @@ pub async fn plan_transfer(
             };
             match probe(target, &request).await {
                 Ok(answer) => {
+                    remember_target(db, target, &answer).await;
                     plan.target_folder = answer.target_folder.clone();
                     plan.refusal = assess(&answer).err();
                     plan.duplicate = is_duplicate(&answer);
@@ -1009,6 +1032,7 @@ pub async fn run_transfer(
         cwd_relative: prepared.cwd_relative.clone(),
     };
     let answer = probe(target, &request).await?;
+    remember_target(db, target, &answer).await;
     assess(&answer)?;
     if is_duplicate(&answer) && !options.replace {
         return Err(TransferRefusal::AlreadyOnTarget.into());
