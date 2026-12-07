@@ -63,12 +63,21 @@ function viewportWidth(): number {
   return typeof window === "undefined" ? 0 : window.innerWidth
 }
 
+let sidebarRegion: CssRect | null = null
+
+/** Where this window last told the native side its sidebar is (for the
+ *  swipe's trace line). */
+export function lastNativeSwipeRegion(): CssRect | null {
+  return sidebarRegion
+}
+
 /** Tell the native side where the sidebar is (null: none on screen). True
  *  when the native side reads the swipe for this window. */
 export async function setNativeSwipeRegion(
   region: CssRect | null
 ): Promise<boolean> {
   if (!nativeSpaceGesturesPossible()) return false
+  sidebarRegion = region
   try {
     const answer = await getShellTransport().call<Support>(
       "set_space_swipe_region",

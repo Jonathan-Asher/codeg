@@ -31,6 +31,12 @@
 //! the same phases. A wheel without phases over the content stays the page's
 //! (it scrolls wide code blocks and tables sideways).
 //!
+//! A sideways swipe that starts over a workspace window outside both regions
+//! (the tab strip, a side panel — or a sidebar whose region was left behind
+//! where it used to be) goes to no one. The log notes it, at most once per
+//! [`STRAY_LOG_EVERY`], with the regions the window gave, so a swipe that did
+//! nothing can be told apart afterwards.
+//!
 //! Elsewhere than macOS every command answers that there is no native
 //! support, and the page falls back to its wheel events and its own mouse
 //! events.
@@ -179,6 +185,12 @@ enum State {
     Lifted,
     /// A gesture that is not ours (it started elsewhere, or went up/down).
     Ignoring,
+    /// Fingers down outside every region, not yet clearly sideways or not:
+    /// never the page's, but a sideways one is noted ([`SwipeClassifier::take_stray`]).
+    Stray {
+        dx: f64,
+        dy: f64,
+    },
 }
 
 /// Reads the scroll events of one window's gestures into what the page needs.
@@ -187,6 +199,9 @@ pub struct SwipeClassifier {
     state: State,
     /// Where the latest gesture started.
     region: SwipeRegion,
+    /// The latest gesture started outside every region and went sideways:
+    /// the page was never told (see [`SwipeClassifier::take_stray`]).
+    stray: bool,
 }
 
 impl Default for SwipeClassifier {
@@ -200,7 +215,15 @@ impl SwipeClassifier {
         Self {
             state: State::Idle,
             region: SwipeRegion::Sidebar,
+            stray: false,
         }
+    }
+
+    /// Whether a gesture that started outside every region has just been
+    /// read as sideways (once per gesture): a swipe that did nothing, which
+    /// the log notes in case a region the page reported is not where it is.
+    pub fn take_stray(&mut self) -> bool {
+        std::mem::take(&mut self.stray)
     }
 
     /// Whether the gesture under way is one the page tracks.
@@ -257,6 +280,7 @@ impl SwipeClassifier {
             }
             Phase::MayBegin | Phase::Stationary => None,
             Phase::Began => {
+                self.stray = false;
                 self.state = match region_at() {
                     Some(region) => {
                         self.region = region;
@@ -265,13 +289,23 @@ impl SwipeClassifier {
                             dy: sample.dy,
                         }
                     }
-                    None => State::Ignoring,
+                    None => State::Stray {
+                        dx: sample.dx,
+                        dy: sample.dy,
+                    },
                 };
                 self.decide()
             }
             Phase::Changed => match self.state {
                 State::Deciding { dx, dy } => {
                     self.state = State::Deciding {
+                        dx: dx + sample.dx,
+                        dy: dy + sample.dy,
+                    };
+                    self.decide()
+                }
+                State::Stray { dx, dy } => {
+                    self.state = State::Stray {
                         dx: dx + sample.dx,
                         dy: dy + sample.dy,
                     };
@@ -307,6 +341,14 @@ impl SwipeClassifier {
     }
 
     fn decide(&mut self) -> Option<Forward> {
+        if let State::Stray { dx, dy } = self.state {
+            // Read the way a sidebar gesture would be.
+            if dx.abs() + dy.abs() >= DECIDE_DISTANCE {
+                self.stray = dx.abs() >= dy.abs() * HORIZONTAL_RATIO;
+                self.state = State::Ignoring;
+            }
+            return None;
+        }
         let State::Deciding { dx, dy } = self.state else {
             return None;
         };
@@ -380,6 +422,41 @@ pub fn css_per_point(viewport_width: f64, view_width: f64) -> f64 {
         viewport_width / view_width
     } else {
         1.0
+    }
+}
+
+/// A region for a log line: `x,y wxh` in CSS pixels, or `none`.
+pub fn region_text(region: Option<CssRect>) -> String {
+    match region {
+        Some(r) => format!("{:.0},{:.0} {:.0}x{:.0}", r.x, r.y, r.width, r.height),
+        None => "none".to_string(),
+    }
+}
+
+/// At most one stray-swipe line per this long (the rest are counted).
+pub const STRAY_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Paces the log line for a sideways swipe that began outside every region:
+/// one per [`STRAY_LOG_EVERY`], with how many were left out since.
+#[derive(Debug, Default)]
+pub struct StrayLog {
+    last: Option<std::time::Instant>,
+    skipped: u32,
+}
+
+impl StrayLog {
+    /// Whether a line may be written at `now`: `Some(skipped)` (the strays
+    /// left out since the last line), or `None` (counted instead).
+    pub fn admit(&mut self, now: std::time::Instant) -> Option<u32> {
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < STRAY_LOG_EVERY)
+        {
+            self.skipped += 1;
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.skipped))
     }
 }
 
@@ -532,6 +609,10 @@ mod macos {
         static TAKEN_BUTTON: Cell<Option<isize>> = const { Cell::new(None) };
         /// The monitor, kept for the life of the app.
         static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+        /// Paces the stray-swipe line.
+        static STRAY_LOG: RefCell<StrayLog> = RefCell::new(StrayLog::default());
+        /// Where the gesture under way began (CSS pixels).
+        static STRAY_AT: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
     }
 
     pub(super) fn installed() -> bool {
@@ -658,7 +739,7 @@ mod macos {
         let y = location.y * scale;
         let region = entry.region;
         let content_region = entry.content_region;
-        let (forward, swipe_region) = CLASSIFIER.with(|c| {
+        let (forward, swipe_region, stray) = CLASSIFIER.with(|c| {
             let mut c = c.borrow_mut();
             let forward = c.feed_in(sample, || {
                 if region.is_some_and(|r| r.contains(x, y)) {
@@ -669,10 +750,31 @@ mod macos {
                     None
                 }
             });
-            (forward, c.region())
+            (forward, c.region(), c.take_stray())
         });
         if phase == Phase::Began {
             GESTURE_WINDOW.with(|w| *w.borrow_mut() = Some(label.clone()));
+            STRAY_AT.with(|at| at.set((x, y)));
+        }
+        if stray {
+            // A sideways swipe the page never heard of: over the tab strip or
+            // a side panel it is meant to be, but over the sidebar it means
+            // the region the page reported is not where the sidebar is.
+            let admitted = STRAY_LOG.with(|log| log.borrow_mut().admit(std::time::Instant::now()));
+            if let Some(skipped) = admitted {
+                let (sx, sy) = STRAY_AT.with(|at| at.get());
+                tracing::info!(
+                    "[space-gestures] sideways swipe outside the swipe regions: window={label} at={sx:.0},{sy:.0} sidebar={} content={} viewport={:.0} view={view_width:.0}{}",
+                    region_text(region),
+                    region_text(content_region),
+                    entry.viewport_width,
+                    if skipped > 0 {
+                        format!(" (+{skipped} more since the last line)")
+                    } else {
+                        String::new()
+                    }
+                );
+            }
         }
         let Some(forward) = forward else {
             return;
@@ -1094,6 +1196,66 @@ mod tests {
             ))
             .is_some());
         assert_eq!(c.region(), SwipeRegion::Sidebar);
+    }
+
+    #[test]
+    fn a_sideways_gesture_outside_every_region_is_noted_once() {
+        let mut c = SwipeClassifier::new();
+        assert_eq!(c.feed_in(sample(Phase::Began, 3.0, 0.0), || None), None);
+        assert!(!c.take_stray(), "too little travel to tell yet");
+        assert_eq!(c.feed_in(sample(Phase::Changed, 5.0, 1.0), || None), None);
+        assert!(c.take_stray());
+        assert!(!c.take_stray(), "once per gesture");
+        // The rest of it stays nobody's.
+        assert_eq!(c.feed_in(sample(Phase::Changed, 9.0, 0.0), || None), None);
+        assert_eq!(c.feed_in(sample(Phase::Ended, 0.0, 0.0), || None), None);
+        assert!(!c.take_stray());
+    }
+
+    #[test]
+    fn an_up_and_down_gesture_outside_every_region_is_not_noted() {
+        let mut c = SwipeClassifier::new();
+        c.feed_in(sample(Phase::Began, 1.0, 4.0), || None);
+        c.feed_in(sample(Phase::Changed, 1.0, 6.0), || None);
+        assert!(!c.take_stray());
+        // Nor a touch that never went anywhere.
+        c.feed_in(sample(Phase::Began, 1.0, 0.0), || None);
+        c.feed_in(sample(Phase::Ended, 0.0, 0.0), || None);
+        assert!(!c.take_stray());
+    }
+
+    #[test]
+    fn a_gesture_over_a_region_is_never_a_stray() {
+        let mut c = SwipeClassifier::new();
+        let began = c.feed(sample(Phase::Began, 12.0, 0.0), || true);
+        assert_eq!(began.map(|f| f.kind), Some(SwipeKind::Began));
+        assert!(!c.take_stray());
+    }
+
+    #[test]
+    fn the_stray_line_is_paced_and_counts_what_it_left_out() {
+        let mut log = StrayLog::default();
+        let t0 = std::time::Instant::now();
+        assert_eq!(log.admit(t0), Some(0));
+        assert_eq!(log.admit(t0 + std::time::Duration::from_secs(1)), None);
+        assert_eq!(log.admit(t0 + std::time::Duration::from_secs(5)), None);
+        assert_eq!(log.admit(t0 + STRAY_LOG_EVERY), Some(2));
+        assert_eq!(
+            log.admit(t0 + STRAY_LOG_EVERY + std::time::Duration::from_secs(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_region_reads_as_its_box_in_a_log_line() {
+        let r = CssRect {
+            x: -287.4,
+            y: 0.0,
+            width: 320.0,
+            height: 868.2,
+        };
+        assert_eq!(region_text(Some(r)), "-287,0 320x868");
+        assert_eq!(region_text(None), "none");
     }
 
     #[test]

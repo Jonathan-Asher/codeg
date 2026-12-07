@@ -15,12 +15,21 @@ import {
 /** Mirrored by `TAB_SWIPE_EVENT` in `space_gestures.rs`. */
 export const TAB_SWIPE_EVENT = "space-gesture://tab-swipe"
 
+let columnRegion: CssRect | null = null
+
+/** Where this window last told the native side its conversation column is
+ *  (for the swipe's trace line). */
+export function lastNativeTabSwipeRegion(): CssRect | null {
+  return columnRegion
+}
+
 /** Tell the native side where the conversation column is (null: none on
  *  screen). True when the native side reads the swipe for this window. */
 export async function setNativeTabSwipeRegion(
   region: CssRect | null
 ): Promise<boolean> {
   if (!nativeSpaceGesturesPossible()) return false
+  columnRegion = region
   try {
     const answer = await getShellTransport().call<{ native?: boolean }>(
       "set_tab_swipe_region",

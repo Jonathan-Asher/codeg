@@ -10,7 +10,12 @@
  * where its conversation column is and hears when fingers start a sideways
  * gesture there, how they move and when they lift. A plain wheel's sideways
  * steps stay the page's (they scroll wide code blocks), and so does a
- * gesture over anything that can still scroll that way itself.
+ * gesture over anything that can still scroll that way itself, and one that
+ * starts over the composer or another text field: two fingers there are
+ * about the text, and a swipe that took the draft's tab away from under it
+ * would be the last thing wanted.
+ *
+ * Each gesture's start is one trace line (`lib/swipe-trace.ts`).
  */
 
 import { useEffect, type RefObject } from "react"
@@ -18,12 +23,13 @@ import {
   beginTabSwipe,
   cancelTabSwipe,
   endTabSwipe,
+  isTabSwipeBusy,
   isTabSwipeTracking,
   moveTabSwipe,
-  shouldYieldToScroller,
 } from "@/lib/tab-swipe/controller"
 import {
   TAB_SWIPE_EVENT,
+  lastNativeTabSwipeRegion,
   setNativeTabSwipeRegion,
 } from "@/lib/tab-swipe/native"
 import {
@@ -31,6 +37,13 @@ import {
   subscribeNative,
   type NativeSwipePayload,
 } from "@/lib/space-swipe/native"
+import {
+  describeSpaceTransition,
+  isSpaceTransitionBusy,
+} from "@/lib/space-swipe/controller"
+import { watchRegion } from "@/lib/space-swipe/region"
+import { editableAt, sidewaysScrollerAt } from "@/lib/space-swipe/under-fingers"
+import { traceSwipeStart, type SwipeDecision } from "@/lib/swipe-trace"
 import { TAB_VIEW_ATTRIBUTE } from "@/lib/tab-history-step"
 
 /** The tab view a gesture that began at `(x, y)` is about, and the box its
@@ -62,49 +75,70 @@ export function useTabSwipe(
   useEffect(() => {
     const root = ref.current
     if (!root || !enabled || !nativeSpaceGesturesPossible()) return
-    let disposed = false
     let ignoring = false
-    let reportFrame: number | null = null
-    const report = () => {
-      reportFrame = null
-      if (disposed) return
-      const rect = root.getBoundingClientRect()
-      void setNativeTabSwipeRegion(
-        rect.width > 0 && rect.height > 0
-          ? {
-              x: rect.left,
-              y: rect.top,
-              width: rect.width,
-              height: rect.height,
-            }
-          : null
-      )
-    }
-    const scheduleReport = () => {
-      if (reportFrame == null) reportFrame = requestAnimationFrame(report)
+    const began = (payload: NativeSwipePayload) => {
+      ignoring = true
+      const trace = (
+        decision: SwipeDecision,
+        under: Element | null,
+        by?: Element | null
+      ) =>
+        traceSwipeStart({
+          surface: "content",
+          source: "native",
+          x: payload.x,
+          y: payload.y,
+          dx: payload.dx,
+          under,
+          region: lastNativeTabSwipeRegion(),
+          decision,
+          by,
+          busy:
+            decision === "busy"
+              ? (describeSpaceTransition() ?? "tab swipe")
+              : null,
+        })
+      if (payload.x == null || payload.y == null) {
+        trace("outside", null)
+        return
+      }
+      const target = tabSwipeTargetAt(payload.x, payload.y, root)
+      if (!target) {
+        trace("outside", document.elementFromPoint(payload.x, payload.y))
+        return
+      }
+      // Over the composer or a text field: the text's.
+      const field = editableAt(target.under, target.view)
+      if (field) {
+        trace("editable", target.under, field)
+        return
+      }
+      // Up to the group's box: a tiled group's row scrolls sideways too,
+      // and goes first.
+      const scroller = sidewaysScrollerAt(target.under, target.host, payload.dx)
+      if (scroller) {
+        trace("scroller", target.under, scroller)
+        return
+      }
+      if (isTabSwipeBusy() || isSpaceTransitionBusy()) {
+        trace("busy", target.under)
+        return
+      }
+      if (!beginTabSwipe(target.tabId, target.view, target.host, payload.t)) {
+        trace("refused", target.under)
+        return
+      }
+      trace("track", target.under)
+      ignoring = false
+      moveTabSwipe(payload.dx, payload.t)
     }
     const off = subscribeNative<NativeSwipePayload>(
       TAB_SWIPE_EVENT,
       (payload) => {
         switch (payload.kind) {
-          case "began": {
-            ignoring = true
-            if (payload.x == null || payload.y == null) return
-            const target = tabSwipeTargetAt(payload.x, payload.y, root)
-            if (!target) return
-            // Up to the group's box: a tiled group's row scrolls sideways
-            // too, and goes first.
-            if (shouldYieldToScroller(target.under, target.host, payload.dx)) {
-              return
-            }
-            if (
-              !beginTabSwipe(target.tabId, target.view, target.host, payload.t)
-            )
-              return
-            ignoring = false
-            moveTabSwipe(payload.dx, payload.t)
+          case "began":
+            began(payload)
             return
-          }
           case "changed":
             if (!ignoring && isTabSwipeTracking())
               moveTabSwipe(payload.dx, payload.t)
@@ -124,19 +158,13 @@ export function useTabSwipe(
         }
       }
     )
-    report()
-    const observer =
-      typeof ResizeObserver === "function"
-        ? new ResizeObserver(scheduleReport)
-        : null
-    observer?.observe(root)
-    window.addEventListener("resize", scheduleReport)
+    // Where the column is, kept up as it moves as well as when it resizes.
+    const stopRegion = watchRegion(root, (region) => {
+      void setNativeTabSwipeRegion(region)
+    })
     return () => {
-      disposed = true
       off()
-      observer?.disconnect()
-      window.removeEventListener("resize", scheduleReport)
-      if (reportFrame != null) cancelAnimationFrame(reportFrame)
+      stopRegion()
       void setNativeTabSwipeRegion(null)
     }
   }, [ref, enabled])

@@ -24,6 +24,7 @@ vi.mock("@/lib/space-swipe/native", () => ({
 vi.mock("@/lib/tab-swipe/native", () => ({
   TAB_SWIPE_EVENT: "space-gesture://tab-swipe",
   setNativeTabSwipeRegion: h.region,
+  lastNativeTabSwipeRegion: () => ({ x: 320, y: 40, width: 900, height: 800 }),
 }))
 vi.mock("@/lib/tab-swipe/controller", async (importOriginal) => ({
   shouldYieldToScroller: (
@@ -34,9 +35,11 @@ vi.mock("@/lib/tab-swipe/controller", async (importOriginal) => ({
   endTabSwipe: h.end,
   cancelTabSwipe: h.cancel,
   isTabSwipeTracking: () => h.tracking,
+  isTabSwipeBusy: () => false,
 }))
 
 import { useTabSwipe } from "./use-tab-swipe"
+import { setSwipeTraceSink } from "@/lib/swipe-trace"
 
 function Panel() {
   const ref = useRef<HTMLDivElement | null>(null)
@@ -51,6 +54,13 @@ function Panel() {
             <pre id="wide" style={{ overflowX: "auto" }}>
               <code id="code">wide code</code>
             </pre>
+            <div className="codeg-composer-chrome" id="composer">
+              <div id="editor" contentEditable tabIndex={0}>
+                <p id="draft">a draft</p>
+              </div>
+              <button id="send">send</button>
+            </div>
+            <textarea id="edit-in-place" />
           </div>
         </div>
       </div>
@@ -71,7 +81,11 @@ function pointAt(id: string) {
   document.elementFromPoint = vi.fn(() => document.getElementById(id))
 }
 
+let traced: string[] = []
+
 beforeEach(() => {
+  traced = []
+  setSwipeTraceSink((line) => traced.push(line))
   h.begin.mockClear()
   h.move.mockClear()
   h.end.mockClear()
@@ -80,7 +94,10 @@ beforeEach(() => {
   h.begin.mockImplementation(() => true)
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  setSwipeTraceSink(null)
+})
 
 describe("the swipe over a tab's content", () => {
   it("tells the native side where the column is, and forgets it on unmount", () => {
@@ -134,6 +151,56 @@ describe("the swipe over a tab's content", () => {
     wide.scrollLeft = 0
     h.handler?.(began(-12))
     expect(h.begin).toHaveBeenCalled()
+  })
+
+  it("leaves a swipe that starts over the composer to the text", () => {
+    render(<Panel />)
+    for (const id of ["draft", "editor", "send", "edit-in-place"]) {
+      pointAt(id)
+      h.handler?.(began(-12))
+      h.handler?.({ window: "main", kind: "changed", dx: -8, t: 2 })
+      h.handler?.({ window: "main", kind: "ended", dx: 0, t: 3 })
+    }
+    expect(h.begin).not.toHaveBeenCalled()
+    expect(h.move).not.toHaveBeenCalled()
+    expect(h.end).not.toHaveBeenCalled()
+    expect(traced).toHaveLength(4)
+    expect(traced[0]).toBe(
+      "content native at=10,10 dx=-12 decision=editable under=p by=div.codeg-composer-chrome region=320,40 900x800 focus=-"
+    )
+    expect(traced[3]).toContain("decision=editable under=textarea by=textarea")
+  })
+
+  it("goes back over the transcript while the composer holds the keyboard", () => {
+    render(<Panel />)
+    document.getElementById("editor")!.focus()
+    pointAt("text")
+    h.handler?.(began(-12))
+    expect(h.begin).toHaveBeenCalled()
+    expect(traced).toEqual([
+      expect.stringContaining("decision=track under=p region="),
+    ])
+    expect(traced[0]).toContain("focus=composer")
+  })
+
+  it("says what kept a gesture and where nothing was under it", () => {
+    render(<Panel />)
+    const wide = document.getElementById("wide")!
+    Object.defineProperty(wide, "scrollWidth", { value: 900 })
+    Object.defineProperty(wide, "clientWidth", { value: 300 })
+    wide.scrollLeft = 200
+    pointAt("code")
+    h.handler?.(began(-12))
+    pointAt("strip")
+    h.handler?.(began(-12))
+    h.begin.mockImplementation(() => false)
+    pointAt("text")
+    h.handler?.(began(-12))
+    expect(traced).toEqual([
+      expect.stringContaining("decision=scroller under=code by=pre"),
+      expect.stringContaining("decision=outside under=div"),
+      expect.stringContaining("decision=refused under=p"),
+    ])
   })
 
   it("leaves a tiled group's row to scroll while it can", () => {
