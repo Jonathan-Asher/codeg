@@ -50,6 +50,15 @@ export function isLowGroup(group: AntigravityQuotaGroup): boolean {
 }
 
 /** A bucket in the shape the shared usage bar and reset text draw. */
+/** A reset time, or null for the epoch-like placeholder an unused window
+ *  reports (anything before 2020). Seconds since the epoch. */
+export function realResetTime(
+  resetsAt: number | null | undefined
+): number | null {
+  if (resetsAt == null || !Number.isFinite(resetsAt)) return null
+  return resetsAt < 1_577_836_800 ? null : resetsAt
+}
+
 export function bucketWindow(
   bucket: AntigravityQuotaBucket,
   observedAt: number
@@ -65,7 +74,9 @@ export function bucketWindow(
           : "other",
     label: bucket.label ?? bucket.window,
     used_percent: Math.min(100, Math.max(0, 100 - left)),
-    resets_at: bucket.resets_at,
+    // A window that was never used comes back with an empty reset time
+    // (the Unix epoch), which read as "reset 20,794 days ago".
+    resets_at: realResetTime(bucket.resets_at),
     window_minutes:
       bucket.kind === "five_hour"
         ? 300

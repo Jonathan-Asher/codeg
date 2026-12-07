@@ -168,7 +168,10 @@ export function PlanUsagePage() {
                 <div className="h-56 animate-pulse rounded-xl border border-border bg-muted/40" />
               </div>
             ) : showCards ? (
-              <div className="grid items-start gap-4 md:grid-cols-2">
+              // Cards differ a lot in height (the Claude pool lists every
+              // account), so they flow in two columns, each card under the
+              // previous one, instead of rows that leave gaps beside a tall card.
+              <div className="gap-4 md:columns-2 [&>*]:mb-4 [&>*]:w-full [&>*]:break-inside-avoid">
                 {PLAN_USAGE_AGENTS.filter((agent) =>
                   showsCard(agent, findSnapshot(report, agent), grokRead)
                 ).map((agent) => (
