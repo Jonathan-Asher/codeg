@@ -37398,6 +37398,8 @@ mod tests {
         // The pi-acp build that adds `_session/steering`, and anything after it.
         assert!(native(Some(&advertised), "0.0.34-steering.1"));
         assert!(native(Some(&advertised), "0.0.34-steering.2"));
+        // The same build rebased onto upstream 0.0.35.
+        assert!(native(Some(&advertised), "0.0.35-steering.1"));
         assert!(native(Some(&advertised), "0.0.35"));
         // The 0.0.33 pin (which the fork's pre-steering main also reports) and
         // earlier prereleases of the floor stay on the queue even if something
