@@ -51,6 +51,8 @@ pub(crate) const USAGE_COMMAND: &str = "agy usage --output-format json";
 pub(crate) const LOW_REMAINING_PERCENT: f64 = 20.0;
 /// How long the CLI gets to answer. It measured about 4.5 s on 1.5.21.
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the output may trail the CLI's exit.
+const OUTPUT_GRACE: Duration = Duration::from_secs(3);
 /// Output kept per stream; an answer is a few kilobytes.
 const MAX_OUTPUT_BYTES: usize = 1 << 20;
 /// Raw lines kept for the screen when nothing could be read.
@@ -562,13 +564,17 @@ pub(crate) struct RunOutput {
     pub timed_out: bool,
 }
 
-async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> String {
-    let mut kept = Vec::new();
+/// Reads `reader` to its end into `kept`, up to [`MAX_OUTPUT_BYTES`].
+async fn read_into<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) {
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
+                let mut kept = kept.lock().unwrap_or_else(|p| p.into_inner());
                 if kept.len() < MAX_OUTPUT_BYTES {
                     let room = MAX_OUTPUT_BYTES - kept.len();
                     kept.extend_from_slice(&chunk[..n.min(room)]);
@@ -576,7 +582,10 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&kept).into_owned()
+}
+
+fn text_of(kept: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+    String::from_utf8_lossy(&kept.lock().unwrap_or_else(|p| p.into_inner())).into_owned()
 }
 
 #[cfg(unix)]
@@ -626,36 +635,41 @@ pub(crate) async fn run_usage(program: &Path, env: &[(String, String)], cwd: &Pa
         }
     };
     let pid = child.id();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let collect = async {
-        let (out, err) = tokio::join!(
-            async {
-                match stdout {
-                    Some(s) => read_capped(s).await,
-                    None => String::new(),
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let err = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(tokio::spawn(read_into(stdout, out.clone())));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(tokio::spawn(read_into(stderr, err.clone())));
+    }
+    match tokio::time::timeout(RUN_TIMEOUT, child.wait()).await {
+        Ok(status) => {
+            // The output is complete once the pipes close. Something the CLI
+            // left running may hold them open: take what came by then.
+            let _ = tokio::time::timeout(OUTPUT_GRACE, async {
+                for reader in &mut readers {
+                    let _ = reader.await;
                 }
-            },
-            async {
-                match stderr {
-                    Some(s) => read_capped(s).await,
-                    None => String::new(),
-                }
+            })
+            .await;
+            for reader in &readers {
+                reader.abort();
             }
-        );
-        let status = child.wait().await.ok();
-        (out, err, status)
-    };
-    match tokio::time::timeout(RUN_TIMEOUT, collect).await {
-        Ok((stdout, stderr, status)) => RunOutput {
-            exit_code: status.and_then(|s| s.code()),
-            stdout,
-            stderr,
-            spawn_error: None,
-            timed_out: false,
-        },
+            RunOutput {
+                exit_code: status.ok().and_then(|s| s.code()),
+                stdout: text_of(&out),
+                stderr: text_of(&err),
+                spawn_error: None,
+                timed_out: false,
+            }
+        }
         Err(_) => {
             kill_group(pid);
+            for reader in &readers {
+                reader.abort();
+            }
             RunOutput {
                 timed_out: true,
                 ..RunOutput::default()
