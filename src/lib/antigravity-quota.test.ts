@@ -99,6 +99,14 @@ describe("antigravity quota", () => {
     expect(w.observed_at).toBe(9)
   })
 
+  it("reads an unused window's epoch reset time as no reset time", () => {
+    expect(bucketWindow(bucket({ resets_at: 0 }), 1).resets_at).toBeNull()
+    expect(bucketWindow(bucket({ resets_at: 86_400 }), 1).resets_at).toBeNull()
+    expect(
+      bucketWindow(bucket({ resets_at: 2_000_000_000 }), 1).resets_at
+    ).toBe(2_000_000_000)
+  })
+
   it("finds the group a session's model draws on", () => {
     const groups = [gemini, others]
     expect(groupForModel(groups, "Gemini 3.1 Pro (High) m1")?.name).toBe(

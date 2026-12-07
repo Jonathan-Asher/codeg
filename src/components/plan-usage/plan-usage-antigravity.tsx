@@ -256,9 +256,12 @@ function BucketRow({
         level={low ? (left <= 5 ? "critical" : "high") : "normal"}
         className="mt-1.5"
       />
-      <p className="mt-1 text-end text-[0.6875rem] text-muted-foreground">
-        <WindowResetText limit={limit} now={now} withAbsolute />
-      </p>
+      {/* An untouched window has no reset time to show. */}
+      {!(limit.resets_at == null && left >= 100) && (
+        <p className="mt-1 text-end text-[0.6875rem] text-muted-foreground">
+          <WindowResetText limit={limit} now={now} withAbsolute />
+        </p>
+      )}
     </li>
   )
 }
