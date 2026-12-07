@@ -10,11 +10,24 @@
  *  task's), its buttons and margins included. */
 export const COMPOSER_SELECTOR = ".codeg-composer-chrome"
 
+/** Input types nothing is typed into (a reply's task-list checkbox). */
+const UNTYPED_INPUTS = [
+  "checkbox",
+  "radio",
+  "button",
+  "submit",
+  "reset",
+  "range",
+  "color",
+  "file",
+  "image",
+  "hidden",
+]
+
 /** Every field text is typed into. */
 export const TEXT_FIELD_SELECTOR = [
   "textarea",
-  "input",
-  "select",
+  `input${UNTYPED_INPUTS.map((type) => `:not([type="${type}"])`).join("")}`,
   '[contenteditable]:not([contenteditable="false"])',
 ].join(", ")
 

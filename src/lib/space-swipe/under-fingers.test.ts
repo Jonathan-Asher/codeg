@@ -106,6 +106,8 @@ describe("a text field under the fingers", () => {
         </div>
         <textarea id="edit-in-place"></textarea>
         <div id="readonly" contenteditable="false"><span id="ro">x</span></div>
+        <ul><li><input id="task" type="checkbox" disabled /> a task</li></ul>
+        <input id="search" type="search" />
       </div>
       <input id="outside" />
     `
@@ -122,12 +124,15 @@ describe("a text field under the fingers", () => {
   it("is any other field text is typed into", () => {
     const root = view()
     expect(editableAt(byId("edit-in-place"), root)).toBe(byId("edit-in-place"))
+    expect(editableAt(byId("search"), root)).toBe(byId("search"))
   })
 
   it("is not the transcript, a read-only box, or a field outside the surface", () => {
     const root = view()
     expect(editableAt(byId("text"), root)).toBe(null)
     expect(editableAt(byId("ro"), root)).toBe(null)
+    // A reply's task-list checkbox takes no typing.
+    expect(editableAt(byId("task"), root)).toBe(null)
     expect(editableAt(byId("outside"), root)).toBe(null)
     expect(editableAt(null, root)).toBe(null)
   })
