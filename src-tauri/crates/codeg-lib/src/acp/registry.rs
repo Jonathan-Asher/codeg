@@ -5835,7 +5835,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //   (0.63 puts a counter before the short id on a same-minute
             //   collision) and subagents `chats/<parentSessionId>/<sessionId>.jsonl`.
             //
-            // Changed, and `parsers::gemini` does not follow it yet: 0.64
+            // Changed, and followed by `parsers::gemini` (below): 0.64
             // (#29568) adds a fifth transcript record kind, `{"$patch": {id?,
             // content?, toolCalls?, updates?, removeIds?, orderIds?}}`, tested
             // right after `$rewindTo` (a record carrying `$patch` is not a
@@ -5845,10 +5845,10 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `removeIds`, a reorder as `orderIds` (the listed ids move to the
             // end, in that order) and a pure tail rollback as `$rewindTo`.
             // A compression restarts the chat on the compressed history, which
-            // gets fresh ids, so with `$patch` ignored the old turns stay
+            // gets fresh ids, so with `$patch` ignored the old turns stayed
             // visible, followed by the summary and a second copy of the turns it
-            // kept; the continue / interrupted rewrites of the last turn are
-            // lost too.
+            // kept, and the continue / interrupted rewrites of the last turn
+            // were lost.
             // Files written before 0.64 are unaffected; a user's own newer
             // gemini-cli already writes this.
             //
@@ -5875,11 +5875,19 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //   `history/` and `projects.json` move to `~/.cache/.gemini` (0.61).
             //   codeg never turns the sandbox on, but a user's `tools.sandbox`
             //   setting would hide those sessions from the parser.
+            //
+            // Followed here:
+            //
+            // - `parsers::gemini` applies `$patch` the way upstream's
+            //   `createJsonlRecordAccumulator` does (`apply_patch`).
             // - `GEMINI_CLI_IN_SHELL=1` (exported by gemini's own shell tool) or
             //   `GEMINI_CLI_NESTED_SESSION=1` in the environment makes `--acp`
-            //   exit 1 with the nested-session error (0.69). `launch_env` scrubs
-            //   neither, so a codeg started from a gemini shell command cannot
-            //   launch Gemini.
+            //   exit 1 with the nested-session error (0.69, `isInNestedShell` in
+            //   `config.ts`). A codeg started from a gemini shell command
+            //   inherits it and could not launch Gemini at all, so the launch
+            //   strips both (an empty value removes the variable, see
+            //   `agent_process`). codeg owns the child's stdio, so the guard's
+            //   reason (a TUI nested in a shell tool) does not apply.
             //
             // Not verified: no live ACP session or transcript was run against
             // 0.72.0; everything above comes from the bundle and the notes.
@@ -5888,7 +5896,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
                 package: "@google/gemini-cli@0.72.0",
                 cmd: "gemini",
                 args: &["--acp", "--skip-trust"],
-                env: &[],
+                env: &[("GEMINI_CLI_IN_SHELL", ""), ("GEMINI_CLI_NESTED_SESSION", "")],
                 node_required: Some("20.0.0"),
             },
         },
@@ -12062,6 +12070,26 @@ mod tests {
                 assert_eq!(args, &["acp"]);
             }
             other => panic!("expected npx distribution for Hermes, got {other:?}"),
+        }
+    }
+
+    // gemini-cli 0.69+ refuses `--acp` when either variable is "1" (a codeg
+    // started from gemini's own shell tool inherits it); the launch must strip
+    // both, which an empty value does.
+    #[test]
+    fn gemini_launch_strips_the_nested_shell_markers() {
+        let meta = get_agent_meta(AgentType::Gemini);
+        match meta.distribution {
+            AgentDistribution::Npx { env, args, .. } => {
+                assert_eq!(args, &["--acp", "--skip-trust"]);
+                for key in ["GEMINI_CLI_IN_SHELL", "GEMINI_CLI_NESTED_SESSION"] {
+                    assert!(
+                        env.contains(&(key, "")),
+                        "gemini must launch with {key} removed, got {env:?}"
+                    );
+                }
+            }
+            other => panic!("expected npx distribution for Gemini, got {other:?}"),
         }
     }
 

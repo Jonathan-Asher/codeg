@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -172,7 +172,8 @@ impl GeminiParser {
     /// snapshot whose summary turns get fresh ids — the replies it summarized
     /// are simply gone from it, though their records, tokens included, are
     /// still in the file (gemini-cli 0.60.0 `GeminiChat::setHistory` →
-    /// `updateMessagesFromHistory`). So the spend is read off every record
+    /// `updateMessagesFromHistory`; from 0.64 the summarized replies leave
+    /// through a `$patch.removeIds` instead). So the spend is read off every record
     /// instead: each reply line, and each reply inside a `$set.messages`
     /// array, keyed by its id so a reply restated as it updates — or kept, id
     /// and tokens intact, in a snapshot — counts once (its largest reading).
@@ -299,6 +300,125 @@ impl GeminiParser {
         }
     }
 
+    /// `{"$patch": {...}}` (gemini-cli 0.64+, `updateMessagesFromHistory`):
+    /// edits to the history that are not a plain append or tail rollback, in
+    /// the order upstream's `createJsonlRecordAccumulator` applies them:
+    ///
+    /// 1. a top-level `id` and each entry of `updates` patch ONE message in
+    ///    place: a present `content` replaces it, and `toolCalls[{id, result}]`
+    ///    sets the `result` of the matching call of a `gemini` message that has
+    ///    tool calls. Unknown ids are skipped.
+    /// 2. `removeIds` drops those messages.
+    /// 3. `orderIds` moves the listed messages that exist to the END, in the
+    ///    listed order; everything else keeps its relative order ahead of them.
+    ///
+    /// A compression starts the chat over on fresh ids, so its new turns arrive
+    /// as plain message lines and the turns it replaced leave through
+    /// `removeIds`: skipping this record showed both.
+    fn apply_patch(
+        messages: &mut Vec<Value>,
+        index_by_id: &mut HashMap<String, usize>,
+        patch: &Map<String, Value>,
+    ) {
+        let patch_one = |messages: &mut Vec<Value>, single: &Value| {
+            let Some(id) = single.get("id").and_then(Value::as_str) else {
+                return;
+            };
+            let Some(existing) = index_by_id
+                .get(id)
+                .and_then(|&index| messages.get_mut(index))
+                .and_then(Value::as_object_mut)
+            else {
+                return;
+            };
+            if let Some(content) = single.get("content") {
+                existing.insert("content".to_string(), content.clone());
+            }
+            let is_gemini = existing.get("type").and_then(Value::as_str) == Some("gemini");
+            if let (true, Some(call_patches), Some(calls)) = (
+                is_gemini,
+                single.get("toolCalls").and_then(Value::as_array),
+                existing.get_mut("toolCalls").and_then(Value::as_array_mut),
+            ) {
+                for call_patch in call_patches {
+                    let Some(result) = call_patch.get("result") else {
+                        continue;
+                    };
+                    let call_id = call_patch.get("id").and_then(Value::as_str);
+                    if let Some(call) = calls
+                        .iter_mut()
+                        .find(|call| call.get("id").and_then(Value::as_str) == call_id)
+                        .and_then(Value::as_object_mut)
+                    {
+                        call.insert("result".to_string(), result.clone());
+                    }
+                }
+            }
+        };
+
+        if patch.get("id").and_then(Value::as_str).is_some() {
+            patch_one(messages, &Value::Object(patch.clone()));
+        }
+        if let Some(updates) = patch.get("updates").and_then(Value::as_array) {
+            for update in updates {
+                patch_one(messages, update);
+            }
+        }
+
+        let mut reindex = false;
+        if let Some(remove_ids) = patch.get("removeIds").and_then(Value::as_array) {
+            let remove: HashSet<&str> = remove_ids.iter().filter_map(Value::as_str).collect();
+            if !remove.is_empty() {
+                messages.retain(|message| {
+                    !message
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| remove.contains(id))
+                });
+                reindex = true;
+            }
+        }
+        if let Some(order_ids) = patch.get("orderIds").and_then(Value::as_array) {
+            // Rebuild the index first so a removal above is seen.
+            let index: HashMap<&str, usize> = messages
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| m.get("id").and_then(Value::as_str).map(|id| (id, i)))
+                .collect();
+            let mut ordered: Vec<usize> = Vec::new();
+            let mut seen: HashSet<usize> = HashSet::new();
+            for id in order_ids.iter().filter_map(Value::as_str) {
+                if let Some(&i) = index.get(id) {
+                    if seen.insert(i) {
+                        ordered.push(i);
+                    }
+                }
+            }
+            if !ordered.is_empty() {
+                let mut taken: Vec<Option<Value>> = messages.drain(..).map(Some).collect();
+                let mut rebuilt: Vec<Value> = Vec::with_capacity(taken.len());
+                for (i, slot) in taken.iter_mut().enumerate() {
+                    if !seen.contains(&i) {
+                        rebuilt.extend(slot.take());
+                    }
+                }
+                for i in ordered {
+                    rebuilt.extend(taken[i].take());
+                }
+                *messages = rebuilt;
+                reindex = true;
+            }
+        }
+        if reindex {
+            index_by_id.clear();
+            for (i, message) in messages.iter().enumerate() {
+                if let Some(id) = message.get("id").and_then(Value::as_str) {
+                    index_by_id.insert(id.to_string(), i);
+                }
+            }
+        }
+    }
+
     fn absorb_inline_messages(
         messages: &mut Vec<Value>,
         index_by_id: &mut HashMap<String, usize>,
@@ -315,21 +435,26 @@ impl GeminiParser {
 
     /// Replay a `.jsonl` transcript the way gemini-cli's own
     /// `loadConversationRecord` (packages/core/src/services/chatRecordingService.ts,
-    /// 0.60.0) does. It classifies each line into one of four record kinds, in
+    /// 0.72.0) does. It classifies each line into one of five record kinds, in
     /// this order:
     ///
     /// 1. `$rewindTo` (string)  — truncate from that id; clear all if unknown.
-    /// 2. `id` (string)         — a message; whole-record replace, position kept.
-    /// 3. `$set` (object)       — metadata merge; a `$set.messages` ARRAY CLEARS
+    /// 2. `$patch` (object)     — in-place edits, removals and a reorder
+    ///    (0.64+, see [`Self::apply_patch`]).
+    /// 3. `id` (string, no `$patch`) — a message; whole-record replace,
+    ///    position kept.
+    /// 4. `$set` (object)       — metadata merge; a `$set.messages` ARRAY CLEARS
     ///    the history and rebuilds it from that array.
-    /// 4. `sessionId` + `projectHash` (both strings) — metadata merge, plus any
+    /// 5. `sessionId` + `projectHash` (both strings) — metadata merge, plus any
     ///    inline `messages` array APPENDED (not cleared).
     ///
-    /// Kinds 1 and 3 were previously unhandled entirely, and kind 2 additionally
-    /// required a `type` field. Since `GeminiChat.initialize()` reconciles history
-    /// on startup — and resumes, aborted prompts and context compression all
-    /// rewrite the full array — most real transcripts carry their messages inside
-    /// `$set.messages`, and every one of them parsed as an empty session.
+    /// Kinds 1 and 4 were previously unhandled entirely, and kind 3 additionally
+    /// required a `type` field. Up to 0.63 `GeminiChat.initialize()` reconciled
+    /// history on startup — and resumes, aborted prompts and context compression
+    /// all rewrote the full array — so most transcripts of that era carry their
+    /// messages inside `$set.messages`, and every one of them parsed as an empty
+    /// session. From 0.64 the same rewrites are appended message lines plus a
+    /// `$patch`.
     ///
     /// A line that is not valid JSON is SKIPPED (upstream wraps `JSON.parse` in
     /// its own try/catch); it used to abort the entire file, so one truncated
@@ -356,9 +481,23 @@ impl GeminiParser {
                 continue;
             }
 
+            // Before the message test: upstream's `isMessageRecord` excludes
+            // any record that carries `$patch`, even one with its own `id`.
+            if let Some(patch) = object.get("$patch").filter(|v| v.is_object() || v.is_array()) {
+                if let Some(patch) = patch.as_object() {
+                    Self::apply_patch(&mut messages, &mut index_by_id, patch);
+                }
+                continue;
+            }
+
             // Own the id before handing `value` over: `object` borrows `value`,
             // so a `&str` into it cannot survive the move.
-            if let Some(id) = object.get("id").and_then(|v| v.as_str()).map(str::to_string) {
+            if let Some(id) = object
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|_| !object.contains_key("$patch"))
+                .map(str::to_string)
+            {
                 Self::upsert_message(&mut messages, &mut index_by_id, &id, value);
                 continue;
             }
@@ -1265,6 +1404,7 @@ mod tests {
     use crate::models::{ContentBlock, TurnRole};
     use crate::parsers::AgentParser;
     use chrono::{DateTime, Utc};
+    use serde_json::Value;
     use std::env;
     use std::fs;
     use std::path::PathBuf;
@@ -1737,6 +1877,109 @@ mod tests {
                 .any(|block| matches!(block, ContentBlock::ToolUse { .. })),
             "stale toolCalls survived a whole-record replace"
         );
+    }
+
+    /// gemini-cli 0.64+ compression: the compressed history is appended as
+    /// NEW message lines (fresh ids) and the turns it replaced leave through
+    /// `$patch.removeIds`. Ignoring the patch showed the old turns, the summary
+    /// and a second copy of the kept turns.
+    #[test]
+    fn jsonl_patch_remove_ids_drops_compressed_turns() {
+        let base = chat_fixture("patch-remove", "codeg");
+        let file_path = base
+            .join("tmp")
+            .join("codeg")
+            .join("chats")
+            .join("session-patch-remove.jsonl");
+        let content = r#"{"sessionId":"patch-remove-1","projectHash":"abc","startTime":"2026-12-01T06:00:00.000Z","lastUpdated":"2026-12-01T06:00:00.000Z","kind":"main"}
+{"id":"u1","timestamp":"2026-12-01T06:00:01.000Z","type":"user","content":[{"text":"old question"}]}
+{"id":"a1","timestamp":"2026-12-01T06:00:02.000Z","type":"gemini","content":"old answer"}
+{"id":"u2","timestamp":"2026-12-01T06:00:03.000Z","type":"user","content":[{"text":"recent question"}]}
+{"id":"s1","timestamp":"2026-12-01T06:00:04.000Z","type":"user","content":[{"text":"summary of the chat"}]}
+{"id":"k1","timestamp":"2026-12-01T06:00:04.000Z","type":"user","content":[{"text":"recent question"}]}
+{"$patch":{"removeIds":["u1","a1","u2"]}}
+{"id":"a2","timestamp":"2026-12-01T06:00:05.000Z","type":"gemini","content":"fresh answer"}
+"#;
+        fs::write(&file_path, content).expect("write chat file");
+
+        let parser = GeminiParser::with_base_dir(base.clone());
+        let detail = parser
+            .get_conversation("patch-remove-1")
+            .expect("conversation");
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(
+            message_texts(&detail),
+            vec!["summary of the chat", "recent question", "fresh answer"]
+        );
+    }
+
+    /// `$patch` edits in place: a top-level `id` and each `updates` entry
+    /// replace `content` and set a matching tool call's `result`; an unknown id
+    /// is skipped; and a record carrying `$patch` is never a message, even
+    /// with an `id` of its own.
+    #[test]
+    fn jsonl_patch_updates_content_and_tool_results_in_place() {
+        let base = chat_fixture("patch-update", "codeg");
+        let file_path = base
+            .join("tmp")
+            .join("codeg")
+            .join("chats")
+            .join("session-patch-update.jsonl");
+        let content = r#"{"sessionId":"patch-update-1","projectHash":"abc","startTime":"2026-12-01T06:00:00.000Z","lastUpdated":"2026-12-01T06:00:00.000Z"}
+{"id":"u1","timestamp":"2026-12-01T06:00:01.000Z","type":"user","content":[{"text":"draft question"}]}
+{"id":"a1","timestamp":"2026-12-01T06:00:02.000Z","type":"gemini","content":"partial","toolCalls":[{"id":"call-1","name":"read_file","args":{"path":"x"},"status":"success","result":[{"text":"stale"}]}]}
+{"$patch":{"id":"u1","content":[{"text":"final question"}]}}
+{"$patch":{"updates":[{"id":"a1","content":"complete answer","toolCalls":[{"id":"call-1","result":[{"text":"fresh"}]}]},{"id":"never-written","content":"ignored"}]}}
+{"id":"ghost","$patch":{"id":"a1","content":"complete answer"}}
+"#;
+        fs::write(&file_path, content).expect("write chat file");
+
+        let raw = fs::read_to_string(&file_path).expect("read back");
+        let value = GeminiParser::parse_jsonl_chat_value(&raw).expect("parsed");
+        let parser = GeminiParser::with_base_dir(base.clone());
+        let detail = parser
+            .get_conversation("patch-update-1")
+            .expect("conversation");
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(
+            message_texts(&detail),
+            vec!["final question", "complete answer"]
+        );
+        let messages = value["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 2, "a `$patch` record became a message");
+        assert_eq!(
+            messages[1]["toolCalls"][0]["result"][0]["text"],
+            Value::String("fresh".to_string())
+        );
+    }
+
+    /// `$patch.orderIds` moves the listed messages to the END in that order;
+    /// the rest keep their relative order ahead of them, and ids that are not
+    /// in the history are ignored. A removal in the same patch comes first.
+    #[test]
+    fn jsonl_patch_order_ids_moves_listed_messages_to_the_end() {
+        let raw = r#"{"sessionId":"patch-order-1","projectHash":"abc"}
+{"id":"m1","type":"user","content":"one"}
+{"id":"m2","type":"gemini","content":"two"}
+{"id":"m3","type":"user","content":"three"}
+{"id":"m4","type":"gemini","content":"four"}
+{"$patch":{"removeIds":["m2"],"orderIds":["m4","missing","m1"]}}
+{"id":"m5","type":"user","content":"five"}
+{"id":"m1","type":"user","content":"one again"}
+"#;
+        let value = GeminiParser::parse_jsonl_chat_value(raw).expect("parsed");
+        let ids: Vec<&str> = value["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        // m3 stays ahead; m4 then m1 move to the end; m5 appends after them;
+        // the repeated m1 keeps its (moved) position.
+        assert_eq!(ids, vec!["m3", "m4", "m1", "m5"]);
+        assert_eq!(value["messages"][2]["content"], "one again");
     }
 
     /// One unparseable line must not take the whole transcript down with it.
