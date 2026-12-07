@@ -869,6 +869,7 @@ where
         return Err(invalid(format!("{path}: outside the bundle's places")));
     }
 
+    drop(declared);
     if seen.len() != manifest.files.len() {
         return Err(invalid(format!(
             "{} of {} history files arrived",
