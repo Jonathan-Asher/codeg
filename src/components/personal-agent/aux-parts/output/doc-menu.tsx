@@ -199,6 +199,7 @@ export function FileMenuItems({
               absolutePath={absolute}
               kind="file"
               remote={!local}
+              downloadRoot={downloadRoot}
             />
           </ContextMenuSub>
           {isWorkspaceFileApiAvailable() ? (

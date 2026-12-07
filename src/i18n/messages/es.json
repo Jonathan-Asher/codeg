@@ -3308,6 +3308,11 @@
       "done": "Descargado",
       "failed": "Error en la descarga",
       "cancelled": "Descarga cancelada",
+      "copying": "Copiando al portapapeles",
+      "copied": "Copiado al portapapeles",
+      "copiedHint": "pégalo en cualquier app",
+      "copyFailed": "Error al copiar",
+      "copyCancelled": "Copia cancelada",
       "cancel": "Cancelar",
       "cancelling": "Cancelando…",
       "dismiss": "Cerrar",
@@ -4203,7 +4208,11 @@
         "pathCopied": "Ruta copiada",
         "copyPathFailed": "No se pudo copiar la ruta",
         "fileCopied": "{name} copiado",
-        "copyFileFailed": "No se pudo copiar {name}"
+        "copyFileFailed": "No se pudo copiar {name}",
+        "copyFileLargeTitle": "¿Copiar {name} ({size})?",
+        "copyFileLargeUnknownSize": "más de {limit}",
+        "copyFileLargeDescription": "Los archivos de más de {limit} se descargan a este equipo antes de ir al portapapeles.",
+        "copyAnyway": "Copiar de todos modos"
       },
       "createDialog": {
         "newFile": "Nuevo archivo",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "Abrir en el gestor de archivos",
         "copyRelativePath": "Copiar ruta relativa",
         "copyAbsolutePath": "Copiar ruta absoluta",
+        "copyFile": "Copiar archivo",
         "download": "Descargar archivo",
         "pathCopied": "Ruta copiada",
         "copyPathFailed": "No se pudo copiar la ruta",

@@ -3308,6 +3308,11 @@
       "done": "Heruntergeladen",
       "failed": "Download fehlgeschlagen",
       "cancelled": "Download abgebrochen",
+      "copying": "Wird in die Zwischenablage kopiert",
+      "copied": "In die Zwischenablage kopiert",
+      "copiedHint": "in jeder App einfügen",
+      "copyFailed": "Kopieren fehlgeschlagen",
+      "copyCancelled": "Kopieren abgebrochen",
       "cancel": "Abbrechen",
       "cancelling": "Wird abgebrochen…",
       "dismiss": "Schließen",
@@ -4203,7 +4208,11 @@
         "pathCopied": "Pfad kopiert",
         "copyPathFailed": "Pfad konnte nicht kopiert werden",
         "fileCopied": "{name} kopiert",
-        "copyFileFailed": "{name} konnte nicht kopiert werden"
+        "copyFileFailed": "{name} konnte nicht kopiert werden",
+        "copyFileLargeTitle": "{name} ({size}) kopieren?",
+        "copyFileLargeUnknownSize": "über {limit}",
+        "copyFileLargeDescription": "Dateien über {limit} werden auf diesen Computer heruntergeladen, bevor sie in die Zwischenablage kommen.",
+        "copyAnyway": "Trotzdem kopieren"
       },
       "createDialog": {
         "newFile": "Neue Datei",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "Im Dateimanager öffnen",
         "copyRelativePath": "Relativen Pfad kopieren",
         "copyAbsolutePath": "Absoluten Pfad kopieren",
+        "copyFile": "Datei kopieren",
         "download": "Datei herunterladen",
         "pathCopied": "Pfad kopiert",
         "copyPathFailed": "Pfad konnte nicht kopiert werden",

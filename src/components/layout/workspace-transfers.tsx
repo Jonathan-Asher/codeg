@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ArrowDownToLine,
   CheckCircle2,
+  ClipboardCopy,
   ExternalLink,
   FolderOpen,
   X,
@@ -54,15 +55,22 @@ function fileManagerLabelKey():
   return "showInFileManager"
 }
 
-function StatusIcon({ status }: { status: TrackedTransferStatus }) {
+function StatusIcon({
+  status,
+  purpose,
+}: {
+  status: TrackedTransferStatus
+  purpose: TrackedTransfer["purpose"]
+}) {
   if (status === "done") {
     return <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600" />
   }
   if (status === "error") {
     return <AlertCircle className="h-4 w-4 shrink-0 text-destructive" />
   }
+  const Icon = purpose === "clipboard" ? ClipboardCopy : ArrowDownToLine
   return (
-    <ArrowDownToLine
+    <Icon
       className={cn(
         "h-4 w-4 shrink-0 text-muted-foreground",
         status === "running" && "text-primary"
@@ -71,10 +79,30 @@ function StatusIcon({ status }: { status: TrackedTransferStatus }) {
   )
 }
 
+/** The card's heading for each state, worded for what the bytes are for. */
+const TITLE_KEYS = {
+  download: {
+    running: "downloading",
+    done: "done",
+    error: "failed",
+    cancelled: "cancelled",
+  },
+  clipboard: {
+    running: "copying",
+    done: "copied",
+    error: "copyFailed",
+    cancelled: "copyCancelled",
+  },
+} as const
+
 /**
  * One transfer: name, bar, percentage, bytes, speed, time left and Cancel
  * while running; the saved location with Show / Open once done; the reason
  * when it failed. Shared by the toast and the status-bar popover.
+ *
+ * A clipboard copy (a remote file fetched for "Copy file") reads "Copying" /
+ * "Copied" instead, and once done says where it can be pasted rather than
+ * where it was saved: its local copy is a staging file nobody needs to open.
  */
 export function TransferCard({
   transfer,
@@ -88,8 +116,9 @@ export function TransferCard({
   const percent = transferPercent(transfer.loaded, transfer.total)
   const rate = formatRate(transfer.rate)
   const eta = secondsRemaining(transfer.loaded, transfer.total, transfer.rate)
+  const clipboard = transfer.purpose === "clipboard"
   const localFileActions =
-    transfer.status === "done" && transfer.savePath && isDesktop()
+    !clipboard && transfer.status === "done" && transfer.savePath && isDesktop()
 
   const reveal = () => {
     if (!transfer.savePath) return
@@ -104,19 +133,12 @@ export function TransferCard({
     })
   }
 
-  const title =
-    transfer.status === "done"
-      ? t("done")
-      : transfer.status === "error"
-        ? t("failed")
-        : transfer.status === "cancelled"
-          ? t("cancelled")
-          : t("downloading")
+  const title = t(TITLE_KEYS[transfer.purpose][transfer.status])
 
   return (
     <div className="w-full min-w-0 space-y-1.5" data-transfer-id={transfer.id}>
       <div className="flex items-start gap-2">
-        <StatusIcon status={transfer.status} />
+        <StatusIcon status={transfer.status} purpose={transfer.purpose} />
         <div className="min-w-0 flex-1">
           <div className="text-2xs text-muted-foreground">{title}</div>
           <div
@@ -191,7 +213,9 @@ export function TransferCard({
         <>
           <div className="truncate text-2xs text-muted-foreground tabular-nums">
             {formatBytes(transfer.loaded)}
-            {transfer.savePath && ` · ${transfer.savePath}`}
+            {clipboard
+              ? ` · ${t("copiedHint")}`
+              : transfer.savePath && ` · ${transfer.savePath}`}
           </div>
           {localFileActions && (
             <div className="flex gap-1">

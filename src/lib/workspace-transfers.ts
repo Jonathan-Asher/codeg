@@ -20,8 +20,17 @@ import { getShellTransport, isDesktop } from "./transport"
 
 export type TrackedTransferStatus = "running" | "done" | "error" | "cancelled"
 
+/**
+ * Why the bytes are coming down: a download the user saves somewhere, or a
+ * remote file fetched so it can go on this machine's clipboard ("Copy file"
+ * in a remote-desktop window). The second is only done once the clipboard
+ * holds it, so its outcome is the API layer's to record, not the stream's.
+ */
+export type TrackedTransferPurpose = "download" | "clipboard"
+
 export interface TrackedTransfer {
   id: string
+  purpose: TrackedTransferPurpose
   /** File name as saved (the save dialog may have renamed it). */
   name: string
   /** Absolute local path the file is being written to. */
@@ -148,6 +157,8 @@ export function beginTrackedDownload(args: {
   id: string
   name: string
   savePath: string | null
+  /** Defaults to a plain download. */
+  purpose?: TrackedTransferPurpose
 }): void {
   ensureProgressListener()
   const now = Date.now()
@@ -156,6 +167,7 @@ export function beginTrackedDownload(args: {
     ...transfers.filter((transfer) => transfer.id !== args.id),
     {
       id: args.id,
+      purpose: args.purpose ?? "download",
       name: args.name,
       savePath: args.savePath,
       loaded: 0,
@@ -173,7 +185,10 @@ export function beginTrackedDownload(args: {
 
 /** Fold one progress event into its transfer. Events for ids this window
  *  didn't start (another window's download, an upload) are ignored, and a
- *  settled transfer ignores late events. */
+ *  settled transfer ignores late events. A clipboard copy takes only the
+ *  bytes from the stream: its "done" comes before the clipboard write, and a
+ *  refusal for size is a question rather than a failure, so the API layer
+ *  settles it. */
 export function applyTransferProgress(
   event: TransferProgressEvent,
   now: number = Date.now()
@@ -181,6 +196,7 @@ export function applyTransferProgress(
   if (event.direction !== "download") return
   const current = find(event.transferId)
   if (!current || current.status !== "running") return
+  if (current.purpose === "clipboard" && event.state !== "running") return
   switch (event.state) {
     case "running": {
       const meter = meters.get(current.id)

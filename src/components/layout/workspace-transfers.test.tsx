@@ -43,6 +43,7 @@ const GB = 1024 * MB
 function transfer(overrides: Partial<TrackedTransfer>): TrackedTransfer {
   return {
     id: "dl-1",
+    purpose: "download",
     name: "talk.mov",
     savePath: "/Users/me/Downloads/talk.mov",
     loaded: 0,
@@ -137,5 +138,52 @@ describe("TransferCard", () => {
     ).toBeTruthy()
     fireEvent.click(screen.getByLabelText("dismiss"))
     expect(onClose).toHaveBeenCalled()
+  })
+
+  describe("a remote file being copied to the clipboard", () => {
+    const copy = (overrides: Partial<TrackedTransfer>) =>
+      transfer({ purpose: "clipboard", savePath: null, ...overrides })
+
+    it("reads as copying, with the same progress and Cancel", () => {
+      render(
+        <TransferCard
+          transfer={copy({ loaded: 50 * MB, total: 100 * MB, rate: MB })}
+        />
+      )
+      expect(screen.getByText("copying")).toBeTruthy()
+      expect(screen.queryByText("downloading")).toBeNull()
+      expect(screen.getByText("50%")).toBeTruthy()
+      fireEvent.click(screen.getByText("cancel"))
+      expect(mocks.cancel).toHaveBeenCalledWith("dl-1")
+    })
+
+    it("says where to paste it once copied, not where a file was saved", () => {
+      render(
+        <TransferCard
+          transfer={copy({
+            status: "done",
+            loaded: 100 * MB,
+            total: 100 * MB,
+            // Even with a staging path known, it is nobody's business.
+            savePath: "/Users/me/Library/Caches/app.codeg/clipboard/x/talk.mov",
+          })}
+        />
+      )
+      expect(screen.getByText("copied")).toBeTruthy()
+      const line = screen.getByText(/100\.0 MB/)
+      expect(line.textContent).toContain("copiedHint")
+      expect(line.textContent).not.toContain("Caches")
+      expect(screen.queryByText(/^showIn/)).toBeNull()
+      expect(screen.queryByText("open")).toBeNull()
+    })
+
+    it("names a failed and a cancelled copy as a copy", () => {
+      const { rerender } = render(
+        <TransferCard transfer={copy({ status: "error", error: "boom" })} />
+      )
+      expect(screen.getByText("copyFailed")).toBeTruthy()
+      rerender(<TransferCard transfer={copy({ status: "cancelled" })} />)
+      expect(screen.getByText("copyCancelled")).toBeTruthy()
+    })
   })
 })

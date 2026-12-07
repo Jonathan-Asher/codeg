@@ -6,6 +6,22 @@ import enMessages from "@/i18n/messages/en.json"
 
 const mocks = vi.hoisted(() => ({
   isLocalDesktop: vi.fn(() => true),
+  isRemoteDesktopWindow: vi.fn(() => false),
+  copyFilesToClipboard: vi.fn<(paths: string[]) => Promise<void>>(
+    async () => {}
+  ),
+  copyRemoteWorkspaceFileToClipboard: vi.fn<
+    (args: {
+      rootPath: string
+      path: string
+      name: string
+      allowLarge?: boolean
+    }) => Promise<
+      | { status: "copied"; bytes: number }
+      | { status: "tooLarge"; size: number | null; limit: number }
+    >
+  >(async () => ({ status: "copied", bytes: 1 })),
+  toastWarning: vi.fn(),
   openLocalFile: vi.fn(async () => {}),
   revealItemInDir: vi.fn(async () => {}),
   getHomeDirectory: vi.fn(async () => "/home/me"),
@@ -28,6 +44,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/platform", () => ({
   isLocalDesktop: mocks.isLocalDesktop,
+  isRemoteDesktopWindow: mocks.isRemoteDesktopWindow,
   openLocalFile: mocks.openLocalFile,
   revealItemInDir: mocks.revealItemInDir,
 }))
@@ -39,11 +56,21 @@ vi.mock("@/lib/api", async (importOriginal) => {
     getHomeDirectory: mocks.getHomeDirectory,
     isWorkspaceFileApiAvailable: mocks.isWorkspaceFileApiAvailable,
     downloadWorkspaceFile: mocks.downloadWorkspaceFile,
+    copyRemoteWorkspaceFileToClipboard:
+      mocks.copyRemoteWorkspaceFileToClipboard,
   }
 })
 
+vi.mock("@/lib/clipboard-files", () => ({
+  copyFilesToClipboard: mocks.copyFilesToClipboard,
+}))
+
 vi.mock("sonner", () => ({
-  toast: { success: mocks.toastSuccess, error: mocks.toastError },
+  toast: {
+    success: mocks.toastSuccess,
+    error: mocks.toastError,
+    warning: mocks.toastWarning,
+  },
 }))
 
 vi.mock("@/contexts/active-folder-context", () => ({
@@ -190,6 +217,15 @@ describe("systemFileManagerLabelKey", () => {
 describe("FileReferenceActions", () => {
   beforeEach(() => {
     mocks.isLocalDesktop.mockReturnValue(true)
+    mocks.isRemoteDesktopWindow.mockReturnValue(false)
+    mocks.copyFilesToClipboard.mockReset()
+    mocks.copyFilesToClipboard.mockResolvedValue(undefined)
+    mocks.copyRemoteWorkspaceFileToClipboard.mockReset()
+    mocks.copyRemoteWorkspaceFileToClipboard.mockResolvedValue({
+      status: "copied",
+      bytes: 1,
+    })
+    mocks.toastWarning.mockClear()
     mocks.openLocalFile.mockReset()
     mocks.openLocalFile.mockResolvedValue(undefined)
     mocks.revealItemInDir.mockResolvedValue(undefined)
@@ -494,6 +530,150 @@ describe("FileReferenceActions", () => {
     openMenu()
 
     expect(item("Download file")).toHaveAttribute("data-disabled")
+  })
+
+  describe("Copy file", () => {
+    /** A remote-desktop window: the file is on the server, the clipboard here. */
+    function remoteWindow() {
+      mocks.isLocalDesktop.mockReturnValue(false)
+      mocks.isRemoteDesktopWindow.mockReturnValue(true)
+    }
+
+    it("puts the file itself on the clipboard in a local window", async () => {
+      renderActions("file:///repo/src/app.ts#L10-25")
+      openMenu()
+
+      fireEvent.click(item("Copy file"))
+      await waitFor(() => {
+        expect(mocks.copyFilesToClipboard).toHaveBeenCalledWith([
+          "/repo/src/app.ts",
+        ])
+      })
+      expect(mocks.toastSuccess).toHaveBeenCalledWith("Copied app.ts")
+      expect(mocks.copyRemoteWorkspaceFileToClipboard).not.toHaveBeenCalled()
+    })
+
+    it("expands the home directory before copying a local file", async () => {
+      renderActions("~/notes/方案.md")
+      openMenu()
+
+      fireEvent.click(item("Copy file"))
+      await waitFor(() => {
+        expect(mocks.copyFilesToClipboard).toHaveBeenCalledWith([
+          "/home/me/notes/方案.md",
+        ])
+      })
+    })
+
+    it("copies a local file outside the active folder too", async () => {
+      renderActions("file:///elsewhere/a.pdf")
+      openMenu()
+
+      expect(item("Copy file")).not.toHaveAttribute("data-disabled")
+      fireEvent.click(item("Copy file"))
+      await waitFor(() => {
+        expect(mocks.copyFilesToClipboard).toHaveBeenCalledWith([
+          "/elsewhere/a.pdf",
+        ])
+      })
+    })
+
+    it("reports a refused clipboard write", async () => {
+      mocks.copyFilesToClipboard.mockRejectedValue(new Error("clipboard busy"))
+      renderActions("file:///repo/src/app.ts")
+      openMenu()
+
+      fireEvent.click(item("Copy file"))
+      await waitFor(() => {
+        expect(mocks.toastError).toHaveBeenCalledWith("Failed to copy app.ts", {
+          description: "clipboard busy",
+        })
+      })
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    })
+
+    it("fetches the file from the server in a remote-desktop window", async () => {
+      remoteWindow()
+      renderActions("file:///repo/src/app.ts")
+      openMenu()
+
+      fireEvent.click(item("Copy file"))
+      await waitFor(() => {
+        expect(mocks.copyRemoteWorkspaceFileToClipboard).toHaveBeenCalledWith({
+          rootPath: "/repo",
+          path: "src/app.ts",
+          name: "app.ts",
+          allowLarge: false,
+        })
+      })
+      // Not the server's clipboard, and no second toast over the transfer's.
+      expect(mocks.copyFilesToClipboard).not.toHaveBeenCalled()
+      expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    })
+
+    it("fetches from the transcript's root, as a click opens the file", async () => {
+      remoteWindow()
+      renderActions("./notes/a.md", "/home/me/assistant")
+      openMenu()
+
+      fireEvent.click(item("Copy file"))
+      await waitFor(() => {
+        expect(mocks.copyRemoteWorkspaceFileToClipboard).toHaveBeenCalledWith(
+          expect.objectContaining({
+            rootPath: "/home/me/assistant",
+            path: "notes/a.md",
+          })
+        )
+      })
+    })
+
+    it("disables a remote copy of a file outside the folder: nothing to fetch it under", () => {
+      remoteWindow()
+      renderActions("file:///elsewhere/a.ts")
+      openMenu()
+
+      expect(item("Copy file")).toHaveAttribute("data-disabled")
+    })
+
+    it("asks before fetching a file over the limit, and copies on Copy anyway", async () => {
+      remoteWindow()
+      mocks.copyRemoteWorkspaceFileToClipboard.mockResolvedValueOnce({
+        status: "tooLarge",
+        size: 1.5 * 1024 * 1024 * 1024,
+        limit: 500 * 1024 * 1024,
+      })
+      renderActions("file:///repo/media/talk.mov")
+      openMenu()
+
+      fireEvent.click(item("Copy file"))
+      await waitFor(() => expect(mocks.toastWarning).toHaveBeenCalled())
+      const [title, options] = mocks.toastWarning.mock.calls[0] as [
+        string,
+        { action: { label: string; onClick: () => void } },
+      ]
+      expect(title).toBe("Copy talk.mov (1.5 GB)?")
+      expect(options.action.label).toBe("Copy anyway")
+
+      options.action.onClick()
+      await waitFor(() => {
+        expect(mocks.copyRemoteWorkspaceFileToClipboard).toHaveBeenCalledTimes(
+          2
+        )
+      })
+      expect(mocks.copyRemoteWorkspaceFileToClipboard).toHaveBeenLastCalledWith(
+        expect.objectContaining({ allowLarge: true })
+      )
+    })
+
+    it("is not offered in a browser, which has no OS clipboard for files", () => {
+      mocks.isLocalDesktop.mockReturnValue(false)
+      mocks.isRemoteDesktopWindow.mockReturnValue(false)
+      renderActions("file:///repo/src/app.ts")
+      openMenu()
+
+      expect(screen.queryByRole("menuitem", { name: "Copy file" })).toBeNull()
+      expect(item("Download file")).toBeInTheDocument()
+    })
   })
 
   /** A local desktop window opens the file straight off its own disk; routing

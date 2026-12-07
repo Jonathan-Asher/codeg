@@ -3308,6 +3308,11 @@
       "done": "Baixado",
       "failed": "Falha no download",
       "cancelled": "Download cancelado",
+      "copying": "Copiando para a área de transferência",
+      "copied": "Copiado para a área de transferência",
+      "copiedHint": "cole em qualquer app",
+      "copyFailed": "Falha ao copiar",
+      "copyCancelled": "Cópia cancelada",
       "cancel": "Cancelar",
       "cancelling": "Cancelando…",
       "dismiss": "Fechar",
@@ -4203,7 +4208,11 @@
         "pathCopied": "Caminho copiado",
         "copyPathFailed": "Falha ao copiar o caminho",
         "fileCopied": "{name} copiado",
-        "copyFileFailed": "Falha ao copiar {name}"
+        "copyFileFailed": "Falha ao copiar {name}",
+        "copyFileLargeTitle": "Copiar {name} ({size})?",
+        "copyFileLargeUnknownSize": "mais de {limit}",
+        "copyFileLargeDescription": "Arquivos com mais de {limit} são baixados para este computador antes de ir para a área de transferência.",
+        "copyAnyway": "Copiar mesmo assim"
       },
       "createDialog": {
         "newFile": "Novo arquivo",
@@ -4856,6 +4865,7 @@
         "openInFileManager": "Abrir no gerenciador de arquivos",
         "copyRelativePath": "Copiar caminho relativo",
         "copyAbsolutePath": "Copiar caminho absoluto",
+        "copyFile": "Copiar arquivo",
         "download": "Baixar arquivo",
         "pathCopied": "Caminho copiado",
         "copyPathFailed": "Falha ao copiar o caminho",
