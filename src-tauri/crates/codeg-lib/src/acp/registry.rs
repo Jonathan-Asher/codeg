@@ -8472,13 +8472,31 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //   always followed (`session_name`).
             //
             // The fork keeps the pin at 0.0.33: codeg runs the fork's own
-            // pi-acp build (0.0.34-steering.N, github.com/Jonathan-Asher/pi-acp,
-            // with `_session/steering` and the `_meta.piAcp` live channel),
-            // installed globally and launched from the PATH. 0.0.34 sorts above
-            // those prereleases, so pinning it would offer an upgrade that
-            // replaces the steering build. Upstream v0.52.0 moves to 0.0.35
-            // (notes above); its session-name changes are not in the steering
-            // build, and codeg ignores those titles either way.
+            // pi-acp build (github.com/Jonathan-Asher/pi-acp, with
+            // `_session/steering`, the strict fork point, real stop reasons,
+            // `_codeg/side_question` and the `_meta.piAcp` live channel),
+            // installed globally and launched from the PATH. 0.0.34 and 0.0.35
+            // sort above those prereleases, so pinning either would offer an
+            // upgrade that replaces the steering build. Upstream v0.52.0 moves
+            // to 0.0.35 (notes above).
+            //
+            // From 0.0.35-steering.1 the steering build is rebased onto
+            // upstream 0.0.35, so it carries the session-name changes above
+            // (codeg ignores those titles either way; a name codeg sends in
+            // `_meta.piAcp.sessionName` is set at open, so the first-prompt
+            // name is never written for it) and two more upstream changes:
+            // - `usage_update {used, size}` from pi's `get_session_stats`
+            //   (`contextUsage`) after `session/new` and `session/load`, after a
+            //   model switch, and before every prompt answers, so a Pi session
+            //   shows the composer's context ring live; nothing is sent while pi
+            //   has no token count (right after a compaction);
+            // - the fork's own thinking-level code gave way to upstream's, which
+            //   is the same contract (pi's `get_available_thinking_levels`, any
+            //   level passed through, the applied level reported back with a
+            //   `current_mode_update`) minus the fallback for a pi older than
+            //   `PI_MIN_RUNTIME_VERSION`, which codeg already refuses.
+            // The floor (`steering_prompt_required_min_version`) and every
+            // capability codeg reads are unchanged.
             distribution: AgentDistribution::Npx {
                 version: "0.0.33",
                 package: "pi-acp@0.0.33",
