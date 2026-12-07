@@ -1124,6 +1124,7 @@ mod tests {
             completed_at: Some(chrono::Utc::now()),
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         };
         let env = Arc::new(EventEnvelope {
             seq: u64::MAX,

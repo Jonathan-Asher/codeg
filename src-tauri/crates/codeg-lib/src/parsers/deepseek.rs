@@ -960,6 +960,7 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                     completed_at: Some(ts),
                     agent_message_id: None,
                     spoken: false,
+                    rewind_block: None,
                 });
             }
             "request/header" => {
@@ -1342,6 +1343,7 @@ fn ensure_assistant<'a>(
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             });
             let idx = turns.len() - 1;
             *open_assistant = Some(idx);

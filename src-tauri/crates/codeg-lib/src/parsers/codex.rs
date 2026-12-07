@@ -3739,6 +3739,22 @@ impl CodexParser {
         let mut current_turn_id: Option<String> = None;
         let mut event_prompt_claimed = false;
         let mut item_prompt_claimed = false;
+        // The turns codex-acp can't cut the session back before, by turn id
+        // (`MessageTurn::rewind_block`, applied to the user turns once they
+        // are grouped). It resolves `before:<turnId>` against the thread's
+        // OWN turns (`thread/turns/list`) and reverts to the turn before it:
+        // a turn a fork inherited from another thread is not among them, and
+        // the thread's first own turn has none before it. Measured against
+        // codex-acp 2.13.0 on a copy of a forked thread: the inherited turn
+        // answers "not in session", the fork's first turn "lies before the
+        // first turn", its second rewinds.
+        let mut rewind_blocks: HashMap<String, RewindBlock> = HashMap::new();
+        // Whether a turn of the thread's own history has started yet.
+        let mut own_turn_started = false;
+        // Whether the thread keeps the history `thread/revert` takes: its own
+        // header's `history_mode` (the first header — the one the newest
+        // rollout of the thread writes; see `rollout_lines`).
+        let mut history_revertible: Option<bool> = None;
         let mut context_window_used_tokens: Option<u64> = None;
         // Not every `token_count` reads the context: see
         // `crate::acp::codex_context`, which the live ring shares.
@@ -3989,6 +4005,10 @@ impl CodexParser {
                     // in by `rollout_lines`) carries the PARENT's cwd and branch.
                     if let Some(payload) = value.get("payload").filter(|_| !session_header_seen) {
                         session_header_seen = true;
+                        history_revertible = Some(
+                            payload.get("history_mode").and_then(|m| m.as_str())
+                                == Some("paginated"),
+                        );
                         cwd = payload
                             .get("cwd")
                             .and_then(|s| s.as_str())
@@ -4151,6 +4171,19 @@ impl CodexParser {
                                     .map(str::to_owned);
                                 event_prompt_claimed = false;
                                 item_prompt_claimed = false;
+                                // A turn without an id still counts as the
+                                // thread's first: codex lists it all the same.
+                                let block = if inherited_from_another_thread {
+                                    Some(RewindBlock::Inherited)
+                                } else if !own_turn_started {
+                                    own_turn_started = true;
+                                    Some(RewindBlock::FirstOwnTurn)
+                                } else {
+                                    None
+                                };
+                                if let (Some(id), Some(block)) = (&current_turn_id, block) {
+                                    rewind_blocks.insert(id.clone(), block);
+                                }
                             }
                             "user_message" => {
                                 active_agent_count = 0;
@@ -6142,6 +6175,7 @@ impl CodexParser {
             CodexText::Fork => prepare_fork_text(&mut messages),
         }
         let mut turns = group_into_turns(messages);
+        mark_codex_rewind_blocks(&mut turns, &rewind_blocks, history_revertible);
         reconcile_turn_usage(&mut turns, &recorded_round_usage);
         // After the reconcile, whose invariant is the thread's OWN counter.
         self.attribute_subagent_usage(&mut turns, conversation_id, spawned_threads);
@@ -8278,6 +8312,33 @@ fn strip_blocked_resource_mentions(input: &str) -> String {
     text.trim().to_string()
 }
 
+/// Mark the user turns codex-acp can't cut the session back before (see
+/// `rewind_blocks` in `parse_conversation_detail`). Only a turn that names a
+/// rewind point is marked: one that names none offers no in-place edit anyway.
+///
+/// A rollout with no header says nothing about its history, and is left
+/// alone; one whose header names any history but paginated is not revertible
+/// at all (codex-acp's `isRewindableThread`).
+fn mark_codex_rewind_blocks(
+    turns: &mut [MessageTurn],
+    blocks: &HashMap<String, RewindBlock>,
+    history_revertible: Option<bool>,
+) {
+    for turn in turns
+        .iter_mut()
+        .filter(|t| matches!(t.role, TurnRole::User))
+    {
+        let Some(id) = turn.agent_message_id.as_deref() else {
+            continue;
+        };
+        turn.rewind_block = if history_revertible == Some(false) {
+            Some(RewindBlock::HistoryFormat)
+        } else {
+            blocks.get(id).copied()
+        };
+    }
+}
+
 /// Group flat messages into conversation turns.
 /// Codex rule: consecutive Assistant + Tool messages merge into one Assistant turn.
 fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
@@ -8301,6 +8362,7 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 // `current_turn_id`): what `_session/rewind` names it by.
                 agent_message_id: msg.agent_message_id.clone(),
                 spoken: false,
+                rewind_block: None,
             });
             i += 1;
         } else if matches!(msg.role, MessageRole::System) {
@@ -8315,6 +8377,7 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 completed_at: msg.completed_at,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             });
             i += 1;
         } else {
@@ -8360,6 +8423,7 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 completed_at,
                 agent_message_id,
                 spoken: false,
+                rewind_block: None,
             });
         }
     }
@@ -9184,6 +9248,290 @@ mod tests {
             .get_conversation(child)
             .expect("reverted fork parses");
         assert_eq!(rendered_texts(&detail), vec!["p1", "c3", "c5"]);
+    }
+
+    /// One turn as codex 0.172 writes it for a codex-acp prompt: `task_started`,
+    /// the prompt as a `response_item` (no `event_msg.user_message`) with its
+    /// `item_completed` twin, the answer likewise, `task_complete` — six
+    /// records from `first` on (trimmed from a live rollout).
+    fn codex_acp_turn(
+        first: u64,
+        thread: &str,
+        turn: &str,
+        prompt: &str,
+        answer: &str,
+    ) -> Vec<String> {
+        let ts = |ord: u64| format!("2026-09-21T02:{:02}:{:02}.000Z", ord / 60, ord % 60);
+        let answer_id = format!("msg_answer_{turn}");
+        vec![
+            event_line(
+                &ts(first),
+                first,
+                serde_json::json!({"type": "task_started",
+                    "turn_attribution": {"turn_id": turn, "turn_trigger": null,
+                        "parent_turn_id": null, "initiating_agent_path": null,
+                        "root_turn_id": turn},
+                    "turn_id": turn, "root_turn_id": turn, "started_at": 1796577087,
+                    "model_context_window": 475000, "collaboration_mode_kind": "default"}),
+            ),
+            paginated_line(
+                &ts(first + 1),
+                first + 1,
+                "response_item",
+                serde_json::json!({"type": "message", "id": format!("msg_prompt_{turn}"),
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": prompt}],
+                    "internal_chat_message_metadata_passthrough": {"turn_id": turn,
+                        "content_item_kinds": ["user.text"]}}),
+            ),
+            event_line(
+                &ts(first + 2),
+                first + 2,
+                serde_json::json!({"type": "item_completed", "thread_id": thread,
+                    "turn_id": turn,
+                    "item": {"type": "UserMessage", "id": format!("item_prompt_{turn}"),
+                        "content": [{"type": "text", "text": prompt, "text_elements": []}]}}),
+            ),
+            event_line(
+                &ts(first + 3),
+                first + 3,
+                serde_json::json!({"type": "item_completed", "thread_id": thread,
+                    "turn_id": turn,
+                    "item": {"type": "AgentMessage", "id": answer_id,
+                        "content": [{"type": "Text", "text": answer}],
+                        "phase": "final_answer"}}),
+            ),
+            paginated_line(
+                &ts(first + 4),
+                first + 4,
+                "response_item",
+                serde_json::json!({"type": "message", "status": "completed",
+                    "id": answer_id, "role": "assistant",
+                    "content": [{"type": "output_text", "text": answer}],
+                    "phase": "final_answer",
+                    "internal_chat_message_metadata_passthrough": {"turn_id": turn}}),
+            ),
+            event_line(
+                &ts(first + 5),
+                first + 5,
+                serde_json::json!({"type": "task_complete", "root_turn_id": turn,
+                    "turn_id": turn, "last_agent_message": answer}),
+            ),
+        ]
+    }
+
+    /// Each user turn's text, rewind point and rewind block, in order.
+    fn rewind_view(
+        detail: &ConversationDetail,
+    ) -> Vec<(String, Option<String>, Option<RewindBlock>)> {
+        detail
+            .turns
+            .iter()
+            .filter(|t| matches!(t.role, TurnRole::User))
+            .map(|t| {
+                (
+                    crate::acp::rewind::user_turn_text(t),
+                    t.agent_message_id.clone(),
+                    t.rewind_block,
+                )
+            })
+            .collect()
+    }
+
+    /// A codex-acp fork of a codex-acp thread, then a `_session/rewind` of
+    /// the fork's third turn — every file in the shape codex-acp 2.13.0 and
+    /// codex 0.172 wrote it when that rewind ran on a copy of a real forked
+    /// thread (`thread/revert`: a new `<thread>_<rollout>` file whose
+    /// `history_base` names the fork's own earlier rollout at the reverted
+    /// turn's `task_started`, the fork pointers kept, and the old file
+    /// appended to past the cut by the resume).
+    ///
+    /// codex-acp cut that copy before the fork's second own turn, and refused
+    /// its first ("lies before the first turn") and an inherited one ("not in
+    /// session"): the inherited turns and the fork's first are marked, the
+    /// others are rewind points. After the revert the reverted turn is gone,
+    /// its replacement follows on, and the marks still hold.
+    #[test]
+    fn a_codex_acp_fork_marks_what_it_cannot_rewind_before_and_after_a_rewind() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let parent = "01a20820-d9fc-73a1-8fef-2cac7cfe9aca";
+        let child = "01a230e4-2466-7f51-bafb-63c7dc678459";
+        let child_revert = "01a250ba-079c-7c90-8ec8-c5c3a0af8818";
+        let codex_acp = serde_json::json!({
+            "originator": "@agentclientprotocol/codex-acp",
+            "cli_version": "0.172.0",
+            "source": "vscode",
+        });
+        let with = |extra: serde_json::Value| {
+            let mut fields = codex_acp.clone();
+            for (key, value) in extra.as_object().expect("extra object") {
+                fields[key] = value.clone();
+            }
+            fields
+        };
+
+        let mut parent_lines = vec![header_line(0, parent, with(serde_json::json!({})))];
+        parent_lines.extend(codex_acp_turn(1, parent, "p-turn-1", "parent one", "a1"));
+        parent_lines.extend(codex_acp_turn(7, parent, "p-turn-2", "parent two", "a2"));
+        parent_lines.extend(codex_acp_turn(
+            13,
+            parent,
+            "p-turn-3",
+            "past the fork",
+            "a3",
+        ));
+
+        let mut forked = vec![header_line(
+            13,
+            child,
+            with(serde_json::json!({
+                "forked_from_id": parent,
+                "forked_from_ordinal_exclusive": 13,
+                "history_base": history_base(parent, &parent_lines, 13),
+            })),
+        )];
+        forked.extend(codex_acp_turn(14, child, "c-turn-1", "fork one", "b1"));
+        forked.extend(codex_acp_turn(20, child, "c-turn-2", "fork two", "b2"));
+        forked.extend(codex_acp_turn(26, child, "c-turn-3", "fork three", "b3"));
+        write_rollout(
+            &sessions_dir,
+            &format!("rollout-2026-09-21T10-00-00-{parent}.jsonl"),
+            &parent_lines,
+        );
+        let fork_file = format!("rollout-2026-09-21T10-01-00-{child}.jsonl");
+        write_rollout(&sessions_dir, &fork_file, &forked);
+
+        let parser = CodexParser::with_base_dir(sessions_dir.clone());
+        let before = parser.get_conversation(child).expect("fork parses");
+        let named = |text: &str, turn: &str, block: Option<RewindBlock>| {
+            (text.to_string(), Some(turn.to_string()), block)
+        };
+        assert_eq!(
+            rewind_view(&before),
+            vec![
+                named("parent one", "p-turn-1", Some(RewindBlock::Inherited)),
+                named("parent two", "p-turn-2", Some(RewindBlock::Inherited)),
+                named("fork one", "c-turn-1", Some(RewindBlock::FirstOwnTurn)),
+                named("fork two", "c-turn-2", None),
+                named("fork three", "c-turn-3", None),
+            ]
+        );
+
+        // `_session/rewind` with `before:c-turn-3`, then the edited prompt.
+        let mut reverted = vec![header_line(
+            26,
+            child,
+            with(serde_json::json!({
+                "forked_from_id": parent,
+                "forked_from_ordinal_exclusive": 13,
+                "history_base": history_base(child, &forked, 26),
+            })),
+        )];
+        for ord in [27, 28] {
+            reverted.push(event_line(
+                &format!("2026-09-21T02:00:{ord:02}.500Z"),
+                ord,
+                serde_json::json!({"type": "thread_settings_applied", "thread_id": child,
+                    "thread_settings": {"model": "gpt-6.2-sol"}}),
+            ));
+        }
+        reverted.extend(codex_acp_turn(
+            29,
+            child,
+            "c-turn-4",
+            "fork three, edited",
+            "b4",
+        ));
+        // The resume that ran the rewind wrote on to the old file first.
+        forked.push(event_line(
+            "2026-09-21T02:00:32.000Z",
+            32,
+            serde_json::json!({"type": "thread_settings_applied", "thread_id": child,
+                "thread_settings": {"model": "gpt-6.2-sol"}}),
+        ));
+        write_rollout(&sessions_dir, &fork_file, &forked);
+        write_rollout(
+            &sessions_dir,
+            &format!("rollout-2026-09-21T10-02-00-{child}_{child_revert}.jsonl"),
+            &reverted,
+        );
+
+        let after = CodexParser::with_base_dir(sessions_dir)
+            .get_conversation(child)
+            .expect("rewound fork parses");
+        assert_eq!(
+            rewind_view(&after),
+            vec![
+                named("parent one", "p-turn-1", Some(RewindBlock::Inherited)),
+                named("parent two", "p-turn-2", Some(RewindBlock::Inherited)),
+                named("fork one", "c-turn-1", Some(RewindBlock::FirstOwnTurn)),
+                named("fork two", "c-turn-2", None),
+                named("fork three, edited", "c-turn-4", None),
+            ]
+        );
+        assert!(
+            !rendered_texts(&after)
+                .iter()
+                .any(|t| t == "fork three" || t == "b3"),
+            "the reverted turn is gone: {:?}",
+            rendered_texts(&after)
+        );
+        assert_eq!(after.summary.id, child);
+    }
+
+    /// A thread that is not its own fork: only its first message is out of
+    /// reach — codex-acp cuts before a turn by reverting to the one before it.
+    #[test]
+    fn a_codex_thread_marks_only_its_first_message() {
+        let thread = "01a24c3b-8014-74a3-987d-3fd9f028459c";
+        let mut lines = vec![header_line(0, thread, serde_json::json!({}))];
+        lines.extend(codex_acp_turn(1, thread, "t-1", "one", "a1"));
+        lines.extend(codex_acp_turn(7, thread, "t-2", "two", "a2"));
+        let detail = parse_lines(&lines, "rewind-plain");
+        assert_eq!(
+            rewind_view(&detail),
+            vec![
+                (
+                    "one".to_string(),
+                    Some("t-1".to_string()),
+                    Some(RewindBlock::FirstOwnTurn)
+                ),
+                ("two".to_string(), Some("t-2".to_string()), None),
+            ]
+        );
+    }
+
+    /// A thread whose header names no paginated history — written before codex
+    /// had it — can't be reverted at all: every rewind point is marked.
+    #[test]
+    fn a_codex_thread_without_paginated_history_marks_every_message() {
+        let thread = "01a0aaaa-0000-7000-8000-000000000001";
+        let mut lines = vec![serde_json::json!({
+            "timestamp": "2026-09-21T02:00:00.000Z",
+            "type": "session_meta",
+            "payload": {"id": thread, "session_id": thread, "cwd": "/tmp/work",
+                "originator": "codex_cli_rs", "cli_version": "0.120.0"}
+        })
+        .to_string()];
+        lines.extend(codex_acp_turn(1, thread, "t-1", "one", "a1"));
+        lines.extend(codex_acp_turn(7, thread, "t-2", "two", "a2"));
+        let detail = parse_lines(&lines, "rewind-legacy");
+        assert_eq!(
+            rewind_view(&detail),
+            vec![
+                (
+                    "one".to_string(),
+                    Some("t-1".to_string()),
+                    Some(RewindBlock::HistoryFormat)
+                ),
+                (
+                    "two".to_string(),
+                    Some("t-2".to_string()),
+                    Some(RewindBlock::HistoryFormat)
+                ),
+            ]
+        );
     }
 
     /// Older forks carry `history_base` without `forked_from_ordinal_exclusive`
@@ -10064,7 +10412,8 @@ mod tests {
     use super::CodexParser;
     use super::CODEX_SCRIPT_TOOL_NAME;
     use crate::models::{
-        ContentBlock, MessageRole, MessageTurn, SessionStats, TurnRole, TurnUsage, UnifiedMessage,
+        ContentBlock, MessageRole, MessageTurn, RewindBlock, SessionStats, TurnRole, TurnUsage,
+        UnifiedMessage,
     };
     use crate::parsers::ConversationDetail;
     use chrono::{DateTime, Duration, Utc};

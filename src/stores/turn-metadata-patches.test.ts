@@ -938,6 +938,30 @@ describe("computeTurnMetadataPatches — a user turn's rewind point", () => {
     ])
   })
 
+  it("passes on what the parse says against rewinding there", () => {
+    // A Codex fork's first message after the fork point: named, but the agent
+    // can't cut its session back before it.
+    const patches = computeTurnMetadataPatches({
+      localTurns: local,
+      parsedTurns: [
+        { ...parsed[0], rewind_block: "first_own_turn" },
+        ...parsed.slice(1),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(userPatches(patches)).toEqual([
+      {
+        index: 0,
+        source_turn_id: "turn-6",
+        agent_message_id: "uuid-1",
+        rewind_block: "first_own_turn",
+      },
+      { index: 2, source_turn_id: "turn-8", agent_message_id: "uuid-2" },
+    ])
+  })
+
   it("names none when a prompt's text differs (the parser merged or rewrote one)", () => {
     const patches = computeTurnMetadataPatches({
       localTurns: local,

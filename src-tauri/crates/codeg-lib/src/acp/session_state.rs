@@ -4875,6 +4875,7 @@ mod tests {
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             }
         }
         fn text(t: &str) -> ContentBlock {

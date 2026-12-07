@@ -323,4 +323,36 @@ pub struct MessageTurn {
     /// `false` for typed messages and every other role, and then omitted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spoken: bool,
+    /// On a USER turn that names a rewind point (`agent_message_id`): why the
+    /// agent's session can NOT be cut back to just before it after all, where
+    /// the history itself says so. The transcript then offers no in-place
+    /// edit of the message — only the fork — and the backend refuses one
+    /// without asking the agent (`crate::acp::rewind`).
+    ///
+    /// Set by the Codex parser only: codex-acp resolves a rewind against the
+    /// turns of the thread itself, so a forked thread's inherited history and
+    /// its own first turn are out of reach, and a thread whose history is not
+    /// paginated can't be reverted at all. `None` = nothing known against it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind_block: Option<RewindBlock>,
+}
+
+/// Why a user turn can't be a rewind point of the session that shows it (see
+/// [`MessageTurn::rewind_block`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindBlock {
+    /// The message belongs to the history the conversation was forked from.
+    /// The Codex thread holds only the turns after its fork point: the turn
+    /// is not one of the thread's (`thread/turns/list`), so codex-acp answers
+    /// "not in session".
+    Inherited,
+    /// The first turn of the thread's own history — the first message after
+    /// a fork point. codex-acp cuts before a turn by reverting to the turn
+    /// before it, and the thread has none of its own.
+    FirstOwnTurn,
+    /// The thread keeps its history in a form `thread/revert` does not take
+    /// (anything but codex's paginated history): codex-acp refuses every cut
+    /// of it.
+    HistoryFormat,
 }

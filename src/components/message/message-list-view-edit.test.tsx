@@ -657,6 +657,55 @@ describe("MessageListView: in-place edits (an agent that rewinds)", () => {
     )
   })
 
+  // A forked Codex conversation's inherited history, its first message after
+  // the fork, a history Codex can't rewind: the transcript says the agent
+  // can't cut its session back there, so the editor opens on the fork.
+  it.each([
+    ["inherited", L.editForkOnlyInherited],
+    ["first_own_turn", L.editForkOnlyFirstOwnTurn],
+    ["history_format", L.editForkOnlyHistoryFormat],
+  ] as const)(
+    "opens a message the agent can't rewind (%s) on the fork, saying why",
+    async (block, explanation) => {
+      const { field, editor, onEditUserMessage } = await openEditor(
+        "turn-2",
+        {},
+        [NAMED[0], NAMED[1], { ...NAMED[2], rewind_block: block }, NAMED[3]]
+      )
+      expect(within(editor).getByText(explanation)).toBeInTheDocument()
+      // Worded as the fork it is, with nothing in place to fall back from.
+      expect(screen.queryByText(L.editHintRewind)).toBeNull()
+      expect(
+        screen.queryByRole("button", { name: L.editSaveAsFork })
+      ).toBeNull()
+      await userEvent.type(field, "!")
+      await userEvent.click(screen.getByRole("button", { name: L.editSave }))
+      const request = onEditUserMessage.mock.calls[0][0]
+      expect(request.rewind).toBeUndefined()
+      expect(request.forkFromTurnId).toBe("turn-1")
+      expect(request.text).toBe("second question!")
+    }
+  )
+
+  it("offers no edit of a message the agent can't rewind where no fork can reach", async () => {
+    await seed([
+      ...NAMED.slice(0, 2),
+      userTurn("turn-2", "unanswered", { agent_message_id: "uuid-2" }),
+      userTurn("turn-3", "follow-up", {
+        agent_message_id: "uuid-3",
+        rewind_block: "first_own_turn",
+      }),
+      replyTurn("turn-4", "late answer"),
+    ])
+    const view = renderList({
+      rewindEdits: true,
+      onEditUserMessage: () => Promise.resolve(true),
+    })
+    expect(editButton(view.container, "turn-3")).toBeNull()
+    // The message before it still rewinds.
+    expect(editButton(view.container, "turn-2")).not.toBeNull()
+  })
+
   it("edits a named message no fork can reach, in place only", async () => {
     // Right after another message that got no answer: nothing to fork at.
     const { onEditUserMessage } = await openEditor("turn-3", {}, [

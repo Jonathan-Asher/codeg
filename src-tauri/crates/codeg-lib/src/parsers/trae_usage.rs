@@ -435,6 +435,7 @@ mod tests {
             completed_at: Some(at(end)),
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 

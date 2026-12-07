@@ -53,7 +53,7 @@ pub use folder::{
 };
 pub use message::{
     AgentExecutionStats, AgentTimelineEntry, AgentToolCall, ContentBlock, ImageData, MessageRole,
-    MessageTurn, TurnRole, TurnUsage, UnifiedMessage,
+    MessageTurn, RewindBlock, TurnRole, TurnUsage, UnifiedMessage,
 };
 pub use prepared_prompt::PreparedPromptInfo;
 pub use quick_message::QuickMessageInfo;

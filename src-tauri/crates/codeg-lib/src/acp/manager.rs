@@ -4464,11 +4464,21 @@ impl ConnectionManager {
                 "Cannot read the conversation to locate the message to edit: {e}"
             ))
         })?;
-        let cursor_id = crate::acp::rewind::resolve_rewind_cursor(
+        let cursor_id = match crate::acp::rewind::resolve_rewind_point(
             &detail.turns,
             &target.agent_message_id,
             &target.text,
-        )?;
+        )? {
+            crate::acp::rewind::RewindPoint::Cursor(cursor_id) => cursor_id,
+            // The transcript already says the agent can't cut there (a
+            // forked Codex thread's inherited history or its first own
+            // message, a history codex can't revert): refused without a
+            // round trip, nothing held and nothing sent.
+            crate::acp::rewind::RewindPoint::Blocked(reason) => {
+                tracing::info!("[ACP] rewind not sent: the transcript rules it out ({reason})");
+                return Ok(crate::acp::rewind::RewindOutcome::refused(reason));
+            }
+        };
 
         state_arc.write().await.rewind_hold =
             Some(crate::acp::rewind::RewindHold::new(hold_token.to_string()));
@@ -16745,6 +16755,7 @@ mod tests {
             completed_at: None,
             agent_message_id: agent_message_id.map(str::to_string),
             spoken: false,
+            rewind_block: None,
         }
     }
 

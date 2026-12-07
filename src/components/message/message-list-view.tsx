@@ -164,6 +164,7 @@ import type {
   ConnectionStatus,
   MessageTurn,
   PlanEntryInfo,
+  RewindBlock,
 } from "@/lib/types"
 import {
   collectLiveRuns,
@@ -1547,6 +1548,13 @@ export interface UserEditForkPoint {
   ready: boolean
 }
 
+/** A fork an agent that rewinds takes instead of an in-place edit, because
+ *  the transcript says it can't rewind there (`MessageTurn.rewind_block`):
+ *  the editor says why. */
+export interface UserEditForkOnly {
+  rewindBlocked?: RewindBlock
+}
+
 /**
  * Where editing a user message takes the conversation (see `lib/edit-message`).
  *
@@ -1563,9 +1571,15 @@ export interface UserEditForkPoint {
  *   message, `null` until a parse named it (the host then finds it on save,
  *   `resolveRewindMessageId`); `fork` is where "Save as a fork" forks
  *   instead, `null` when no fork can.
+ *
+ * A `fork` on an agent that rewinds carries `rewindBlocked` where the
+ * transcript rules the in-place edit out (a forked Codex conversation's
+ * inherited history or its first message after the fork, a history the agent
+ * can't rewind): the editor opens on the fork and says why, with no in-place
+ * attempt first.
  */
 export type UserEditTarget =
-  | ({ kind: "fork" } & UserEditForkPoint)
+  | ({ kind: "fork" } & UserEditForkPoint & UserEditForkOnly)
   | { kind: "first" }
   | {
       kind: "rewind"
@@ -1598,7 +1612,10 @@ const FORK_EDITS_ONLY: UserEditModes = { fork: true, rewind: false }
  * it takes any message the agent has named (`agent_message_id`) or that has a
  * reply before it to find it by — except the conversation's first, which no
  * rewind can reach (both adapters refuse it): that one still opens a new
- * conversation. Exported for tests.
+ * conversation. Nor can one the transcript marks as out of the agent's reach
+ * (`rewind_block`: a forked Codex conversation's inherited history or its
+ * first message after the fork, a history Codex can't rewind): that one forks,
+ * or offers no edit where no fork can take it. Exported for tests.
  */
 export function computeUserEditTargets(
   items: ThreadRenderItem[],
@@ -1643,6 +1660,12 @@ function userEditTargetFor(
       : null
   if (!modes.rewind || conversationStart) {
     return fork ? { kind: "fork", ...fork } : null
+  }
+  // The transcript says the agent can't cut its session back there: only the
+  // fork can take the edit, and the editor says why.
+  const rewindBlocked = message?.rewind_block ?? null
+  if (rewindBlocked !== null) {
+    return fork ? { kind: "fork", ...fork, rewindBlocked } : null
   }
   const agentMessageId = message?.agent_message_id?.trim() || null
   // Neither named by a parse nor after a reply to find it by: nothing the
@@ -2922,6 +2945,11 @@ export function MessageListView({
                   images={item.group.images}
                   startsNewConversation={editTarget.kind === "first"}
                   inPlace={editTarget.kind === "rewind"}
+                  rewindBlocked={
+                    editTarget.kind === "fork"
+                      ? editTarget.rewindBlocked
+                      : undefined
+                  }
                   onSaveAsFork={
                     editForkInstead
                       ? (text) => {

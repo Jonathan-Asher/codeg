@@ -381,7 +381,23 @@ export interface MessageTurn {
    *  typed: it shows a mic marker. Absent on typed messages, on every other
    *  role, and from servers that predate Talk mode. */
   spoken?: boolean
+  /** On a USER turn that names a rewind point (`agent_message_id`): why the
+   *  agent's session can't be cut back to just before it after all, as the
+   *  transcript tells it (Rust `MessageTurn::rewind_block`). The message is
+   *  then edited by forking only. Set for Codex only; absent = nothing known
+   *  against an in-place edit. */
+  rewind_block?: RewindBlock | null
 }
+
+/**
+ * Why a user message can't be rewritten in place (Rust `RewindBlock`):
+ * - `inherited` — it belongs to the conversation this one was forked from;
+ * - `first_own_turn` — the first message after the fork point, with nothing of
+ *   the conversation's own before it;
+ * - `history_format` — the agent keeps this conversation's history in a form
+ *   it can't rewind (a Codex conversation started with an older Codex).
+ */
+export type RewindBlock = "inherited" | "first_own_turn" | "history_format"
 
 export interface ConversationDetail {
   summary: ConversationSummary

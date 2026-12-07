@@ -7,6 +7,7 @@ import {
   resolveEditForkPointInTranscript,
   resolveEditForkTurnId,
   resolveRewindMessageId,
+  rewindBlockReason,
   supportsMessageEdit,
 } from "./edit-message"
 import type { MessageTurn } from "@/lib/types"
@@ -288,6 +289,10 @@ describe("resolveRewindMessageId", () => {
     { ...said("turn-2", "user", "and  times 2? "), agent_message_id: "uuid-2" },
     said("turn-3", "assistant", "8"),
   ]
+  const named = (agentMessageId: string, rewindBlock = null) => ({
+    agentMessageId,
+    rewindBlock,
+  })
 
   it("takes the agent's id from the message itself, without reading anything", async () => {
     const readTranscript = vi.fn(() => Promise.resolve(PARSED))
@@ -297,7 +302,7 @@ describe("resolveRewindMessageId", () => {
         thread: ON_SCREEN,
         readTranscript,
       })
-    ).resolves.toBe("uuid-0")
+    ).resolves.toEqual(named("uuid-0"))
     expect(readTranscript).not.toHaveBeenCalled()
   })
 
@@ -308,7 +313,63 @@ describe("resolveRewindMessageId", () => {
         thread: ON_SCREEN,
         readTranscript: () => Promise.resolve(PARSED),
       })
-    ).resolves.toBe("uuid-2")
+    ).resolves.toEqual(named("uuid-2"))
+  })
+
+  it("brings along what the parse says against rewinding there", async () => {
+    // A Codex fork's first message after the fork point.
+    const blocked = [
+      PARSED[0],
+      PARSED[1],
+      { ...PARSED[2], rewind_block: "first_own_turn" as const },
+      PARSED[3],
+    ]
+    await expect(
+      resolveRewindMessageId({
+        message: ON_SCREEN[2],
+        thread: ON_SCREEN,
+        readTranscript: () => Promise.resolve(blocked),
+      })
+    ).resolves.toEqual({
+      agentMessageId: "uuid-2",
+      rewindBlock: "first_own_turn",
+    })
+  })
+
+  it("finds a message after a prompt the agent never recorded, from the bottom", async () => {
+    // A prompt stopped before Codex started its turn stays on screen, and
+    // Codex keeps no trace of it: every later message is one place off.
+    const shown = [
+      ON_SCREEN[0],
+      ON_SCREEN[1],
+      said("optimistic-a", "user", "stopped right away"),
+      ON_SCREEN[2],
+      ON_SCREEN[3],
+    ]
+    await expect(
+      resolveRewindMessageId({
+        message: ON_SCREEN[2],
+        thread: shown,
+        readTranscript: () => Promise.resolve(PARSED),
+      })
+    ).resolves.toEqual(named("uuid-2"))
+  })
+
+  it("finds a message by its text when both sides hold it once", async () => {
+    // Off by one at the top AND below it: neither place lines up.
+    const shown = [
+      ON_SCREEN[0],
+      said("optimistic-a", "user", "stopped right away"),
+      ON_SCREEN[2],
+      said("optimistic-c", "user", "stopped too"),
+    ]
+    await expect(
+      resolveRewindMessageId({
+        message: ON_SCREEN[2],
+        thread: shown,
+        readTranscript: () => Promise.resolve(PARSED),
+      })
+    ).resolves.toEqual(named("uuid-2"))
   })
 
   it("resolves nothing when the message at that place is another one", async () => {
@@ -318,6 +379,24 @@ describe("resolveRewindMessageId", () => {
         message: ON_SCREEN[2],
         thread: ON_SCREEN,
         readTranscript: () => Promise.resolve(shifted),
+      })
+    ).resolves.toBeNull()
+  })
+
+  it("resolves nothing when the same text can't be told apart", async () => {
+    // Sent twice, recorded once: either could be the one the parse holds.
+    const shown = [
+      ON_SCREEN[0],
+      said("optimistic-x", "user", "something else"),
+      said("optimistic-a", "user", "and times 2?"),
+      ON_SCREEN[2],
+      said("optimistic-y", "user", "and another"),
+    ]
+    await expect(
+      resolveRewindMessageId({
+        message: shown[2],
+        thread: shown,
+        readTranscript: () => Promise.resolve(PARSED),
       })
     ).resolves.toBeNull()
   })
@@ -348,6 +427,14 @@ describe("resolveRewindMessageId", () => {
       })
     ).resolves.toBeNull()
     expect(readTranscript).not.toHaveBeenCalled()
+  })
+})
+
+describe("rewindBlockReason", () => {
+  it("names each block the way the backend refuses it", () => {
+    expect(rewindBlockReason("inherited")).toBe("forkedHistory")
+    expect(rewindBlockReason("first_own_turn")).toBe("firstTurn")
+    expect(rewindBlockReason("history_format")).toBe("notRewindable")
   })
 })
 

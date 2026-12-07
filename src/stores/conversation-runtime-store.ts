@@ -15,6 +15,7 @@ import type {
   DbConversationDetail,
   MessageTurn,
   PlanEntryInfo,
+  RewindBlock,
   SessionStats,
   ToolCallStatus,
   TurnUsage,
@@ -2033,6 +2034,10 @@ export interface TurnMetadataPatch {
   /** A USER turn's rewind point as the agent names it (the parser's
    *  `agent_message_id`): what "edit and resend" sends (`PromptRewindTarget`). */
   agent_message_id?: string | null
+  /** What the parse says against rewinding there (`MessageTurn.rewind_block`),
+   *  riding with `agent_message_id`: the first message after a fork point,
+   *  say, which the agent can't cut its session back before. */
+  rewind_block?: RewindBlock | null
 }
 
 /** A failed round's closing line: a `system` turn of `turn_error` blocks. */
@@ -2396,6 +2401,7 @@ export function computeTurnMetadataPatches(params: {
         index,
         source_turn_id: parsed.id,
         agent_message_id: parsed.agent_message_id,
+        ...(parsed.rewind_block ? { rewind_block: parsed.rewind_block } : {}),
       })
     })
   }
@@ -3779,13 +3785,19 @@ function reducer(
         const newSourceTurnId = turn.source_turn_id ?? patch.source_turn_id
         const newAgentMessageId =
           turn.agent_message_id ?? patch.agent_message_id
+        // Comes with the id it qualifies, and only then.
+        const newRewindBlock =
+          turn.agent_message_id == null && patch.agent_message_id
+            ? patch.rewind_block
+            : turn.rewind_block
         if (
           newUsage !== turn.usage ||
           newDuration !== turn.duration_ms ||
           newModel !== turn.model ||
           newCompletedAt !== turn.completed_at ||
           newSourceTurnId !== turn.source_turn_id ||
-          newAgentMessageId !== turn.agent_message_id
+          newAgentMessageId !== turn.agent_message_id ||
+          newRewindBlock !== turn.rewind_block
         ) {
           patchedTurns[patch.index] = {
             ...turn,
@@ -3795,6 +3807,7 @@ function reducer(
             completed_at: newCompletedAt,
             source_turn_id: newSourceTurnId,
             agent_message_id: newAgentMessageId,
+            ...(newRewindBlock ? { rewind_block: newRewindBlock } : {}),
           }
           changed = true
         }

@@ -13,6 +13,7 @@ import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
 import { useKeepOriginalOnEdit } from "@/lib/edit-message-prefs"
 import { parseSideQuestionCommand } from "@/lib/side-question"
 import { detectTextDirection } from "@/lib/text-direction"
+import type { RewindBlock } from "@/lib/types"
 
 /** Why a save can't run right now (the Save button greys out and says so). */
 export type UserEditBlock = "busy" | "queued" | "notReady"
@@ -55,6 +56,11 @@ export interface UserMessageEditorProps {
   forkBlocked?: boolean
   /** The in-place edit was declined: say so, and put the fork forward. */
   forkOffered?: boolean
+  /**
+   * The agent rewrites conversations in place, but not at this message (see
+   * `MessageTurn.rewind_block`): saving forks, and the editor says why.
+   */
+  rewindBlocked?: RewindBlock
   /** The save is under way: the text locks and the button says so. */
   saving: boolean
   /**
@@ -79,6 +85,14 @@ export const USER_EDIT_BLOCKED_LABEL = {
   notReady: "editNotReady",
 } as const
 
+/** Why an agent that rewrites conversations in place forks this message
+ *  instead ({@link RewindBlock}), under `Folder.chat.messageList`. */
+export const USER_EDIT_FORK_ONLY_LABEL = {
+  inherited: "editForkOnlyInherited",
+  first_own_turn: "editForkOnlyFirstOwnTurn",
+  history_format: "editForkOnlyHistoryFormat",
+} as const satisfies Record<RewindBlock, string>
+
 /**
  * A user message turned into an editor in place: its text in a field, its
  * images alongside as fixed chips, Cancel (Esc) and Save & send (⌘/Ctrl+Enter).
@@ -95,6 +109,7 @@ export function UserMessageEditor({
   onSaveAsFork,
   forkBlocked = false,
   forkOffered = false,
+  rewindBlocked,
   saving,
   waiting = false,
   onCancelWaiting,
@@ -239,6 +254,14 @@ export function UserMessageEditor({
               ? t("editHint")
               : t("editHintInPlace")}
       </p>
+      {rewindBlocked && (
+        <p
+          data-edit-fork-only={rewindBlocked}
+          className="text-xs text-muted-foreground"
+        >
+          {t(USER_EDIT_FORK_ONLY_LABEL[rewindBlocked])}
+        </p>
+      )}
       {forkOffered && onSaveAsFork && (
         <p
           role="status"

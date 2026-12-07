@@ -568,6 +568,7 @@ impl ClineParser {
                         completed_at: failure.completed_at,
                         agent_message_id: None,
                         spoken: false,
+                        rewind_block: None,
                     });
                 }
                 continue;
@@ -602,6 +603,7 @@ impl ClineParser {
                         completed_at: Some(timestamp),
                         agent_message_id: None,
                         spoken: false,
+                        rewind_block: None,
                     });
                 }
                 "user" => {
@@ -618,6 +620,7 @@ impl ClineParser {
                             completed_at: Some(timestamp),
                             agent_message_id: None,
                             spoken: false,
+                            rewind_block: None,
                         });
                     }
                     if !parsed.user_blocks.is_empty() {
@@ -632,6 +635,7 @@ impl ClineParser {
                             completed_at: Some(timestamp),
                             agent_message_id: None,
                             spoken: false,
+                            rewind_block: None,
                         });
                     }
                 }
@@ -1047,6 +1051,7 @@ impl ClineParser {
                         completed_at: Some(timestamp),
                         agent_message_id: None,
                         spoken: false,
+                        rewind_block: None,
                     });
                 }
                 "user" => {
@@ -1069,6 +1074,7 @@ impl ClineParser {
                             completed_at: Some(timestamp),
                             agent_message_id: None,
                             spoken: false,
+                            rewind_block: None,
                         });
                     }
 
@@ -1086,6 +1092,7 @@ impl ClineParser {
                             completed_at: Some(timestamp),
                             agent_message_id: None,
                             spoken: false,
+                            rewind_block: None,
                         });
                     }
                 }

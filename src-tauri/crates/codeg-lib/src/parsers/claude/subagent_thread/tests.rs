@@ -456,6 +456,7 @@ fn turn_with(blocks: Vec<ContentBlock>) -> MessageTurn {
         completed_at: None,
         agent_message_id: None,
         spoken: false,
+        rewind_block: None,
     }
 }
 

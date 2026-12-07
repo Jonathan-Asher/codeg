@@ -402,3 +402,20 @@ describe("UserMessageEditor: in place, with a fork beside it", () => {
     expect(screen.queryByRole("button", { name: L.editSaveAsFork })).toBeNull()
   })
 })
+
+describe("UserMessageEditor: a message the agent can't rewrite in place", () => {
+  it("says why saving forks, without offering anything in place", () => {
+    renderEditor({ rewindBlocked: "history_format" })
+    expect(screen.getByText(L.editForkOnlyHistoryFormat)).toBeInTheDocument()
+    expect(screen.queryByText(L.editHintRewind)).toBeNull()
+    expect(screen.queryByRole("button", { name: L.editSaveAsFork })).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("says nothing of the kind for a message it can rewrite", () => {
+    renderEditor({ inPlace: true })
+    expect(screen.queryByText(L.editForkOnlyHistoryFormat)).toBeNull()
+    expect(screen.queryByText(L.editForkOnlyInherited)).toBeNull()
+    expect(screen.queryByText(L.editForkOnlyFirstOwnTurn)).toBeNull()
+  })
+})
