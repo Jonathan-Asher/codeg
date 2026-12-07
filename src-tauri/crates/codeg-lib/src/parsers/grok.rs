@@ -851,6 +851,7 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                         completed_at: None,
                         agent_message_id: None,
                         spoken: false,
+                        rewind_block: None,
                     });
                 }
             }
@@ -1730,6 +1731,7 @@ fn ensure_assistant(
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         });
     }
     assistant.as_mut().expect("assistant just set")

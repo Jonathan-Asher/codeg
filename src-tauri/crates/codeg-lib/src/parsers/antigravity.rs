@@ -2261,6 +2261,7 @@ impl PendingAssistant {
             completed_at: self.last_ts,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 }
@@ -2427,6 +2428,7 @@ fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             });
             parsed.message_count = parsed.message_count.saturating_add(1);
             continue;
@@ -2478,6 +2480,7 @@ fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
                     completed_at: line.completed_at,
                     agent_message_id: None,
                     spoken: false,
+                    rewind_block: None,
                 });
             }
             continue;

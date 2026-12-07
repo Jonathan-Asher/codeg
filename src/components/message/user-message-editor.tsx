@@ -14,8 +14,19 @@ import { useKeepOriginalOnEdit } from "@/lib/edit-message-prefs"
 import { parseSideQuestionCommand } from "@/lib/side-question"
 import { detectTextDirection } from "@/lib/text-direction"
 
-/** Why a save can't run right now (the Save button greys out and says so). */
-export type UserEditBlock = "busy" | "queued" | "notReady"
+/**
+ * Why an edit can't run (the button greys out and says so): right now —
+ * `busy`, `queued`, `notReady` — or here at all, where the agent's session
+ * doesn't hold the history the message belongs to — `forkedHistory` (a message
+ * a forked Codex conversation inherited), `firstAfterFork` (its first message
+ * after the fork point).
+ */
+export type UserEditBlock =
+  | "busy"
+  | "queued"
+  | "notReady"
+  | "forkedHistory"
+  | "firstAfterFork"
 
 export interface UserMessageEditorProps {
   /** Identifies the message being edited in `recallDraft` / `rememberDraft`. */
@@ -55,6 +66,12 @@ export interface UserMessageEditorProps {
   forkBlocked?: boolean
   /** The in-place edit was declined: say so, and put the fork forward. */
   forkOffered?: boolean
+  /**
+   * The agent rewrites conversations in place, but keeps this one's history
+   * in a form it can't rewind (`MessageTurn.rewind_block`): saving forks, and
+   * the editor says why.
+   */
+  notRewindable?: boolean
   /** The save is under way: the text locks and the button says so. */
   saving: boolean
   /**
@@ -77,7 +94,9 @@ export const USER_EDIT_BLOCKED_LABEL = {
   busy: "editBusy",
   queued: "editQueued",
   notReady: "editNotReady",
-} as const
+  forkedHistory: "editBlockedInherited",
+  firstAfterFork: "editBlockedFirstOwnTurn",
+} as const satisfies Record<UserEditBlock, string>
 
 /**
  * A user message turned into an editor in place: its text in a field, its
@@ -95,6 +114,7 @@ export function UserMessageEditor({
   onSaveAsFork,
   forkBlocked = false,
   forkOffered = false,
+  notRewindable = false,
   saving,
   waiting = false,
   onCancelWaiting,
@@ -239,6 +259,11 @@ export function UserMessageEditor({
               ? t("editHint")
               : t("editHintInPlace")}
       </p>
+      {notRewindable && (
+        <p data-edit-fork-only="" className="text-xs text-muted-foreground">
+          {t("editForkOnlyHistoryFormat")}
+        </p>
+      )}
       {forkOffered && onSaveAsFork && (
         <p
           role="status"

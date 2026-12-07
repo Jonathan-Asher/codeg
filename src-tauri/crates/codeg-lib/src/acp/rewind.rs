@@ -20,19 +20,35 @@
 //! live on both releases, a rewind with a cursor built from it succeeds in the
 //! session that sent the prompt and in one resumed later.
 //!
+//! **Not every turn the transcript names is one the session can be cut
+//! before.** codex-acp resolves `before:<turnId>` against the thread's OWN
+//! turns (`thread/turns/list`) and reverts to the turn before it, and only in
+//! a thread whose history is paginated. A Codex fork holds only the turns
+//! after its fork point — the history above it, which the conversation shows,
+//! is its parent's — so an inherited message answers "not in session" and the
+//! fork's own first message "lies before the first turn" (both `-32602`,
+//! measured against codex-acp 2.13.0 on a copy of a forked thread; a fork at
+//! the inherited reply before either fails the same way). The Codex parser
+//! marks those turns ([`MessageTurn::rewind_block`]): the transcript offers no
+//! edit of them (only the fork, for a history codex can't revert at all), and
+//! [`resolve_rewind_point`] refuses one without asking the agent.
+//!
 //! **Which turn the user means** is named by that agent id and nothing else:
 //! the fresh parse is searched for exactly it, which no amount of history
 //! arriving meanwhile, and no parser dedup of a repeated message, can move. A
 //! message this session sent gets its id from the post-turn reparse, which
 //! names a local user turn only where every one of the batch's prompts lines
-//! up with the parse, text for text (`computeTurnMetadataPatches`); until then
-//! it offers no edit. The message's text rides along as a second check.
+//! up with the parse, text for text (`computeTurnMetadataPatches`); failing
+//! that, the frontend looks it up in a fresh read when the edit is saved
+//! (`resolveRewindMessageId`, by place and text — a Codex prompt stopped
+//! before its turn began leaves no record, so the screen can hold one prompt
+//! more than the parse). The message's text rides along as a second check.
 
 use agent_client_protocol::schema::v1::SessionId;
 use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
 
 use crate::acp::error::AcpError;
-use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
+use crate::models::message::{ContentBlock, MessageTurn, RewindBlock, TurnRole};
 
 /// The AIR capability both adapters gate `_session/rewind` on.
 pub const SESSION_REWIND_CAPABILITY: &str = "sessionRewind";
@@ -40,9 +56,53 @@ pub const SESSION_REWIND_CAPABILITY: &str = "sessionRewind";
 const REWIND_METHOD: &str = "_session/rewind";
 
 /// A codeg-side `reason`: the agent refused the cursor itself (`-32602`) —
-/// the first message, a slash command, a turn opened by a hidden message, a
-/// point before the session's newest compaction on Codex. Nothing changed.
+/// a slash command, a turn opened by a hidden message, a turn the session no
+/// longer holds — and said nothing codeg reads more into. Nothing changed.
 pub const REASON_UNAVAILABLE: &str = "unavailable";
+
+/// A codeg-side `reason`: the thread keeps its history in a form the agent
+/// can't revert ([`RewindBlock::HistoryFormat`], or codex-acp's own "cannot be
+/// rewound" refusal).
+pub const REASON_NOT_REWINDABLE: &str = "notRewindable";
+
+/// A codeg-side `reason`: the message belongs to the history the conversation
+/// was forked from ([`RewindBlock::Inherited`]).
+pub const REASON_FORKED_HISTORY: &str = "forkedHistory";
+
+/// A codeg-side `reason`: nothing of the session's own lies before the message
+/// ([`RewindBlock::FirstOwnTurn`], or codex-acp's "lies before the first
+/// turn").
+pub const REASON_FIRST_TURN: &str = "firstTurn";
+
+/// The agent's word for "a turn is running".
+const REASON_BUSY: &str = "busy";
+
+/// The refusal a [`RewindBlock`] stands for.
+pub fn block_reason(block: RewindBlock) -> &'static str {
+    match block {
+        RewindBlock::Inherited => REASON_FORKED_HISTORY,
+        RewindBlock::FirstOwnTurn => REASON_FIRST_TURN,
+        RewindBlock::HistoryFormat => REASON_NOT_REWINDABLE,
+    }
+}
+
+/// The reason behind a `-32602` answer to `_session/rewind`, read from its
+/// message. codex-acp says why only in prose (`SessionCursors.ts`,
+/// `SessionRewind.ts` in 2.13.0); anything codeg doesn't recognise, and every
+/// claude-agent-acp `-32602` (an unknown cursor), stays
+/// [`REASON_UNAVAILABLE`].
+pub fn invalid_params_reason(message: &str) -> &'static str {
+    let message = message.to_ascii_lowercase();
+    if message.contains("cannot be rewound") {
+        REASON_NOT_REWINDABLE
+    } else if message.contains("lies before the first turn") {
+        REASON_FIRST_TURN
+    } else if message.contains("still running") {
+        REASON_BUSY
+    } else {
+        REASON_UNAVAILABLE
+    }
+}
 
 /// The edited message to cut the session back for, riding on its own prompt
 /// (`acp_prompt`'s `rewind`): the session is cut and the prompt admitted in one
@@ -93,7 +153,9 @@ pub fn hold_blocks(hold: Option<&RewindHold>, message_id: Option<&str>) -> bool 
 /// What `_session/rewind` answered. `rewound: false` always means the
 /// conversation is exactly as it was; `reason` is the adapter's word for why
 /// (`busy`, `backgroundWork`, `beforeCompaction`, `clearedContext`,
-/// `persistFailed`, `providerRefused`) or [`REASON_UNAVAILABLE`].
+/// `persistFailed`, `providerRefused`) or codeg's ([`REASON_UNAVAILABLE`],
+/// [`REASON_NOT_REWINDABLE`], [`REASON_FORKED_HISTORY`],
+/// [`REASON_FIRST_TURN`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RewindOutcome {
     pub rewound: bool,
@@ -102,7 +164,7 @@ pub struct RewindOutcome {
 }
 
 impl RewindOutcome {
-    fn refused(reason: impl Into<String>) -> Self {
+    pub fn refused(reason: impl Into<String>) -> Self {
         Self {
             rewound: false,
             reason: Some(reason.into()),
@@ -141,13 +203,24 @@ pub fn user_turn_text(turn: &MessageTurn) -> String {
     joined.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Resolve the cursor of the user turn whose agent id the frontend names,
-/// checked against the text the user saw.
-pub fn resolve_rewind_cursor(
+/// Where an edit of a user turn cuts the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindPoint {
+    /// The cursor to send.
+    Cursor(String),
+    /// The transcript already says the agent can't cut there
+    /// ([`MessageTurn::rewind_block`]): refused with this reason, and nothing
+    /// is sent.
+    Blocked(&'static str),
+}
+
+/// Resolve where an edit of the user turn whose agent id the frontend names
+/// cuts the session, checked against the text the user saw.
+pub fn resolve_rewind_point(
     turns: &[MessageTurn],
     agent_message_id: &str,
     expected_text: &str,
-) -> Result<String, AcpError> {
+) -> Result<RewindPoint, AcpError> {
     let wanted = agent_message_id.trim();
     let turn = turns
         .iter()
@@ -171,13 +244,16 @@ pub fn resolve_rewind_cursor(
                 .to_string(),
         ));
     }
+    if let Some(block) = turn.rewind_block {
+        return Ok(RewindPoint::Blocked(block_reason(block)));
+    }
     let id = turn
         .agent_message_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| AcpError::protocol("This message cannot be edited in place".to_string()))?;
-    Ok(format!("before:{id}"))
+    Ok(RewindPoint::Cursor(format!("before:{id}")))
 }
 
 /// Send `_session/rewind` and read its answer. An `-32602` (the adapter does
@@ -203,7 +279,7 @@ pub async fn send_rewind_request(
             ) =>
         {
             tracing::info!("[ACP] rewind refused by the agent: {e}");
-            Ok(RewindOutcome::refused(REASON_UNAVAILABLE))
+            Ok(RewindOutcome::refused(invalid_params_reason(&e.message)))
         }
         Err(e) => Err(AcpError::protocol(format!(
             "Rewind request failed: {}",
@@ -238,6 +314,7 @@ mod tests {
     fn turn(id: &str, role: TurnRole, text: &str, agent_message_id: Option<&str>) -> MessageTurn {
         MessageTurn {
             spoken: false,
+            rewind_block: None,
             id: id.to_string(),
             role,
             blocks: vec![ContentBlock::Text {
@@ -263,18 +340,92 @@ mod tests {
         ]
     }
 
+    fn cursor(id: &str) -> RewindPoint {
+        RewindPoint::Cursor(format!("before:{id}"))
+    }
+
     #[test]
     fn the_agent_id_names_the_turn_and_its_cursor() {
         let turns = convo();
         assert_eq!(
-            resolve_rewind_cursor(&turns, "u3", "third").unwrap(),
-            "before:u3"
+            resolve_rewind_point(&turns, "u3", "third").unwrap(),
+            cursor("u3")
         );
         // Whitespace is compared collapsed on both sides.
         assert_eq!(
-            resolve_rewind_cursor(&turns, "u2", "second question\n").unwrap(),
-            "before:u2"
+            resolve_rewind_point(&turns, "u2", "second question\n").unwrap(),
+            cursor("u2")
         );
+    }
+
+    /// A forked Codex thread's inherited messages, its own first message and
+    /// a thread codex can't revert are refused from the transcript alone: the
+    /// agent is not asked.
+    #[test]
+    fn a_turn_the_transcript_marks_is_refused_without_a_cursor() {
+        let mut turns = convo();
+        turns[0].rewind_block = Some(RewindBlock::Inherited);
+        turns[2].rewind_block = Some(RewindBlock::FirstOwnTurn);
+        assert_eq!(
+            resolve_rewind_point(&turns, "u1", "first").unwrap(),
+            RewindPoint::Blocked(REASON_FORKED_HISTORY)
+        );
+        assert_eq!(
+            resolve_rewind_point(&turns, "u2", "second question").unwrap(),
+            RewindPoint::Blocked(REASON_FIRST_TURN)
+        );
+        // The turn after the fork's first still rewinds.
+        assert_eq!(
+            resolve_rewind_point(&turns, "u3", "third").unwrap(),
+            cursor("u3")
+        );
+        turns[4].rewind_block = Some(RewindBlock::HistoryFormat);
+        assert_eq!(
+            resolve_rewind_point(&turns, "u3", "third").unwrap(),
+            RewindPoint::Blocked(REASON_NOT_REWINDABLE)
+        );
+        // The text check still comes first: a mismatch is no refusal.
+        assert!(resolve_rewind_point(&turns, "u1", "something else").is_err());
+    }
+
+    /// codex-acp 2.13.0's `-32602` texts, verbatim.
+    #[test]
+    fn a_codex_refusal_says_why_in_its_message() {
+        assert_eq!(
+            invalid_params_reason(
+                "Invalid params: Session 01a2 cannot be rewound: Codex keeps its history in a \
+                 form that thread/revert does not take. Use a cursor with the rewind capability"
+            ),
+            REASON_NOT_REWINDABLE
+        );
+        assert_eq!(
+            invalid_params_reason(
+                "Invalid params: Cursor before:01a230e4-2e80 lies before the first turn, so \
+                 nothing is before it. Use a cursor of a later turn"
+            ),
+            REASON_FIRST_TURN
+        );
+        assert_eq!(
+            invalid_params_reason(
+                "The turn of cursor before:t2 or the one before it is still running. Cancel it \
+                 or wait until it ends"
+            ),
+            REASON_BUSY
+        );
+        for unknown in [
+            "Invalid params: Cursor before:01a1e40c is not in session 01a230e4. Use a cursorId \
+             from a cursor_update of the session",
+            "Cursor before:t2 is not one that the session announced: its turn does not start \
+             with a visible user message",
+            "Cursor before:x is not a rewind position of session s",
+            "",
+        ] {
+            assert_eq!(
+                invalid_params_reason(unknown),
+                REASON_UNAVAILABLE,
+                "{unknown}"
+            );
+        }
     }
 
     #[test]
@@ -290,20 +441,20 @@ mod tests {
         ));
         turns.push(turn("turn-7", TurnRole::Assistant, "ok", None));
         assert_eq!(
-            resolve_rewind_cursor(&turns, "u2", "second question").unwrap(),
-            "before:u2"
+            resolve_rewind_point(&turns, "u2", "second question").unwrap(),
+            cursor("u2")
         );
     }
 
     #[test]
     fn an_unknown_id_or_a_text_mismatch_refuses() {
         let turns = convo();
-        assert!(resolve_rewind_cursor(&turns, "gone", "third").is_err());
-        assert!(resolve_rewind_cursor(&turns, "", "third").is_err());
+        assert!(resolve_rewind_point(&turns, "gone", "third").is_err());
+        assert!(resolve_rewind_point(&turns, "", "third").is_err());
         // The text has to match the message the id names.
-        assert!(resolve_rewind_cursor(&turns, "u3", "second question").is_err());
+        assert!(resolve_rewind_point(&turns, "u3", "second question").is_err());
         // An assistant turn's id is no rewind point.
-        assert!(resolve_rewind_cursor(&turns, "msg_1", "ok").is_err());
+        assert!(resolve_rewind_point(&turns, "msg_1", "ok").is_err());
     }
 
     #[test]

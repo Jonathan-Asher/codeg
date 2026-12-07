@@ -9172,6 +9172,17 @@ fn build_client_capabilities(
     // companion `clientCapabilities.session.cursors` stays out: it would make
     // both adapters send `cursor_update`, which the schema crate cannot read,
     // and codeg builds the cursor from the transcript instead.
+    //
+    // Nothing a Codex announcement carries is missing from the transcript
+    // either. Its `cursorId` is `before:<turnId>` (codex-acp 2.13.0
+    // `cursorIdForTurn`), and its `capabilities.rewind` only says whether the
+    // thread's history is paginated (`isRewindableThread`), which the rollout
+    // header records; the turns codex-acp resolves a cursor against are the
+    // thread's own after its first, which the parser tells from a fork's
+    // inherited history (`MessageTurn::rewind_block`). And codeg would hear
+    // few of them: codex-acp announces a turn's cursor only after the client
+    // holds something of the session, which `session/resume` replays nothing
+    // of, so a session's first prompt after it opens goes unannounced.
     if matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex) {
         let capabilities: &[&str] = if agent_type == AgentType::Codex {
             &[

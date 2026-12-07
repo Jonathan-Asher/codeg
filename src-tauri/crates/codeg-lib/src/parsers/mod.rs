@@ -2356,6 +2356,7 @@ mod route_sanitizer_tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 
@@ -2792,6 +2793,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         };
         let spend = TurnUsage {
             input_tokens: 5,
@@ -2878,6 +2880,7 @@ mod tests {
             completed_at: Some(base + chrono::Duration::seconds(end_s)),
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 
@@ -3284,6 +3287,7 @@ mod tests {
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             },
             MessageTurn {
                 id: "turn-1".to_string(),
@@ -3301,6 +3305,7 @@ mod tests {
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             },
         ];
 

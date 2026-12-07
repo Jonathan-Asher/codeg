@@ -164,6 +164,7 @@ import type {
   ConnectionStatus,
   MessageTurn,
   PlanEntryInfo,
+  RewindBlock,
 } from "@/lib/types"
 import {
   collectLiveRuns,
@@ -1547,6 +1548,13 @@ export interface UserEditForkPoint {
   ready: boolean
 }
 
+/** A fork an agent that rewinds takes instead of an in-place edit, because
+ *  the transcript says it keeps this conversation's history in a form it
+ *  can't rewind (`rewind_block: "history_format"`): the editor says why. */
+export interface UserEditForkOnly {
+  notRewindable?: boolean
+}
+
 /**
  * Where editing a user message takes the conversation (see `lib/edit-message`).
  *
@@ -1563,10 +1571,18 @@ export interface UserEditForkPoint {
  *   message, `null` until a parse named it (the host then finds it on save,
  *   `resolveRewindMessageId`); `fork` is where "Save as a fork" forks
  *   instead, `null` when no fork can.
+ * - `unavailable` — the transcript says neither edit can run here
+ *   (`rewind_block`, see {@link UnreachableMessageBlock}): the Edit button
+ *   greys out and says why.
+ *
+ * A `fork` on an agent that rewinds carries `notRewindable` where the
+ * transcript says the agent can't rewind this conversation at all: the editor
+ * opens on the fork and says why, with no in-place attempt first.
  */
 export type UserEditTarget =
-  | ({ kind: "fork" } & UserEditForkPoint)
+  | ({ kind: "fork" } & UserEditForkPoint & UserEditForkOnly)
   | { kind: "first" }
+  | { kind: "unavailable"; reason: UnreachableMessageBlock }
   | {
       kind: "rewind"
       agentMessageId: string | null
@@ -1580,6 +1596,12 @@ export interface UserEditModes {
 }
 
 const FORK_EDITS_ONLY: UserEditModes = { fork: true, rewind: false }
+
+/** The greyed-out Edit button's reason for each {@link UnreachableMessageBlock}. */
+const UNREACHABLE_EDIT_BLOCK = {
+  inherited: "forkedHistory",
+  first_own_turn: "firstAfterFork",
+} as const satisfies Record<UnreachableMessageBlock, UserEditBlock>
 
 /**
  * The edit target of each user message in the thread, keyed by item key.
@@ -1598,7 +1620,10 @@ const FORK_EDITS_ONLY: UserEditModes = { fork: true, rewind: false }
  * it takes any message the agent has named (`agent_message_id`) or that has a
  * reply before it to find it by — except the conversation's first, which no
  * rewind can reach (both adapters refuse it): that one still opens a new
- * conversation. Exported for tests.
+ * conversation. Nor can one the transcript marks as out of the agent's reach
+ * (`rewind_block`): one in a history the agent can't rewind forks, and one a
+ * forked Codex conversation inherited, or its first after the fork point,
+ * can't be edited here at all (`unavailable`). Exported for tests.
  */
 export function computeUserEditTargets(
   items: ThreadRenderItem[],
@@ -1644,6 +1669,16 @@ function userEditTargetFor(
   if (!modes.rewind || conversationStart) {
     return fork ? { kind: "fork", ...fork } : null
   }
+  // The transcript says the agent can't cut its session back there.
+  const rewindBlocked = message?.rewind_block ?? null
+  if (rewindBlocked === "history_format") {
+    // Nowhere in this conversation: only the fork can take the edit, and the
+    // editor says why.
+    return fork ? { kind: "fork", ...fork, notRewindable: true } : null
+  }
+  if (rewindBlocked !== null) {
+    return { kind: "unavailable", reason: rewindBlocked }
+  }
   const agentMessageId = message?.agent_message_id?.trim() || null
   // Neither named by a parse nor after a reply to find it by: nothing the
   // agent could be pointed at.
@@ -1658,9 +1693,19 @@ function forkPointRequestId({ forkPoint }: UserEditForkPoint): string {
   return forkPoint.source_turn_id ?? forkPoint.id
 }
 
+/**
+ * Why a message the transcript marks (`rewind_block`) can't be edited at all,
+ * here: it belongs to the history a forked Codex conversation inherited, or it
+ * is the first message after the fork point. codex-acp (2.13.0) holds only the
+ * thread's own turns, so it can neither cut the session back before such a
+ * message ("not in session", "lies before the first turn") nor fork at the
+ * reply before it, which is inherited too ("not found in session").
+ */
+export type UnreachableMessageBlock = Exclude<RewindBlock, "history_format">
+
 /** What saving `text` in the editor of a message with `target` asks for. */
 function userEditRequest(
-  target: UserEditTarget,
+  target: Exclude<UserEditTarget, { kind: "unavailable" }>,
   text: string,
   sourceTurn: MessageTurn
 ): UserMessageEditRequest {
@@ -2799,13 +2844,15 @@ export function MessageListView({
               : undefined
           const editBlocked: UserEditBlock | null = !editTarget
             ? null
-            : editBusy
-              ? "busy"
-              : hasQueuedMessages
-                ? "queued"
-                : editTarget.kind === "fork" && !editTarget.ready
-                  ? "notReady"
-                  : null
+            : editTarget.kind === "unavailable"
+              ? UNREACHABLE_EDIT_BLOCK[editTarget.reason]
+              : editBusy
+                ? "busy"
+                : hasQueuedMessages
+                  ? "queued"
+                  : editTarget.kind === "fork" && !editTarget.ready
+                    ? "notReady"
+                    : null
           // "Save as a fork" beside an in-place edit, where a fork can take
           // it.
           const editForkInstead =
@@ -2912,7 +2959,9 @@ export function MessageListView({
                   </span>
                   <span aria-hidden="true" className="h-px flex-1 bg-border" />
                 </div>
-              ) : isEditing && editTarget ? (
+              ) : isEditing &&
+                editTarget &&
+                editTarget.kind !== "unavailable" ? (
                 <UserMessageEditor
                   draftKey={item.key}
                   initialText={editableUserMessageText(item.sourceTurns[0])}
@@ -2922,6 +2971,9 @@ export function MessageListView({
                   images={item.group.images}
                   startsNewConversation={editTarget.kind === "first"}
                   inPlace={editTarget.kind === "rewind"}
+                  notRewindable={
+                    editTarget.kind === "fork" && editTarget.notRewindable
+                  }
                   onSaveAsFork={
                     editForkInstead
                       ? (text) => {

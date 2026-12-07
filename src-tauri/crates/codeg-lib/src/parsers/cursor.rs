@@ -999,6 +999,7 @@ fn build_turns(
                         completed_at: None,
                         agent_message_id: None,
                         spoken: false,
+                        rewind_block: None,
                     });
                 }
             }
@@ -1017,6 +1018,7 @@ fn build_turns(
                     completed_at,
                     agent_message_id: None,
                     spoken: false,
+                    rewind_block: None,
                 });
             }
         } else if let Some(shell_turn) = wire::first_message(&turn_bytes, 2) {
@@ -1053,6 +1055,7 @@ fn build_turns(
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             });
             let tool_id = format!("cursor-shell-{i}");
             // proto3 leaves a zero exit code off the wire, so a present result
@@ -1093,6 +1096,7 @@ fn build_turns(
                 completed_at,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             });
         }
     }

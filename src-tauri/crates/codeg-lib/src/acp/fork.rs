@@ -932,6 +932,7 @@ mod tests {
             completed_at: None,
             agent_message_id: agent_message_id.map(str::to_string),
             spoken: false,
+            rewind_block: None,
         }
     }
 

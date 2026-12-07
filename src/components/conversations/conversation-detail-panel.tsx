@@ -289,6 +289,7 @@ import {
   forkConversationForEdit,
   resolveEditForkTurnId,
   resolveRewindMessageId,
+  rewindBlockReason,
   supportsMessageEdit,
   type UserMessageEditRequest,
   type UserMessageEditResult,
@@ -3319,16 +3320,30 @@ const ConversationTabView = memo(function ConversationTabView({
       editInFlightRef.current = true
       setEditInFlight(true)
       try {
-        const agentMessageId =
-          request.rewind?.agentMessageId ??
-          (await resolveRewindMessageId({
-            message: request.sourceTurn,
-            thread: getTimelineTurns(effectiveConversationId)
-              .filter((entry) => entry.phase === "persisted")
-              .map((entry) => entry.turn),
-            readTranscript: () => readTranscriptForEdit(),
-          }))
-        if (agentMessageId === null) return report({ kind: "unresolved" })
+        const named = request.rewind?.agentMessageId
+        const target = named
+          ? {
+              agentMessageId: named,
+              rewindBlock: request.sourceTurn.rewind_block ?? null,
+            }
+          : await resolveRewindMessageId({
+              message: request.sourceTurn,
+              thread: getTimelineTurns(effectiveConversationId)
+                .filter((entry) => entry.phase === "persisted")
+                .map((entry) => entry.turn),
+              readTranscript: () => readTranscriptForEdit(),
+            })
+        if (target === null) return report({ kind: "unresolved" })
+        // The transcript already says the agent can't cut its session back
+        // there (see `MessageTurn.rewind_block`): nothing is asked of it, and
+        // the fork is offered instead.
+        if (target.rewindBlock !== null) {
+          return report({
+            kind: "refused",
+            reason: rewindBlockReason(target.rewindBlock),
+          })
+        }
+        const agentMessageId = target.agentMessageId
 
         const clientMessageId = newClientMessageId()
         const edited = buildOptimisticUserTurnFromDraft(

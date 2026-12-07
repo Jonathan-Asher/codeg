@@ -7,6 +7,7 @@ import type {
   PromptCapabilitiesInfo,
   PromptDraft,
   PromptInputBlock,
+  RewindBlock,
 } from "@/lib/types"
 
 /**
@@ -229,19 +230,77 @@ export async function resolveEditForkTurnId({
   )
 }
 
+/** The message an in-place edit rewinds to, as the agent names it. */
+export interface RewindMessage {
+  /** The agent's id for it (`agent_message_id`). */
+  agentMessageId: string
+  /** Why the agent can't cut its session back there after all, as the
+   *  transcript tells it (`MessageTurn.rewind_block`); `null` when nothing
+   *  is known against it. */
+  rewindBlock: RewindBlock | null
+}
+
 /**
- * The agent's id for the message an in-place edit rewinds to — the user
+ * The refusal reason a {@link RewindBlock} stands for — the backend's word for
+ * the same thing (`acp::rewind::block_reason`), so either side refusing reads
+ * the same (`editMessageRefused`).
+ */
+export function rewindBlockReason(block: RewindBlock): string {
+  switch (block) {
+    case "inherited":
+      return "forkedHistory"
+    case "first_own_turn":
+      return "firstTurn"
+    case "history_format":
+      return "notRewindable"
+  }
+}
+
+/**
+ * Where `message` sits among `parsed`'s user turns, matched against the user
+ * turns on screen (`shown`, holding `message`): its index there, or -1.
+ *
+ * Every rule checks the text, so a match never names another message:
+ * 1. by place from the top — the message is the n-th user turn on both sides;
+ * 2. by place from the bottom — for a message after something only one side
+ *    holds, such as a prompt stopped before the agent recorded it (Codex keeps
+ *    no trace of one it never started), which the screen still shows;
+ * 3. by text — the n-th of the user turns with this text, where both sides
+ *    hold as many of them.
+ */
+function findUserTurn(
+  parsed: MessageTurn[],
+  shown: MessageTurn[],
+  message: MessageTurn
+): number {
+  const index = shown.findIndex((turn) => turn.id === message.id)
+  if (index < 0) return -1
+  const text = comparableText(editableUserMessageText(message))
+  const same = (turn: MessageTurn | undefined) =>
+    turn !== undefined && comparableText(editableUserMessageText(turn)) === text
+  if (same(parsed[index])) return index
+  const fromEnd = parsed.length - (shown.length - index)
+  if (fromEnd >= 0 && same(parsed[fromEnd])) return fromEnd
+  const parsedSame = parsed.flatMap((turn, i) => (same(turn) ? [i] : []))
+  const shownSame = shown.flatMap((turn, i) => (same(turn) ? [i] : []))
+  if (parsedSame.length !== shownSame.length) return -1
+  return parsedSame[shownSame.indexOf(index)] ?? -1
+}
+
+/**
+ * The message an in-place edit rewinds to, as the agent names it — the user
  * record's uuid for Claude Code, the turn id for Codex, which the parser puts
- * on the user turn (`agent_message_id`).
+ * on the user turn (`agent_message_id`) — and whatever the transcript says
+ * against rewinding there (`rewind_block`).
  *
  * The turn on screen has it once a parse named it: always for history that
  * was loaded, and for a message this session sent once the post-turn reparse
- * matched it up (`computeTurnMetadataPatches`), which a quick follow-up can
- * leave undone. Then the id comes from a fresh read of the transcript, found
- * by the message's place among the user turns — the same rule
- * {@link resolveEditForkPointInTranscript} applies — with its text checked so
- * a shifted count never names another message. `null` when it can't be found
- * (or the agent named none); a failed read rejects.
+ * matched it up (`computeTurnMetadataPatches`), which a quick follow-up — or a
+ * stopped prompt the agent never recorded — can leave undone. Then it comes
+ * from a fresh read of the transcript, the message found among its user turns
+ * by place and text ({@link findUserTurn}), so a shifted count never names
+ * another message. `null` when it can't be found (or the agent named none); a
+ * failed read rejects.
  */
 export async function resolveRewindMessageId({
   message,
@@ -253,23 +312,19 @@ export async function resolveRewindMessageId({
   thread: MessageTurn[]
   /** A fresh parse starting at the same turn `thread` does. */
   readTranscript: () => Promise<MessageTurn[]>
-}): Promise<string | null> {
+}): Promise<RewindMessage | null> {
   const own = message.agent_message_id?.trim()
-  if (own) return own
-  const userOrdinal = thread
-    .filter((turn) => turn.role === "user")
-    .findIndex((turn) => turn.id === message.id)
-  if (userOrdinal < 0) return null
-  const parsed = (await readTranscript()).filter((turn) => turn.role === "user")
-  const match = parsed[userOrdinal]
-  if (
-    !match ||
-    comparableText(editableUserMessageText(match)) !==
-      comparableText(editableUserMessageText(message))
-  ) {
-    return null
+  if (own) {
+    return { agentMessageId: own, rewindBlock: message.rewind_block ?? null }
   }
-  return match.agent_message_id?.trim() || null
+  const shown = thread.filter((turn) => turn.role === "user")
+  if (!shown.some((turn) => turn.id === message.id)) return null
+  const parsed = (await readTranscript()).filter((turn) => turn.role === "user")
+  const match = parsed[findUserTurn(parsed, shown, message)]
+  const agentMessageId = match?.agent_message_id?.trim()
+  return agentMessageId
+    ? { agentMessageId, rewindBlock: match?.rewind_block ?? null }
+    : null
 }
 
 /**

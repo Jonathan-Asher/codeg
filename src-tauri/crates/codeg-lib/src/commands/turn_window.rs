@@ -227,6 +227,7 @@ fn nav_outline_turn(turn: &MessageTurn) -> MessageTurn {
         completed_at: None,
         agent_message_id: None,
         spoken: turn.spoken,
+        rewind_block: None,
     }
 }
 
@@ -290,6 +291,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 

@@ -518,6 +518,7 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                     completed_at: None,
                     agent_message_id: None,
                     spoken: false,
+                    rewind_block: None,
                 });
                 seq += 1;
                 prompt_just_recorded = true;
@@ -627,6 +628,7 @@ fn flush(pending: &mut Option<PendingTurn>, turns: &mut Vec<MessageTurn>, seq: &
         completed_at: Some(epoch_ms_to_utc(p.last_at_ms)),
         agent_message_id: None,
         spoken: false,
+        rewind_block: None,
     });
     *seq += 1;
 }
@@ -763,6 +765,7 @@ fn apply_update(
                         completed_at: None,
                         agent_message_id: None,
                         spoken: false,
+                        rewind_block: None,
                     });
                     *seq += 1;
                 }

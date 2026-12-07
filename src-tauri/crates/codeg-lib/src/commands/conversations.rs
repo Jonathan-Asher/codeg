@@ -4730,6 +4730,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 
@@ -4770,6 +4771,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 
@@ -4790,6 +4792,7 @@ mod tests {
             completed_at: completed.then_some(ts),
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 
@@ -5084,6 +5087,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         };
         let pending_image = |message_id: &str, data: &str| {
             crate::acp::session_state::PendingUserMessage {
@@ -5392,6 +5396,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }
     }
 
@@ -5670,6 +5675,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         }];
         let children = vec![summary_child(42, "tu-1", "completed")];
         inject_delegation_meta(&mut turns, &children);

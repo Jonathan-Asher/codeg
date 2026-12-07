@@ -4884,6 +4884,7 @@ pub(crate) fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn
                 completed_at,
                 agent_message_id,
                 spoken: false,
+                rewind_block: None,
             });
         } else if matches!(msg.role, MessageRole::System) {
             turns.push(MessageTurn {
@@ -4897,6 +4898,7 @@ pub(crate) fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn
                 completed_at: msg.completed_at,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             });
         } else {
             turns.push(MessageTurn {
@@ -4911,6 +4913,7 @@ pub(crate) fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn
                 // The prompt record's uuid: what `_session/rewind` names it by.
                 agent_message_id: msg.agent_message_id.clone(),
                 spoken: false,
+                rewind_block: None,
             });
         }
     }
@@ -6086,6 +6089,7 @@ mod tests {
             completed_at: None,
             agent_message_id: Some(id.into()),
             spoken: false,
+            rewind_block: None,
         };
         let compaction = |post: u64| MessageTurn {
             id: "turn-c".into(),
@@ -6101,6 +6105,7 @@ mod tests {
             completed_at: None,
             agent_message_id: None,
             spoken: false,
+            rewind_block: None,
         };
 
         // Nothing since the compaction: the boundary is the only honest number.
@@ -7171,6 +7176,7 @@ mod tests {
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             },
             MessageTurn {
                 id: "turn-1".to_string(),
@@ -7188,6 +7194,7 @@ mod tests {
                 completed_at: None,
                 agent_message_id: None,
                 spoken: false,
+                rewind_block: None,
             },
         ];
 
