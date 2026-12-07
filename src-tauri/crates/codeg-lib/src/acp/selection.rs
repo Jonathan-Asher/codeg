@@ -73,6 +73,16 @@ pub(crate) fn selection_snapshot(s: &SessionState) -> ConversationSelection {
     if s.agent_type == crate::models::AgentType::Grok && !s.grok_permission_picked {
         config_values.remove(crate::acp::grok_permission::GROK_PERMISSION_OPTION_ID);
     }
+    // Google Antigravity's Bypass permissions: the conversation's own choice,
+    // or, without one, the agent's mode under a bypass the settings launched
+    // (see `acp::antigravity_bypass`).
+    if s.agent_type == crate::models::AgentType::Antigravity {
+        crate::acp::antigravity_bypass::record_values(
+            &mut config_values,
+            &s.antigravity_bypass,
+            s.modes.as_ref().map(|m| m.current_mode_id.as_str()),
+        );
+    }
     ConversationSelection {
         mode_id: applied_mode(s),
         composer_mode_id: s.composer_mode_id.clone(),
@@ -607,5 +617,67 @@ mod tests {
             .is_err());
         assert!(p.bind("A", &a, &em, id, None).await.is_err());
         assert!(!p.owns(id, "A").await);
+    }
+
+    /// Google Antigravity's Bypass permissions is recorded as the
+    /// conversation's own choice, and a bypass only the settings launched is
+    /// recorded as the agent's own mode (see `acp::antigravity_bypass`).
+    #[test]
+    fn an_antigravity_record_keeps_only_its_own_bypass_choice() {
+        use crate::acp::antigravity_bypass::{SessionBypass, BYPASS, MODE_OPTION_ID, PICK_KEY};
+        use crate::acp::types::{
+            SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
+            SessionConfigSelectOptionInfo,
+        };
+        let row = |value: &str| SessionConfigSelectOptionInfo {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+            reasoning_efforts: None,
+        };
+        let mut s = SessionState::new("A".into(), AgentType::Antigravity, None, "w".into(), None);
+        s.apply_event(&AcpEvent::SessionModes {
+            modes: SessionModeStateInfo {
+                current_mode_id: "default".into(),
+                available_modes: vec![SessionModeInfo {
+                    id: "default".into(),
+                    name: "Default".into(),
+                    description: None,
+                }],
+            },
+        });
+        s.apply_event(&AcpEvent::SessionConfigOptions {
+            config_options: vec![SessionConfigOptionInfo {
+                id: MODE_OPTION_ID.into(),
+                name: "Mode".into(),
+                description: None,
+                category: Some("mode".into()),
+                kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                    current_value: BYPASS.into(),
+                    options: vec![row("default"), row(BYPASS)],
+                    groups: Vec::new(),
+                }),
+                recommended_value: None,
+            }],
+        });
+        s.antigravity_bypass = SessionBypass {
+            launched: true,
+            pick: Some(true),
+            pending: None,
+        };
+        let snap = selection_snapshot(&s);
+        assert_eq!(snap.config_values.get(MODE_OPTION_ID).map(String::as_str), Some(BYPASS));
+        assert_eq!(snap.config_values.get(PICK_KEY).map(String::as_str), Some("on"));
+        assert_eq!(snap.mode_id.as_deref(), Some("default"), "the agent's own mode");
+
+        s.antigravity_bypass.pick = None;
+        let snap = selection_snapshot(&s);
+        assert_eq!(snap.config_values.get(MODE_OPTION_ID).map(String::as_str), Some("default"));
+        assert!(!snap.config_values.contains_key(PICK_KEY));
+
+        // Another agent's `mode` is its own business.
+        s.agent_type = AgentType::ClaudeCode;
+        let snap = selection_snapshot(&s);
+        assert_eq!(snap.config_values.get(MODE_OPTION_ID).map(String::as_str), Some(BYPASS));
     }
 }

@@ -579,6 +579,12 @@ pub struct SessionState {
     /// settings reaches it on the next reconnect. Backend-internal — not
     /// serialized.
     pub grok_permission_picked: bool,
+    /// Google Antigravity only: whether this connection's process runs with
+    /// `--dangerously-skip-permissions`, the conversation's own Bypass
+    /// permissions choice, and a switch waiting for the restart that applies
+    /// it (see `acp::antigravity_bypass`). Set at launch. Backend-internal —
+    /// not serialized.
+    pub antigravity_bypass: crate::acp::antigravity_bypass::SessionBypass,
 
     /// Kiro only: the reasoning-effort state from its latest
     /// `_kiro.dev/metadata` (which arrives on its own schedule — after
@@ -1369,6 +1375,7 @@ impl SessionState {
             grok_launch_mode: None,
             grok_permission_switched_at: None,
             grok_permission_picked: false,
+            antigravity_bypass: Default::default(),
             kiro_reasoning: None,
             pi_startup_banner: None,
             asserted_config_values: BTreeMap::new(),

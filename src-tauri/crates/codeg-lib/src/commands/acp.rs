@@ -12276,6 +12276,9 @@ fn is_volatile_fingerprint_key(key: &str) -> bool {
         // must not flag running sessions as stale either.
         || key == crate::acp::prompt_suggestions::PROMPT_SUGGESTIONS_ENV
         || key == crate::cli_run::CLI_CALLER_ENV
+        // A conversation's own Bypass permissions choice is not configuration:
+        // switching it restarts that one session, which is never stale for it.
+        || key == crate::acp::antigravity_bypass::LAUNCH_OVERRIDE_ENV
 }
 
 /// Fingerprint the effective config a spawned agent process is locked to: the
@@ -12446,6 +12449,11 @@ fn without_session_only_picks(
 ) -> BTreeMap<String, String> {
     if agent_type == AgentType::Grok {
         values.remove(crate::acp::grok_permission::GROK_PERMISSION_OPTION_ID);
+    }
+    // Google Antigravity's Bypass permissions is one chat's own choice too
+    // (see `acp::antigravity_bypass`); its other modes stay per-agent picks.
+    if agent_type == AgentType::Antigravity {
+        crate::acp::antigravity_bypass::strip_client_picks(&mut values);
     }
     values
 }
@@ -13080,6 +13088,77 @@ mod connect_selection_tests {
         )
         .await;
         assert_eq!(sel.config_values, values(&[("mode", "plan")]));
+    }
+
+    /// Google Antigravity's Bypass permissions is one conversation's own: a
+    /// new chat never starts from another chat's pick of it, while a resume
+    /// gets its conversation's recorded choice back (which the launch turns
+    /// into `--dangerously-skip-permissions`, see `acp::antigravity_bypass`).
+    /// Its other modes still seed a new chat.
+    #[tokio::test]
+    async fn a_new_antigravity_chat_does_not_start_in_another_chats_bypass() {
+        use crate::acp::antigravity_bypass::PICK_KEY;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-connect-agy").await;
+        let agy = conversation_service::create(&db.conn, folder, AgentType::Antigravity, None, None)
+            .await
+            .unwrap();
+        conversation_service::bind_external_id(&db.conn, agy.id, "agy-sess", &[])
+            .await
+            .unwrap();
+        let recorded = values(&[
+            ("model", "gemini-4-neon"),
+            ("mode", "bypassPermissions"),
+            (PICK_KEY, "on"),
+        ]);
+        conversation_service::set_selector_state(
+            &db.conn,
+            agy.id,
+            &ConversationSelection {
+                mode_id: Some("default".into()),
+                composer_mode_id: None,
+                config_values: recorded.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let manager = ConnectionManager::new();
+
+        let sel = resolve_connect_selection(
+            &db.conn,
+            &manager,
+            AgentType::Antigravity,
+            None,
+            None,
+            None,
+            values(&[("model", "gemini-4-neon"), ("mode", "bypassPermissions"), (PICK_KEY, "on")]),
+        )
+        .await;
+        assert_eq!(sel.config_values, values(&[("model", "gemini-4-neon")]));
+
+        let sel = resolve_connect_selection(
+            &db.conn,
+            &manager,
+            AgentType::Antigravity,
+            None,
+            None,
+            None,
+            values(&[("mode", "auto")]),
+        )
+        .await;
+        assert_eq!(sel.config_values, values(&[("mode", "auto")]), "a mode of agy's own");
+
+        let sel = resolve_connect_selection(
+            &db.conn,
+            &manager,
+            AgentType::Antigravity,
+            Some(agy.id),
+            Some("agy-sess"),
+            None,
+            BTreeMap::new(),
+        )
+        .await;
+        assert_eq!(sel.config_values, recorded, "a resume gets its choice back");
     }
 }
 

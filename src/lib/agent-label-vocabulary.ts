@@ -158,6 +158,21 @@ const GROK_VALUES = {
   },
 } as const satisfies Record<string, Record<string, LabelEntry>>
 
+/**
+ * Google Antigravity's Mode selector is `agy acp`'s own, in English, plus the
+ * Bypass permissions row codeg adds to it (`acp::antigravity_bypass`): `agy`
+ * has no such mode, so codeg restarts the session's agent with
+ * `--dangerously-skip-permissions`. Only that row is ours to localize.
+ */
+const ANTIGRAVITY_VALUES = {
+  mode: {
+    bypassPermissions: {
+      name: "antigravityModeBypass",
+      description: "antigravityModeBypassDescription",
+    },
+  },
+} as const satisfies Record<string, Record<string, LabelEntry>>
+
 /** Every message key this module can ask for, under the `AgentVocabulary` namespace. */
 export type AgentVocabularyKey =
   | TableKeys<typeof DEEPSEEK_MODES>
@@ -167,6 +182,7 @@ export type AgentVocabularyKey =
   | TableKeys<typeof DEEPSEEK_PERMISSION_OPTIONS>
   | TableKeys<typeof GROK_OPTIONS>
   | TableKeys<(typeof GROK_VALUES)["mode"]>
+  | TableKeys<(typeof ANTIGRAVITY_VALUES)["mode"]>
 
 /**
  * `useTranslations("AgentVocabulary")` narrowed to what this module uses. A
@@ -200,12 +216,20 @@ const GROK_VOCABULARY: Vocabulary = {
   permissionOptions: {},
 }
 
+const ANTIGRAVITY_VOCABULARY: Vocabulary = {
+  modes: {},
+  options: {},
+  values: ANTIGRAVITY_VALUES,
+  permissionOptions: {},
+}
+
 /** The agents with a vocabulary to rewrite, today. */
 function vocabularyOf(
   agentType: AgentType | null | undefined
 ): Vocabulary | null {
   if (agentType === "deepseek") return DEEPSEEK_VOCABULARY
   if (agentType === "grok") return GROK_VOCABULARY
+  if (agentType === "antigravity") return ANTIGRAVITY_VOCABULARY
   return null
 }
 

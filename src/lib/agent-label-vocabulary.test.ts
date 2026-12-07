@@ -385,3 +385,92 @@ describe("Grok's permission selector", () => {
     }
   })
 })
+
+describe("Antigravity's Bypass permissions row", () => {
+  // `agy acp`'s own Mode selector, in English, with the row codeg adds
+  // (`acp::antigravity_bypass`).
+  function agyMode(current: string): SessionConfigOptionInfo {
+    return selectOption(
+      "mode",
+      "Mode",
+      [
+        ["default", "Default"],
+        ["accept-edits", "Accept edits"],
+        ["auto", "Auto"],
+        ["plan", "Plan"],
+        ["bypassPermissions", "Bypass permissions"],
+      ],
+      current
+    )
+  }
+
+  const ja = createTranslator({
+    locale: "ja",
+    messages: jaMessages,
+    namespace: "AgentVocabulary",
+  }) as AgentVocabularyTranslator
+
+  it("localises only the row codeg adds, with its warning", () => {
+    const [mode] = localizeConfigOptions("antigravity", [agyMode("auto")], ja)
+    if (mode.kind.type !== "select") throw new Error("unreachable")
+    expect(mode.name).toBe("Mode")
+    expect(mode.kind.options.map((o) => [o.value, o.name])).toEqual([
+      ["default", "Default"],
+      ["accept-edits", "Accept edits"],
+      ["auto", "Auto"],
+      ["plan", "Plan"],
+      ["bypassPermissions", "権限をバイパス"],
+    ])
+    const [english] = localizeConfigOptions(
+      "antigravity",
+      [agyMode("bypassPermissions")],
+      t
+    )
+    if (english.kind.type !== "select") throw new Error("unreachable")
+    expect(english.kind.current_value).toBe("bypassPermissions")
+    expect(english.kind.options[4]).toEqual({
+      value: "bypassPermissions",
+      name: "Bypass permissions",
+      description:
+        "Accepts all permissions without asking. Switching restarts this chat's agent.",
+    })
+    expect(
+      localizeConfigValueLabel(
+        "antigravity",
+        "mode",
+        "bypassPermissions",
+        "x",
+        t
+      )
+    ).toBe("Bypass permissions")
+  })
+
+  it("leaves Antigravity's other selectors, and other agents, alone", () => {
+    const model = selectOption(
+      "model",
+      "Model",
+      [["gemini-4-neon", "Gemini 4 Neon"]],
+      "gemini-4-neon"
+    )
+    const [localizedModel] = localizeConfigOptions("antigravity", [model], ja)
+    expect(localizedModel).toBe(model)
+    const claude = [agyMode("default")]
+    expect(localizeConfigOptions("claude_code", claude, ja)).toBe(claude)
+  })
+
+  it("has every string in every locale", () => {
+    const keys = Object.keys(en.AgentVocabulary).filter((k) =>
+      k.startsWith("antigravity")
+    )
+    expect(keys).toEqual([
+      "antigravityModeBypass",
+      "antigravityModeBypassDescription",
+    ])
+    for (const [locale, messages] of Object.entries(ALL_LOCALES)) {
+      const vocabulary = messages.AgentVocabulary as Record<string, string>
+      for (const key of keys) {
+        expect(vocabulary[key], `${locale} ${key}`).toBeTruthy()
+      }
+    }
+  })
+})

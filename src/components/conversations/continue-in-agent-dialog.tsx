@@ -42,6 +42,7 @@ import {
 } from "@/lib/selector-options-cache"
 import {
   isSessionOnlyConfigOption,
+  withoutSessionOnlyValues,
   useSavedSelectorPrefs,
 } from "@/lib/selector-prefs-storage"
 import type { AgentType, DbConversationSummary } from "@/lib/types"
@@ -96,8 +97,13 @@ function ContinuationSelectors({
     // not offered: a new session starts in the mode its agent's settings
     // launch it in, so a pick here would not reach it. Its composer switches
     // it once the session is open.
-    const configOptions = agentOptions.filter(
-      (option) => !isSessionOnlyConfigOption(agentType, option.id)
+    // So is one VALUE of an option that is otherwise the agent's own pick
+    // (Antigravity's Bypass permissions).
+    const configOptions = withoutSessionOnlyValues(
+      agentType,
+      agentOptions.filter(
+        (option) => !isSessionOnlyConfigOption(agentType, option.id)
+      )
     )
     const modes = shown.modes
     // As in the composer: the mode list is the agent's selector only when it

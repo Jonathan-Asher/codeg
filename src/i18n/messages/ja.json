@@ -2286,7 +2286,9 @@
     "grokModeAcceptEdits": "編集を自動承認",
     "grokModePlan": "プラン",
     "grokModeDontAsk": "確認しない",
-    "grokModeFixedDescription": "起動時に Grok の設定で決まり、このセッション中は固定です"
+    "grokModeFixedDescription": "起動時に Grok の設定で決まり、このセッション中は固定です",
+    "antigravityModeBypass": "権限をバイパス",
+    "antigravityModeBypassDescription": "確認せずにすべての権限を許可します。切り替えるとこのチャットのエージェントが再起動します。"
   },
   "SettingsPages": {
     "agentsLoading": "エージェント設定を読み込み中...",

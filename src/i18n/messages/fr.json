@@ -2286,7 +2286,9 @@
     "grokModeAcceptEdits": "Approuver les modifications automatiquement",
     "grokModePlan": "Plan",
     "grokModeDontAsk": "Ne pas demander",
-    "grokModeFixedDescription": "Défini au lancement dans les réglages de Grok ; fixe pour cette session"
+    "grokModeFixedDescription": "Défini au lancement dans les réglages de Grok ; fixe pour cette session",
+    "antigravityModeBypass": "Contourner les autorisations",
+    "antigravityModeBypassDescription": "Accepte toutes les autorisations sans demander. Le changement redémarre l'agent de cette conversation."
   },
   "SettingsPages": {
     "agentsLoading": "Chargement des paramètres des agents...",

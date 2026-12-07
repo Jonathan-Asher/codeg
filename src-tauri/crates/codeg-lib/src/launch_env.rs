@@ -118,7 +118,8 @@ const AGENT_GIT_EDITOR: (&str, &str) = ("GIT_EDITOR", "true");
 /// * the static `env` of every built-in agent in the registry;
 /// * the codex launch policy and its debug log directory;
 /// * the per-launch `runtime_env` markers: private sessions, the Claude Code
-///   session name and OpenClaw's fresh-session flag.
+///   session name, OpenClaw's fresh-session flag and a Google Antigravity
+///   conversation's Bypass permissions choice.
 ///
 /// Per-agent settings rows and model-provider credentials are injected too, but
 /// they live in the database and are not knowable this early; proxy variables
@@ -148,6 +149,7 @@ fn injected_keys() -> Vec<&'static str> {
         crate::acp::session_persistence::SESSION_PERSISTENCE_ENV,
         crate::acp::session_name::SESSION_NAME_ENV,
         crate::commands::acp::OPENCLAW_RESET_SESSION_ENV,
+        crate::acp::antigravity_bypass::LAUNCH_OVERRIDE_ENV,
     ]);
     keys
 }
