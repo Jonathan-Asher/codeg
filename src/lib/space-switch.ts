@@ -39,6 +39,7 @@ import {
   forgetCachedTabSet,
 } from "@/lib/tab-set-cache"
 import { perfMark, perfMarksEnabled } from "@/lib/perf-marks"
+import { rememberShownTabs } from "@/lib/space-swipe/tab-preview"
 import {
   prefetchConversationDetail,
   useConversationRuntimeStore,
@@ -194,6 +195,10 @@ async function doSwitch(
     const owner = windowShowingTabSet(currentServerKey(), tabSetKey(target))
     if (owner) return { kind: "elsewhere", owner: owner.key, focused: false }
   }
+  // The picture of the strip being left, for a transition back to it to
+  // slide in with its tabs' marks (`tab-preview.ts`): kept on every way out
+  // of a set, not only on a swipe's.
+  if (flush) rememberShownTabs()
   // The set left is saved, not waited for: its save carries the set it is
   // for, and its answer reaches the window's copy of that set, never the
   // one arriving (see `reloadTabSet`).

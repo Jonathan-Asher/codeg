@@ -1,6 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { useTranslations } from "next-intl"
 import {
   getCachedSelectors,
@@ -37,6 +44,7 @@ import { TurnBusyError } from "@/lib/turn-busy"
 import { ConversationMovedError } from "@/lib/conversation-moved"
 import { RewindRefusedError } from "@/lib/rewind-refused"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { markConnectionPreparing } from "@/stores/connection-preparing-store"
 import { outsideWriterFromError } from "@/lib/outside-writer"
 import type { PromptAccepted, PromptRewindTarget } from "@/lib/api"
 import {
@@ -288,6 +296,13 @@ export function useConnectionLifecycle({
   // used to fill it with its own "Initializing Pi session", right above a
   // brand-new Claude Code conversation that had nothing to do with it.
   const foreground = isActive || preparing
+  // The composer's heart reads this wait as the session opening, as the
+  // status bar does. A layout effect: the frame that first shows the view
+  // already says so.
+  useLayoutEffect(() => {
+    if (!preparing) return
+    return markConnectionPreparing(contextKey)
+  }, [contextKey, preparing])
   const { addTask, updateTask, removeTask } = useTaskContext()
   const conn = useConnection(contextKey)
 

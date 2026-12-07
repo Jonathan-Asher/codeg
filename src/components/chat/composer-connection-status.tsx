@@ -29,6 +29,7 @@ import {
   isAwaitingBackground,
 } from "@/lib/background-idle"
 import { useAttachPhaseLabel } from "@/hooks/use-attach-phase-label"
+import { useConnectionPreparing } from "@/stores/connection-preparing-store"
 import { cn } from "@/lib/utils"
 
 // Connection-only states. The session "prompting" state is intentionally
@@ -136,10 +137,18 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
     getConnectErrorSnapshot,
     getConnectErrorSnapshot
   )
-  const failedConnect = !conn && !connectPending ? connectError : undefined
+  // The view holds its connect back while it confirms what to open (a
+  // reopened conversation's session id): the session is opening, not gone.
+  const preparing = useConnectionPreparing(tabId)
+  const failedConnect =
+    !conn && !connectPending && !preparing ? connectError : undefined
   const status =
     conn?.status ??
-    (connectPending ? "connecting" : failedConnect ? "error" : null)
+    (connectPending || preparing
+      ? "connecting"
+      : failedConnect
+        ? "error"
+        : null)
   // What went wrong, in one line: the live connection's error, or why the
   // last connect attempt failed.
   const errorText =

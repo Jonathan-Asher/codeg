@@ -1,6 +1,11 @@
 "use client"
 
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import {
+  useCallback,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react"
 import { useLocale, useTranslations } from "next-intl"
 import type {
   LiveContentBlock,
@@ -412,9 +417,6 @@ function LiveTurnFigures({
   const t = useTranslations("Folder.chat.liveTurnStats")
   const tConn = useTranslations("Folder.statusBar.connection")
   const held = heldBackgroundTasks != null
-  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
-    Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
-  )
   const editStats = useMemo(() => extractLiveEditStats(message), [message])
   // A hidden surface's figures stop re-rendering — each tick of the clock
   // and the rate was a render of a row nobody reads — and catch up the
@@ -423,6 +425,29 @@ function LiveTurnFigures({
   const offscreen = useOverlayHostHidden()
   const paused = hiddenSurface || offscreen
   const tps = useTokenOutputSpeed(message, paused)
+  // The clock is read whenever the row renders, so the render that shows a
+  // hidden row again (a tab brought to front, a space switched back to)
+  // paints the time as it is: a clock kept in state painted the time it
+  // stopped at first and jumped to the right one a frame later. Only a
+  // shown row ticks; a hidden one is not re-rendered for its clock.
+  const startedAt = message.startedAt
+  const readElapsed = useCallback(
+    () => Math.max(0, Math.floor((Date.now() - startedAt) / 1_000)),
+    [startedAt]
+  )
+  const subscribeClock = useCallback(
+    (tick: () => void) => {
+      if (paused) return () => {}
+      const timer = setInterval(tick, 1_000)
+      return () => clearInterval(timer)
+    },
+    [paused]
+  )
+  const elapsedSeconds = useSyncExternalStore(
+    subscribeClock,
+    readElapsed,
+    readElapsed
+  )
   const compactNumberFormatter = useMemo(
     () =>
       new Intl.NumberFormat(locale, {
@@ -431,22 +456,6 @@ function LiveTurnFigures({
       }),
     [locale]
   )
-
-  useEffect(() => {
-    if (paused) return
-    const tick = () => {
-      setElapsedSeconds(
-        Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
-      )
-    }
-    // Shown again: the clock is right on the next task, not a second later.
-    const resumeTimer = setTimeout(tick, 0)
-    const timer = setInterval(tick, 1_000)
-    return () => {
-      clearTimeout(resumeTimer)
-      clearInterval(timer)
-    }
-  }, [message.startedAt, paused])
 
   const elapsedLabel = formatElapsedLabel(elapsedSeconds * 1_000, t)
 

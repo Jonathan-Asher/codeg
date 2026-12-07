@@ -87,6 +87,10 @@ import {
 } from "@/lib/closed-tab-stack"
 import { __resetWindowMovesForTests } from "@/lib/window-moves"
 import {
+  __resetTabPreviewForTests,
+  cachedTabPreview,
+} from "@/lib/space-swipe/tab-preview"
+import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
@@ -200,6 +204,7 @@ beforeEach(() => {
   vi.mocked(spacesApi.createSpace).mockReset()
   __resetWindowRegistryForTests()
   __resetWindowMovesForTests()
+  __resetTabPreviewForTests()
   __resetSpaceSwitchForTests()
   resetClosedTabStackForTests()
   resetSpacesStore()
@@ -273,6 +278,26 @@ describe("switching a window to a space", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("keeps a picture of the strip it leaves, each tab with its session", async () => {
+    await hydrate()
+    const tab: TabItemInternal = {
+      ...conversationTab(5),
+      status: "in_progress",
+    }
+    useTabStore.setState({ rawTabs: [tab], tabs: [tab], activeTabId: tab.id })
+    // A dot click, not a swipe: the next swipe back still finds the strip,
+    // with the session each tab shows (its status mark is drawn from it).
+    await switchWindowToSpace(spaceRow(3))
+    expect(cachedTabPreview({ kind: "default" })).toEqual([
+      expect.objectContaining({
+        title: "Session 5",
+        active: true,
+        conversationId: 5,
+        status: "in_progress",
+      }),
+    ])
   })
 
   it("brings forward the window that already shows it, and stays put (desktop)", async () => {

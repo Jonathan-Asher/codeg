@@ -47,7 +47,6 @@ import {
 import {
   cachedTabPreview,
   loadTabPreview,
-  rememberShownTabs,
   type PreviewTab,
 } from "@/lib/space-swipe/tab-preview"
 
@@ -539,7 +538,7 @@ async function land(t: Transition, direction: SwipeDirection) {
     await finish(t, false)
     return
   }
-  rememberShownTabs()
+  // The switch keeps the picture of the strip left (`switchWindowToTabSet`).
   landingSwitch = true
   let outcome = null
   try {
