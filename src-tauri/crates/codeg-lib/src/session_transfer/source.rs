@@ -567,9 +567,19 @@ pub fn is_duplicate(probe: &ImportProbeResponse) -> bool {
     probe.existing_conversation_id.is_some() || probe.history_exists
 }
 
+/// The target is this codeg itself (a saved connection back to it).
+fn is_this_instance(probe: &ImportProbeResponse) -> bool {
+    probe.instance_id.is_some()
+        && probe.instance_id.as_deref() == crate::instance_identity::current_id()
+}
+
 /// Why the target cannot take the session, from its probe — all but a plain
 /// duplicate, which "replace" answers.
 pub fn assess(probe: &ImportProbeResponse) -> Result<(), AppCommandError> {
+    if is_this_instance(probe) {
+        return Err(TransferRefusal::AlreadyOnTarget
+            .error_with(Some("that server is this codeg itself".into())));
+    }
     if probe.version != BUNDLE_VERSION {
         return Err(TransferRefusal::TargetOutdated.error_with(Some(format!(
             "bundle version {} there, {BUNDLE_VERSION} here",
@@ -712,6 +722,10 @@ pub async fn plan_transfer(
     }
     plan.total_bytes = plan.history_bytes + plan.folder.as_ref().map_or(0, |scan| scan.bytes);
     plan.needs_confirm = plan.total_bytes > CONFIRM_THRESHOLD_BYTES;
+    if plan.refusal.is_none() {
+        let free = plan.target.as_ref().and_then(|answer| answer.free_bytes);
+        plan.refusal = super::check_free_space(plan.total_bytes, free).err();
+    }
     Ok(plan)
 }
 
@@ -1015,6 +1029,10 @@ pub async fn run_transfer(
     } else {
         None
     };
+    super::check_free_space(
+        history.bytes() + folder_scan.as_ref().map_or(0, |scan| scan.bytes),
+        answer.free_bytes,
+    )?;
     let manifest = build_manifest(
         env,
         &prepared,

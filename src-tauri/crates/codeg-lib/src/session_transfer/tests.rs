@@ -181,6 +181,25 @@ fn every_refusal_code_round_trips_and_carries_its_key() {
     assert_eq!(TransferRefusal::from_code("nope"), None);
 }
 
+#[test]
+fn a_move_leaves_room_on_the_target_s_disk() {
+    assert!(
+        check_free_space(10, None).is_ok(),
+        "unknown space does not refuse"
+    );
+    assert!(check_free_space(10, Some(FREE_SPACE_MARGIN_BYTES + 10)).is_ok());
+    assert_eq!(
+        refusal(check_free_space(11, Some(FREE_SPACE_MARGIN_BYTES + 10))),
+        TransferRefusal::BundleTooLarge
+    );
+    #[cfg(unix)]
+    {
+        let (_tmp, root) = real_tempdir();
+        // A path not made yet is measured on the disk it would land on.
+        assert!(super::target::free_bytes(&root.join("not/yet")).is_some_and(|free| free > 0));
+    }
+}
+
 // ─── Paths ───────────────────────────────────────────────────────────────
 
 #[test]

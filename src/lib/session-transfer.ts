@@ -71,6 +71,8 @@ export interface ImportProbeResponse {
   historyExists: boolean
   replaceAllowed: boolean
   maxBundleBytes: number
+  /** Free space where the folder lands, when the target can tell. */
+  freeBytes?: number | null
 }
 
 /** What a move would do (Rust `TransferPlan`). */

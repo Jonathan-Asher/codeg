@@ -55,6 +55,21 @@ pub const MANIFEST_ENTRY: &str = "manifest.json";
 /// second confirmation.
 pub const CONFIRM_THRESHOLD_BYTES: u64 = 200 * 1024 * 1024;
 
+/// Room a move leaves free on the target's disk beyond what it writes.
+pub const FREE_SPACE_MARGIN_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Refuse a move of `needed` bytes onto a disk with `free` bytes left.
+pub fn check_free_space(needed: u64, free: Option<u64>) -> Result<(), AppCommandError> {
+    match free {
+        Some(free) if needed.saturating_add(FREE_SPACE_MARGIN_BYTES) > free => {
+            Err(TransferRefusal::BundleTooLarge.error_with(Some(format!(
+                "{needed} bytes to write, {free} bytes free there"
+            ))))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The agents whose history a move carries.
 pub fn is_supported_agent(agent: AgentType) -> bool {
     matches!(
@@ -293,6 +308,9 @@ pub struct ImportProbeResponse {
     pub replace_allowed: bool,
     /// The most bytes one bundle may unpack to.
     pub max_bundle_bytes: u64,
+    /// Free space where the folder lands, when the target can tell.
+    #[serde(default)]
+    pub free_bytes: Option<u64>,
 }
 
 /// What the target answers once the bundle is in place.

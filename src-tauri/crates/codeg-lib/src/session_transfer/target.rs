@@ -293,6 +293,34 @@ fn folder_state(path: &Path) -> FolderState {
     }
 }
 
+/// Free bytes for this user on the file system holding `path` (its nearest
+/// existing ancestor). `None` when it cannot be told.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        if fs::symlink_metadata(candidate).is_ok() {
+            break;
+        }
+        current = candidate.parent();
+    }
+    let c_path = std::ffi::CString::new(current?.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a valid NUL-terminated path and a zeroed out-struct that
+    // `statvfs` fills; nothing is kept past the call.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+#[cfg(not(unix))]
+pub fn free_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
 #[cfg(unix)]
 fn can_write(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -384,6 +412,7 @@ pub async fn probe_with_env(
         history_exists: false,
         replace_allowed: true,
         max_bundle_bytes: import_limits().max_bytes,
+        free_bytes: None,
     };
     if !env.store_inside_home(request.agent_type) {
         response.refusal = Some(TransferRefusal::AgentStoreOutsideHome.code().to_string());
@@ -398,6 +427,7 @@ pub async fn probe_with_env(
             response.target_folder = Some(resolved.root.to_string_lossy().to_string());
             response.folder_state = folder_state(&resolved.root);
             response.folder_writable = folder_writable(&resolved.root);
+            response.free_bytes = free_bytes(&resolved.root);
         }
         Err(refusal) => {
             if response.refusal.is_none() {
@@ -607,6 +637,16 @@ pub fn extract_checked<R: io::Read>(
         if !folder_writable(&paths.root) {
             return Err(TransferRefusal::TargetFolderNotWritable.into());
         }
+        // Staged under the data dir, then moved next to the folder: room is
+        // needed on both disks.
+        let needed = manifest
+            .files
+            .iter()
+            .map(|file| file.size)
+            .sum::<u64>()
+            .saturating_add(manifest.folder_bytes);
+        super::check_free_space(needed, free_bytes(staging))?;
+        super::check_free_space(needed, free_bytes(&paths.root))?;
         let map = path_map(manifest, env, &paths);
         resolved = Some(paths);
         Ok(map)
