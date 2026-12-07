@@ -332,6 +332,9 @@ import type {
   PlanUsagePoolReserve,
   PlanUsageReport,
   ProviderUsageReport,
+  AntigravityQuotaRead,
+  MistralPlanRead,
+  MistralPlanSettings,
   PlanUsageSnapshot,
   UseLimitResetResult,
   ClaudeAuthStatus,
@@ -6143,6 +6146,27 @@ export async function getProviderUsage(
     { force },
     { timeoutMs: 90_000 }
   )
+}
+
+/** Antigravity's last quota answer, for a session's composer. `ask` lets the
+ *  backend run the CLI's own `usage` command when that answer is older than
+ *  its ten minutes; without it nothing is started. `null` before any ask. */
+export async function getAntigravityQuota(
+  ask = false
+): Promise<AntigravityQuotaRead | null> {
+  return getTransport().call(
+    "get_antigravity_quota",
+    { ask },
+    { timeoutMs: 60_000 }
+  )
+}
+
+/** Save the Mistral plan's monthly credits and billing day; answers with the
+ *  month counted again under them. */
+export async function setMistralPlanSettings(
+  settings: MistralPlanSettings
+): Promise<MistralPlanRead> {
+  return getTransport().call("set_mistral_plan_settings", { settings })
 }
 
 /** Codex's usage-limit resets (Claude Code offers its own only in its apps;

@@ -17,6 +17,7 @@ import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useLimitResets } from "@/hooks/use-limit-resets"
 import { usePlanUsageReport } from "@/hooks/use-plan-usage-report"
 import { useProviderUsage } from "@/hooks/use-provider-usage"
+import { showsAntigravityCard, showsMistralCard } from "@/lib/antigravity-quota"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findProviderResets } from "@/lib/limit-resets"
 import { formatTokenCount } from "@/lib/token-format"
@@ -74,6 +75,8 @@ import {
   usePoolManage,
 } from "./plan-usage-pool-manage"
 import { PoolResetRecommendations } from "./plan-usage-pool-resets"
+import { AntigravityCard } from "./plan-usage-antigravity"
+import { MistralCard } from "./plan-usage-mistral"
 
 /** How often relative times ("resets in 2h 14m") re-render. */
 const TICK_MS = 30_000
@@ -182,6 +185,20 @@ export function PlanUsagePage() {
                     askRead={agent === "grok" ? grokRead : null}
                   />
                 ))}
+                {showsAntigravityCard(providers.report) && (
+                  <AntigravityCard
+                    read={providers.report?.antigravity ?? null}
+                    now={now}
+                  />
+                )}
+                {showsMistralCard(providers.report) &&
+                  providers.report?.mistral && (
+                    <MistralCard
+                      read={providers.report.mistral}
+                      now={now}
+                      onSettingsSaved={() => void providers.load(false)}
+                    />
+                  )}
               </div>
             ) : null}
 
@@ -198,6 +215,12 @@ export function PlanUsagePage() {
                 {t("privacyNote")}
                 {grokRead != null && grokRead.state !== "not_installed" && (
                   <> {t("grok.privacyNote")}</>
+                )}
+                {showsAntigravityCard(providers.report) && (
+                  <> {t("antigravity.privacyNote")}</>
+                )}
+                {showsMistralCard(providers.report) && (
+                  <> {t("mistral.privacyNote")}</>
                 )}
                 {report?.pool != null && <> {t("pool.privacyNote")}</>}
               </span>

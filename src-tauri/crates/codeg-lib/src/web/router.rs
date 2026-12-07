@@ -2616,6 +2616,14 @@ pub fn build_router_with_srn(
             "/get_provider_usage",
             post(handlers::plan_usage::get_provider_usage),
         )
+        .route(
+            "/get_antigravity_quota",
+            post(handlers::plan_usage::get_antigravity_quota),
+        )
+        .route(
+            "/set_mistral_plan_settings",
+            post(handlers::plan_usage::set_mistral_plan_settings),
+        )
         // ─── Usage-limit resets ───
         .route(
             "/get_limit_resets",

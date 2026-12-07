@@ -6218,8 +6218,111 @@ export interface UnreportedAgentUsage {
   last_used_at: number | null
 }
 
+/** How the newest ask of the Antigravity CLI went
+ *  (`commands/plan_usage/antigravity.rs`). */
+export type AntigravityReadState =
+  | "ok"
+  | "not_installed"
+  | "not_signed_in"
+  | "api_key"
+  | "unparsed"
+  | "failed"
+
+export type AntigravityWindowKind =
+  | "five_hour"
+  | "weekly"
+  | "daily"
+  | "monthly"
+  | "other"
+
+/** One limit window of a model group, as the CLI's `usage` command states it. */
+export interface AntigravityQuotaBucket {
+  id: string
+  kind: AntigravityWindowKind
+  /** The CLI's own word for the window, as given. */
+  window: string
+  label: string | null
+  /** 0–100; null for a disabled bucket. */
+  remaining_percent: number | null
+  /** Epoch seconds. */
+  resets_at: number | null
+  disabled: boolean
+}
+
+export interface AntigravityQuotaGroup {
+  name: string
+  description: string | null
+  /** The models the group's description names. */
+  models: string[]
+  buckets: AntigravityQuotaBucket[]
+}
+
+/** The newest ask of the Antigravity CLI (`agy usage --output-format json`). */
+export interface AntigravityQuotaRead {
+  state: AntigravityReadState
+  /** The CLI's own words for a state other than `ok`. */
+  message: string | null
+  /** Epoch seconds of the ask. */
+  checked_at: number
+  groups: AntigravityQuotaGroup[]
+  /** What the CLI printed when it couldn't be read. */
+  raw_lines: string[]
+  /** The exact command run. */
+  command: string
+  /** Antigravity is on in codeg's agent settings. */
+  agent_enabled?: boolean
+}
+
+export interface MistralPlanSettings {
+  /** The plan's included API credits per billing month, US dollars. */
+  monthly_credits_usd: number
+  /** Day of the month the credits renew (1–31). */
+  billing_day: number
+}
+
+export interface MistralModelSpend {
+  model: string
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  /** At Mistral's list prices; null for a model without a known price. */
+  cost_usd: number | null
+}
+
+/** The billing month's Mistral spend through Pi, estimated from Pi's logs
+ *  (`commands/plan_usage/mistral.rs`). */
+export interface MistralPlanRead {
+  settings: MistralPlanSettings
+  /** The user saved the settings (else the defaults). */
+  configured: boolean
+  /** Epoch seconds. */
+  period_start: number
+  resets_at: number
+  spent_usd: number
+  /** Null when the monthly credits are 0. */
+  used_percent: number | null
+  /** `ok` | `warning` (≥ 80% used) | `limited` (≥ 100%). */
+  status: string
+  models: MistralModelSpend[]
+  unpriced_tokens: number
+  calls: number
+  sessions: number
+  last_used_at: number | null
+  previous_period_calls: number
+  /** The day the price table was checked (YYYY-MM-DD). */
+  prices_as_of: string
+  console_url: string
+  checked_at: number
+}
+
 export interface ProviderUsageReport {
   grok: GrokUsageRead
+  /** Absent from a server that predates the Antigravity card. */
+  antigravity?: AntigravityQuotaRead
+  /** Absent from a server that predates the Mistral card. */
+  mistral?: MistralPlanRead
   unreported: UnreportedAgentUsage[]
 }
 

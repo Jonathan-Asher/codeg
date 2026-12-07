@@ -38,6 +38,11 @@
 //!   so only the Subscription usage page does it ([`providers`]); the newest
 //!   answer is kept here ([`observe_grok_snapshot`]) and rides every report,
 //!   which is how the status bar shows it too.
+//!
+//! * **Google Antigravity — asked of its CLI** ([`antigravity`]): `agy usage
+//!   --output-format json`, the CLI's own quota read, per model group.
+//! * **Mistral — estimated** ([`mistral`]): the billing month's Mistral calls
+//!   in Pi's own logs, at Mistral's list prices, against the plan's credits.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -972,7 +977,9 @@ pub async fn get_plan_usage(force: Option<bool>) -> Result<PlanUsageReport, AppC
     get_plan_usage_core(force.unwrap_or(false)).await
 }
 
+pub mod antigravity;
 pub(crate) mod grok;
+pub mod mistral;
 pub mod providers;
 
 #[cfg(test)]

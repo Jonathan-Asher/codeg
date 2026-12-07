@@ -6855,7 +6855,9 @@ pub(crate) fn pi_project_trust_launch_block(
 /// it would hand the caller an empty environment, which would point the
 /// browser-free sign-in at the default `~/.gemini` rather than the relocated
 /// `GEMINI_HOME` a session uses.
-async fn antigravity_runtime_env(db: &AppDatabase) -> Result<BTreeMap<String, String>, AcpError> {
+pub(crate) async fn antigravity_runtime_env(
+    db: &AppDatabase,
+) -> Result<BTreeMap<String, String>, AcpError> {
     let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
@@ -9772,6 +9774,13 @@ fn persist_agent_local_config_json(
     }
     if agent_type == AgentType::Cline {
         return persist_cline_local_config(config_patch_json);
+    }
+    if agent_type == AgentType::Antigravity {
+        // The CLI's own settings.json (AI credits, its permissions, …) is the
+        // CLI's: the panel keeps its choices in codeg's database and passes
+        // them at launch, and nothing merges into the CLI's file — least of
+        // all the env map with its keys.
+        return Ok(());
     }
     if agent_type == AgentType::KimiCode {
         // Kimi's config.toml is written exclusively through the dedicated

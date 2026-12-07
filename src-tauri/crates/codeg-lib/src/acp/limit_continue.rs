@@ -586,6 +586,11 @@ pub async fn resolve_reset(
             plan_usage::codex_blocking_reset(now_secs - STRUCTURED_MAX_AGE_SECS, now_secs).await,
             None,
         ),
+        // Google's quota: neither Claude's windows nor the Claude account
+        // pool say when it resets, so only Antigravity's own words can. A
+        // Claude reset here would send the continuation into a quota that is
+        // still spent.
+        AgentType::Antigravity => (None, None),
         _ => match usage_pool::pool_resume_at(now_secs, named_claude_window(text)).await {
             // Behind an account pool the message speaks for one account;
             // the pool knows when any of them can take the session again.

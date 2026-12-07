@@ -18,6 +18,7 @@ import type {
   RemoteControlInfo,
 } from "@/lib/types"
 import { ComposerStatusStrips } from "@/components/chat/composer-status-strips"
+import { AntigravityQuotaStrip } from "@/components/chat/antigravity-quota-strip"
 import { RemoteControlStrip } from "@/components/chat/remote-control-strip"
 import type {
   PendingPermission,
@@ -466,6 +467,12 @@ export function ConversationShell({
         sessionFailures={sessionFailures}
         onSessionFailureDismiss={onSessionFailureDismiss}
       />
+      {agentType === "antigravity" && (
+        <AntigravityQuotaStrip
+          agentType={agentType}
+          configOptions={configOptions}
+        />
+      )}
     </div>
   )
 }

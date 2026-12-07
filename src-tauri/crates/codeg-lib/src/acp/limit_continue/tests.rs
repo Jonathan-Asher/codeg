@@ -1243,3 +1243,24 @@ async fn sessions_the_pool_stopped_before_the_update_are_paused_once() {
     );
     assert_eq!(row(&db, fresh).await.limit_resume_state, None);
 }
+
+/// Google's quota: neither Claude's windows nor the account pool may set
+/// when an Antigravity session continues, only Antigravity's own words.
+#[tokio::test]
+async fn an_antigravity_limit_resets_only_when_its_own_words_say() {
+    let now = Utc::now();
+    assert!(
+        resolve_reset(AgentType::Antigravity, "Usage Limit Reached", now)
+            .await
+            .is_none()
+    );
+    assert!(matches!(
+        resolve_reset(
+            AgentType::Antigravity,
+            "5-hour limit reached \u{2219} resets 3pm",
+            now
+        )
+        .await,
+        Some((_, ResetSource::Text))
+    ));
+}
