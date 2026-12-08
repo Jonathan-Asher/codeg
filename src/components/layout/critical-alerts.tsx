@@ -336,9 +336,8 @@ export function CriticalAlerts() {
     <div
       data-critical-alerts
       aria-live="assertive"
-      // Below the window's 40px tab bar, never over it: the session's tab
-      // (opening it acknowledges the alert) has to stay reachable.
-      className="pointer-events-none fixed inset-x-0 top-12 z-[60] flex flex-col items-center gap-2 px-4"
+      // In the layout's alert stack, below the window's tab bar.
+      className="pointer-events-none flex w-full flex-col items-center gap-2"
     >
       {alerts.map((alert) => (
         <CriticalAlertBanner

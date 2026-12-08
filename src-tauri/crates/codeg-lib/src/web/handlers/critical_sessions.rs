@@ -10,6 +10,7 @@ use crate::acp::critical_watch::{
     set_conversation_critical_core, snooze_critical_session_core, CriticalAlertsSnapshot,
     CriticalSessionSettings,
 };
+use crate::acp::sign_in_watch::{dismiss_sign_in_alert_core, sign_in_alerts, SignInAlertsSnapshot};
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 
@@ -95,4 +96,25 @@ pub async fn update_critical_session_settings(
     save_critical_settings(&state.db.conn, params.settings)
         .await
         .map(Json)
+}
+
+// ── The sign-in alarm (`acp::sign_in_watch`), which shows along the same paths ──
+
+pub async fn get_sign_in_alerts() -> Result<Json<SignInAlertsSnapshot>, AppCommandError> {
+    Ok(Json(sign_in_alerts()))
+}
+
+#[derive(Deserialize)]
+pub struct DismissSignInAlertParams {
+    pub key: String,
+}
+
+pub async fn dismiss_sign_in_alert(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<DismissSignInAlertParams>,
+) -> Result<Json<SignInAlertsSnapshot>, AppCommandError> {
+    Ok(Json(dismiss_sign_in_alert_core(
+        &state.emitter,
+        &params.key,
+    )))
 }

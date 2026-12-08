@@ -7331,6 +7331,20 @@
       "saveFailed": "Impossible d'enregistrer : {message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude ne peut pas se connecter",
+    "titleExpiring": "La connexion de Claude expire bientôt",
+    "titlePool": "Un compte du pool est hors service",
+    "failedOne": "Claude ne peut pas se connecter sur {server} : 1 tour a échoué depuis {time}. Reconnectez-vous.",
+    "failedMany": "Claude ne peut pas se connecter sur {server} : {count} tours ont échoué depuis {time}. Reconnectez-vous.",
+    "signedOut": "Claude ne peut pas se connecter sur {server} : déconnecté depuis {time}. Reconnectez-vous.",
+    "expiring": "La connexion de Claude sur {server} expire vers le {date}. Renouvelez-la avant.",
+    "poolAccount": "Le compte {account} du pool de comptes sur {server} est hors service : sa connexion a échoué. Reconnectez-le.",
+    "signIn": "Se connecter",
+    "openPool": "Ouvrir le pool de comptes",
+    "dismiss": "Ignorer",
+    "reminder": "(rappel {count})"
+  },
   "BrowserSettings": {
     "title": "Navigateur intégré",
     "description": "Les pages web ouvertes depuis les conversations, les résultats d’outils et le terminal peuvent s’afficher comme onglets à côté de vos fichiers, sans quitter l’application.",

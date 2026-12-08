@@ -266,6 +266,7 @@ import type {
   LimitContinueSettings,
   ClaudePlanSettings,
   CriticalAlertsSnapshot,
+  SignInAlertsSnapshot,
   CriticalSessionSettings,
   TalkSettings,
   PendingItemsSnapshot,
@@ -2613,6 +2614,19 @@ export async function snoozeCriticalSession(
     conversationId,
     minutes,
   })
+}
+
+/** The sign-in alarm's alerts on show, for a client that just connected
+ *  (live changes arrive as `SIGN_IN_ALERTS_EVENT`). */
+export async function getSignInAlerts(): Promise<SignInAlertsSnapshot> {
+  return getTransport().call("get_sign_in_alerts")
+}
+
+/** Hide a sign-in alert's banner until its next reminder. */
+export async function dismissSignInAlert(
+  key: string
+): Promise<SignInAlertsSnapshot> {
+  return getTransport().call("dismiss_sign_in_alert", { key })
 }
 
 export async function getCriticalSessionSettings(): Promise<CriticalSessionSettings> {

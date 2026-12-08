@@ -141,6 +141,18 @@ impl ClaudeCli {
         }
     }
 
+    /// A variable of the environment the CLI runs with: the launch's own,
+    /// else codeg's, which the CLI inherits. Empty reads as unset.
+    pub(crate) fn env_value(&self, key: &str) -> Option<String> {
+        self.env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(key).ok())
+            .filter(|v| !v.trim().is_empty())
+    }
+
     fn args(&self, args: &[&str]) -> Vec<String> {
         self.prefix
             .iter()

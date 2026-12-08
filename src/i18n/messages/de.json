@@ -7331,6 +7331,20 @@
       "saveFailed": "Speichern fehlgeschlagen: {message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude kann sich nicht anmelden",
+    "titleExpiring": "Claudes Anmeldung läuft bald ab",
+    "titlePool": "Ein Pool-Konto ist ausgefallen",
+    "failedOne": "Claude kann sich auf {server} nicht anmelden: seit {time} ist 1 Runde fehlgeschlagen. Melde dich erneut an.",
+    "failedMany": "Claude kann sich auf {server} nicht anmelden: seit {time} sind {count} Runden fehlgeschlagen. Melde dich erneut an.",
+    "signedOut": "Claude kann sich auf {server} nicht anmelden: seit {time} abgemeldet. Melde dich erneut an.",
+    "expiring": "Claudes Anmeldung auf {server} läuft um den {date} ab. Erneuere sie vorher.",
+    "poolAccount": "Das Pool-Konto {account} auf {server} ist ausgefallen: seine Anmeldung ist fehlgeschlagen. Melde es erneut an.",
+    "signIn": "Anmelden",
+    "openPool": "Konten-Pool öffnen",
+    "dismiss": "Verwerfen",
+    "reminder": "({count}. Erinnerung)"
+  },
   "BrowserSettings": {
     "title": "Integrierter Browser",
     "description": "Webseiten aus Unterhaltungen, Werkzeugergebnissen und dem Terminal können als Tabs neben deinen Dateien erscheinen, ohne die App zu verlassen.",

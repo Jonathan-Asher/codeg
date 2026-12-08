@@ -922,6 +922,16 @@ async fn async_main(
         state.emitter.clone(),
     ));
 
+    // Alarm when Claude Code can't sign in here, and when a pool account
+    // drops out (mirrors lib.rs setup).
+    tokio::spawn(codeg_lib::acp::sign_in_watch::sign_in_watch_task(
+        state.acp_event_bus.clone(),
+        state.connection_manager.clone_ref(),
+        state.db.conn.clone(),
+        state.emitter.clone(),
+        state.data_dir.clone(),
+    ));
+
     // A Talk left on with no client reporting it goes off after 15 minutes
     // (mirrors lib.rs setup).
     tokio::spawn(codeg_lib::talk::idle::talk_idle_task(

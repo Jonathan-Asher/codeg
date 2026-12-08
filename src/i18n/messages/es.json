@@ -7331,6 +7331,20 @@
       "saveFailed": "No se pudo guardar: {message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude no puede iniciar sesión",
+    "titleExpiring": "La sesión de Claude caduca pronto",
+    "titlePool": "Una cuenta del grupo dejó de funcionar",
+    "failedOne": "Claude no puede iniciar sesión en {server}: 1 turno ha fallado desde {time}. Vuelve a iniciar sesión.",
+    "failedMany": "Claude no puede iniciar sesión en {server}: {count} turnos han fallado desde {time}. Vuelve a iniciar sesión.",
+    "signedOut": "Claude no puede iniciar sesión en {server}: sin sesión desde {time}. Vuelve a iniciar sesión.",
+    "expiring": "La sesión de Claude en {server} caduca hacia el {date}. Renuévala antes.",
+    "poolAccount": "La cuenta {account} del grupo de cuentas en {server} dejó de funcionar: falló su inicio de sesión. Vuelve a iniciar sesión con ella.",
+    "signIn": "Iniciar sesión",
+    "openPool": "Abrir grupo de cuentas",
+    "dismiss": "Descartar",
+    "reminder": "(recordatorio {count})"
+  },
   "BrowserSettings": {
     "title": "Navegador integrado",
     "description": "Las páginas web abiertas desde conversaciones, resultados de herramientas y la terminal pueden mostrarse como pestañas junto a tus archivos, sin salir de la aplicación.",

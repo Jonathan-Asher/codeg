@@ -19,7 +19,7 @@ use crate::models::agent::AgentType;
 /// The CLI with the environment a Claude Code session launches with. Claude
 /// Code switched off in settings still has a sign-in, so that case falls back
 /// to the stored settings alone.
-async fn claude_cli(db: &AppDatabase, data_dir: &Path) -> Result<ClaudeCli, AcpError> {
+pub(crate) async fn claude_cli(db: &AppDatabase, data_dir: &Path) -> Result<ClaudeCli, AcpError> {
     let runtime_env = match crate::commands::acp::build_session_runtime_env(
         db,
         AgentType::ClaudeCode,
@@ -66,14 +66,24 @@ pub(crate) async fn claude_auth_login_start_core(
     claude_auth::login_start(&cli, console).await
 }
 
-/// Type the code the consent page showed into the pending sign-in.
+/// Type the code the consent page showed into the pending sign-in. A sign-in
+/// that worked is checked at once, so the sign-in alarm
+/// (`acp::sign_in_watch`) clears without waiting for a turn.
 pub(crate) async fn claude_auth_login_finish_core(handle: String, code: String) -> LoginOutcome {
-    claude_auth::login_finish(handle.trim(), &code).await
+    let outcome = claude_auth::login_finish(handle.trim(), &code).await;
+    if outcome.ok {
+        crate::acp::sign_in_watch::request_check();
+    }
+    outcome
 }
 
 /// Where a pending sign-in stands.
 pub(crate) async fn claude_auth_login_state_core(handle: String) -> LoginState {
-    claude_auth::login_state(handle.trim()).await
+    let state = claude_auth::login_state(handle.trim()).await;
+    if state == LoginState::Succeeded {
+        crate::acp::sign_in_watch::request_check();
+    }
+    state
 }
 
 /// Abandon a pending sign-in.
@@ -87,7 +97,9 @@ pub(crate) async fn claude_auth_logout_core(
     data_dir: &Path,
 ) -> Result<(), AcpError> {
     let cli = claude_cli(db, data_dir).await?;
-    claude_auth::logout(&cli).await
+    claude_auth::logout(&cli).await?;
+    crate::acp::sign_in_watch::request_check();
+    Ok(())
 }
 
 #[cfg(feature = "tauri-runtime")]

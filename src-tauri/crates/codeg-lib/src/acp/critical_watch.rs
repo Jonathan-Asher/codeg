@@ -1015,6 +1015,12 @@ fn mutate_and_publish(
 
 // ── API ──
 
+/// The settings in effect (the alert tone, "also send to chat channel"), for
+/// the other alerts that go out along these paths (`acp::sign_in_watch`).
+pub fn current_settings() -> CriticalSessionSettings {
+    with_registry(|r| r.settings)
+}
+
 /// The alerts waiting for an acknowledgement, for a client that just
 /// connected (events fired before it connected are gone).
 pub fn critical_alerts() -> CriticalAlertsSnapshot {
@@ -1156,7 +1162,7 @@ pub fn last_line(reply: &str) -> Option<LastLine> {
     Some(LastLine { text, asks })
 }
 
-async fn channel_lang(db: &DatabaseConnection) -> Lang {
+pub(crate) async fn channel_lang(db: &DatabaseConnection) -> Lang {
     app_metadata_service::get_value(db, MESSAGE_LANGUAGE_KEY)
         .await
         .ok()

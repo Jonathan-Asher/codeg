@@ -7331,6 +7331,20 @@
       "saveFailed": "无法保存：{message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude 无法登录",
+    "titleExpiring": "Claude 的登录即将过期",
+    "titlePool": "账号池中有账号掉线",
+    "failedOne": "Claude 无法在 {server} 上登录：自 {time} 起已有 1 个回合失败。请重新登录。",
+    "failedMany": "Claude 无法在 {server} 上登录：自 {time} 起已有 {count} 个回合失败。请重新登录。",
+    "signedOut": "Claude 无法在 {server} 上登录：自 {time} 起处于未登录状态。请重新登录。",
+    "expiring": "Claude 在 {server} 上的登录将于 {date} 前后过期。请在此之前续期。",
+    "poolAccount": "{server} 上的账号池账号 {account} 已掉线：登录失败。请重新登录该账号。",
+    "signIn": "登录",
+    "openPool": "打开账号池",
+    "dismiss": "忽略",
+    "reminder": "（第 {count} 次提醒）"
+  },
   "BrowserSettings": {
     "title": "内置浏览器",
     "description": "从会话、工具结果和终端打开的网页可以作为标签页显示在文件旁边，而不必离开应用。",

@@ -7331,6 +7331,20 @@
       "saveFailed": "Não foi possível salvar: {message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "O Claude não consegue entrar",
+    "titleExpiring": "O login do Claude expira em breve",
+    "titlePool": "Uma conta do pool parou de funcionar",
+    "failedOne": "O Claude não consegue entrar em {server}: 1 turno falhou desde {time}. Entre novamente.",
+    "failedMany": "O Claude não consegue entrar em {server}: {count} turnos falharam desde {time}. Entre novamente.",
+    "signedOut": "O Claude não consegue entrar em {server}: sem login desde {time}. Entre novamente.",
+    "expiring": "O login do Claude em {server} expira por volta de {date}. Renove antes disso.",
+    "poolAccount": "A conta {account} do pool de contas em {server} parou de funcionar: o login dela falhou. Entre nela novamente.",
+    "signIn": "Entrar",
+    "openPool": "Abrir pool de contas",
+    "dismiss": "Dispensar",
+    "reminder": "(lembrete {count})"
+  },
   "BrowserSettings": {
     "title": "Navegador integrado",
     "description": "Páginas web abertas a partir de conversas, resultados de ferramentas e do terminal podem aparecer como abas ao lado dos seus arquivos, sem sair do aplicativo.",

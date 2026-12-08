@@ -124,6 +124,7 @@ import { AppToaster } from "@/components/ui/app-toaster"
 import { WorkspaceTransfersToasts } from "@/components/layout/workspace-transfers"
 import { AutoResumeToasts } from "@/components/layout/auto-resume-toasts"
 import { CriticalAlerts } from "@/components/layout/critical-alerts"
+import { SignInAlerts } from "@/components/layout/sign-in-alerts"
 import { PendingItemsBridge } from "@/components/layout/pending-items-bridge"
 import { TalkVoiceProvider } from "@/contexts/talk-voice-context"
 import { ShownSessionPresence } from "@/components/workspace/shown-session-presence"
@@ -1582,11 +1583,22 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
       <AppErrorBoundary scope="auto-resume-toasts" variant="silent">
         <AutoResumeToasts />
       </AppErrorBoundary>
-      {/* Critical sessions that sat idle or went silent: banner, system
-          notification and tone (the backend decides when). */}
-      <AppErrorBoundary scope="critical-alerts" variant="silent">
-        <CriticalAlerts />
-      </AppErrorBoundary>
+      {/* One stack of alert banners, below the window's 40px tab bar and
+          never over it: the session's tab (opening it acknowledges its
+          alert) has to stay reachable. The server's sign-in alarm first,
+          then critical sessions that sat idle or went silent. Banner,
+          system notification and tone; the backend decides when. */}
+      <div
+        data-top-alerts
+        className="pointer-events-none fixed inset-x-0 top-12 z-[60] flex flex-col items-center gap-2 px-4"
+      >
+        <AppErrorBoundary scope="sign-in-alerts" variant="silent">
+          <SignInAlerts />
+        </AppErrorBoundary>
+        <AppErrorBoundary scope="critical-alerts" variant="silent">
+          <CriticalAlerts />
+        </AppErrorBoundary>
+      </div>
       {/* What waits on the user: the "Waiting for you" list and the
           reminders' notifications (the backend decides when). */}
       <AppErrorBoundary scope="pending-items" variant="silent">
