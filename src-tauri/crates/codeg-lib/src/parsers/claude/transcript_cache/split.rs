@@ -348,7 +348,8 @@ fn first_unsettled_launch(acc: &ClaudeRecordAccumulator, live: &[UnifiedMessage]
 ///
 /// A cut is a typed prompt — a user message that is not only tool results,
 /// which starts a turn whatever came before it — with an assistant message
-/// after it, and no message before it ending later than it does.
+/// after it, no message before it ending later than it does, and no tool id
+/// on both sides of it (a call and its result, or a repeated id).
 pub(super) fn next_cut(
     acc: &ClaudeRecordAccumulator,
     split: &Split,
@@ -371,6 +372,28 @@ pub(super) fn next_cut(
         .iter()
         .rposition(|m| matches!(m.role, MessageRole::Assistant))?;
     let unsettled = first_unsettled_launch(acc, live);
+    // Where each tool id appears last; a cut must come after the last
+    // appearance of every id that appears before it.
+    fn tool_id(b: &ContentBlock) -> Option<&str> {
+        match b {
+            ContentBlock::ToolUse {
+                tool_use_id: Some(id),
+                ..
+            }
+            | ContentBlock::ToolResult {
+                tool_use_id: Some(id),
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        }
+    }
+    let mut last_seen: HashMap<&str, usize> = HashMap::new();
+    for (i, m) in live.iter().enumerate() {
+        for id in m.content.iter().filter_map(tool_id) {
+            last_seen.insert(id, i);
+        }
+    }
+    let mut reach = 0usize;
     let mut bound = split.marker_bound;
     let mut before = 0usize;
     let mut latest: Option<Cut> = None;
@@ -379,6 +402,7 @@ pub(super) fn next_cut(
         let left = total - before;
         if i > 0
             && i <= last_assistant
+            && reach < i
             && left >= live_min
             && starts[i]
             && matches!(m.role, MessageRole::User)
@@ -397,6 +421,9 @@ pub(super) fn next_cut(
         }
         if starts[i] {
             before += 1;
+        }
+        for id in m.content.iter().filter_map(tool_id) {
+            reach = reach.max(last_seen.get(id).copied().unwrap_or(i));
         }
         let end = end_of(m);
         bound = Some(bound.map_or(end, |b| b.max(end)));
