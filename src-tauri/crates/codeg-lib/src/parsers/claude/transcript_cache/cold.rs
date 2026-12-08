@@ -20,8 +20,9 @@ use crate::models::{ContentBlock, MessageTurn};
 
 /// Turns per chunk.
 const CHUNK_TURNS: usize = 200;
-/// zstd's default level: about as fast as reading the JSON back.
-const LEVEL: i32 = 3;
+/// zstd's fastest level: a whole parse compresses most of a long detail at
+/// once, and repetitive tool output compresses well even so.
+const LEVEL: i32 = 1;
 
 struct Chunk {
     /// Index of the chunk's first turn.

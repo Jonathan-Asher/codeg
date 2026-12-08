@@ -5,10 +5,11 @@
 //!   * [`DbSessionInfoLookup`] — the production [`SessionInfoAccess`] impl the
 //!     delegation listener calls to resolve a referenced session
 //!     (`codeg://session/<id>`) into metadata + token stats and, on demand, a
-//!     bounded compacted view of its recent messages. It reuses
-//!     [`get_folder_conversation_core`] (which reads the conversation row, uses
-//!     its bound `external_id` + `agent_type` to pick the right parser, and parses
-//!     the on-disk transcript off the runtime via `spawn_blocking`).
+//!     bounded compacted view of its recent messages. It reads the conversation
+//!     through [`load_folder_conversation`] (which reads the conversation row,
+//!     uses its bound `external_id` + `agent_type` to pick the right parser, and
+//!     reads the on-disk transcript off the runtime via `spawn_blocking`, through
+//!     the transcript cache), asking for the content of the recent turns only.
 //!   * The `session_info.enabled` settings knob (**default true**) — read at MCP
 //!     injection time via [`SessionInfoRuntimeConfig`]. Persist + apply + broadcast
 //!     follows the exact shape of the ask-question / feedback toggles.
@@ -25,11 +26,12 @@ use crate::acp::session_info::{
     SessionMessages, MAX_SESSION_MESSAGES,
 };
 use crate::app_error::AppCommandError;
-use crate::commands::conversations::get_folder_conversation_core;
+use crate::commands::conversations::{load_folder_conversation, ContentNeed};
 use crate::db::service::{app_metadata_service, conversation_service, folder_service};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
+use crate::parsers::CacheUse;
 use crate::web::event_bridge::{emit_event, EventEmitter, SESSION_INFO_SETTINGS_CHANGED_EVENT};
 
 /// Upper bound on a single compacted turn's text. Keeps one chatty turn from
@@ -55,7 +57,7 @@ const MAX_TOOL_NAME_CHARS: usize = 64;
 ///
 /// NOTE: this bounds the *response latency*, not the underlying work — the parse
 /// runs on tokio's blocking pool (`spawn_blocking` inside
-/// `get_folder_conversation_core`), which cannot be canceled, so a timed-out parse
+/// `load_folder_conversation`), which cannot be canceled, so a timed-out parse
 /// keeps running to completion in the background. [`MAX_CONCURRENT_PARSES`] is what
 /// actually protects the blocking pool from a flood of large-session reads.
 const PARSE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -74,7 +76,7 @@ const MAX_CONCURRENT_PARSES: usize = 4;
 /// transcript parses. Construct via [`DbSessionInfoLookup::new`].
 pub struct DbSessionInfoLookup {
     pub db: Arc<AppDatabase>,
-    /// Limits concurrent `get_folder_conversation_core` parses (see
+    /// Limits concurrent `load_folder_conversation` parses (see
     /// [`MAX_CONCURRENT_PARSES`]).
     parse_limit: Arc<tokio::sync::Semaphore>,
 }
@@ -134,34 +136,45 @@ impl SessionInfoAccess for DbSessionInfoLookup {
         }
         let max = max_messages.min(MAX_SESSION_MESSAGES);
 
-        // Parse the transcript off the hot path, gated by `parse_limit` and bounded
+        // Read the transcript off the hot path, gated by `parse_limit` and bounded
         // by PARSE_TIMEOUT (see `bounded_parse`). A busy / timeout / parse error all
         // degrade to metadata-only with an explanatory note rather than failing the
-        // whole tool call.
+        // whole tool call. Only the last `max` turns' content is read: through
+        // the transcript cache, a long session costs what changed since it was
+        // last read, not its whole length.
         let conn_owned = self.db.conn.clone();
-        let parse =
-            async move { get_folder_conversation_core(&conn_owned, session_id).await };
+        let need = ContentNeed::Window {
+            req: Some(crate::commands::turn_window::TurnWindowReq::Tail(
+                max as usize,
+            )),
+            in_flight_since: None,
+        };
+        let parse = async move {
+            load_folder_conversation(&conn_owned, session_id, need, CacheUse::Fill).await
+        };
         match bounded_parse(self.parse_limit.clone(), PARSE_TIMEOUT, parse).await {
-            ParseSlot::Ready(Ok((detail, parsed_title))) => {
+            ParseSlot::Ready(Ok(loaded)) => {
                 if info.title.is_none() {
-                    info.title = parsed_title.filter(|t| !t.trim().is_empty());
+                    info.title = loaded.parsed_title().filter(|t| !t.trim().is_empty());
                 }
-                // get_folder_conversation_core sets summary.message_count to the
-                // parsed turn count — more accurate than the stored row.
-                info.message_count = Some(detail.summary.message_count);
+                // The load sets summary.message_count to the parsed turn count —
+                // more accurate than the stored row.
+                info.message_count = Some(loaded.summary().message_count);
                 // The parse names the model of the newest reply (see
                 // `crate::session_model`); the row can lag it until the next
                 // detail read writes it back.
-                if let Some(model) = detail
-                    .summary
+                if let Some(model) = loaded
+                    .summary()
                     .model
                     .clone()
                     .filter(|m| !m.trim().is_empty())
                 {
                     info.model = Some(model);
                 }
-                info.stats = detail.session_stats;
-                info.messages = Some(compact_turns(&detail.turns, max));
+                info.stats = loaded.session_stats();
+                // Every turn, the older ones without content: the walk stops
+                // within the last `max`.
+                info.messages = Some(compact_turns(loaded.all_turns(), max));
             }
             ParseSlot::Ready(Err(_)) => {
                 info.note = Some(

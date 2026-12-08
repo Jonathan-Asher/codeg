@@ -1674,8 +1674,19 @@ impl LoadedFolderConversation {
         self.parsed.is_some()
     }
 
-    fn parsed_title(&self) -> Option<String> {
+    pub(crate) fn parsed_title(&self) -> Option<String> {
         self.parsed.as_ref().and_then(|d| d.summary.title.clone())
+    }
+
+    /// The row, patched the way the detail reports it (followed external id,
+    /// turn count, transcript model).
+    pub(crate) fn summary(&self) -> &DbConversationSummary {
+        &self.summary
+    }
+
+    /// The transcript's session totals.
+    pub(crate) fn session_stats(&self) -> Option<crate::models::SessionStats> {
+        self.parsed.as_ref().and_then(|d| d.session_stats.clone())
     }
 
     fn into_detail(self, shaped: ShapedTurns) -> DbConversationDetail {
@@ -1837,6 +1848,129 @@ pub(crate) async fn get_folder_conversation_with_text(
     Ok((loaded.into_detail(shaped), parsed_title))
 }
 
+/// [`get_folder_conversation_core`] without any turn's content: every turn's
+/// id, role, times, usage and model, the summary and the session stats. What
+/// the usage dashboard derives its facts from; a cached transcript is read
+/// without copying or decompressing a single block.
+pub(crate) async fn get_folder_conversation_stubs_core(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    cache: CacheUse,
+) -> Result<DbConversationDetail, AppCommandError> {
+    let loaded =
+        load_folder_conversation(conn, conversation_id, ContentNeed::Nothing, cache).await?;
+    let turns = loaded
+        .all_turns()
+        .iter()
+        .map(|t| MessageTurn {
+            id: t.id.clone(),
+            role: t.role.clone(),
+            blocks: Vec::new(),
+            timestamp: t.timestamp,
+            usage: t.usage.clone(),
+            duration_ms: t.duration_ms,
+            model: t.model.clone(),
+            completed_at: t.completed_at,
+            agent_message_id: t.agent_message_id.clone(),
+            spoken: t.spoken,
+            rewind_block: t.rewind_block.clone(),
+        })
+        .collect();
+    Ok(loaded.into_detail(ShapedTurns {
+        turns,
+        in_flight_user_turn_id: None,
+        window: None,
+    }))
+}
+
+/// Where a reader of a conversation's turns left off: how many turns it had
+/// read, and the fingerprint of their roles and times
+/// ([`turn_window::prefix_fingerprint`](crate::commands::turn_window::prefix_fingerprint)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TurnCursor {
+    pub turns: usize,
+    pub prefix_hash: String,
+}
+
+/// The turns of a conversation a reader has not read yet
+/// ([`get_folder_conversation_turns_since`]).
+#[derive(Debug)]
+#[allow(dead_code)] // Read by the history indexer once it adopts it.
+pub(crate) struct TurnsSince {
+    /// Index of `turns[0]` in the conversation. The turns before it are ones
+    /// the reader read, the same roles at the same times; only their content
+    /// may have been filled in since (a background task's card settling,
+    /// sub-agent spend). 0 when the reader starts over.
+    pub from: usize,
+    /// The turns from `from` on, with their content.
+    pub turns: Vec<MessageTurn>,
+    /// Where to continue next time.
+    pub cursor: TurnCursor,
+    /// Whether a transcript was found to read them from.
+    pub transcript_found: bool,
+}
+
+/// Whether the first `read` of `turns` are what a cursor saw: same count at
+/// least, same roles and times (`prefix` is their fingerprint).
+fn cursor_holds(turns: &[MessageTurn], read: usize, prefix: u64) -> bool {
+    read <= turns.len()
+        && u64::from_str_radix(
+            &crate::commands::turn_window::prefix_fingerprint(&turns[..read]),
+            16,
+        )
+        .ok()
+            == Some(prefix)
+}
+
+/// The turns of a conversation added since `cursor`, with the `overlap`
+/// turns before them (a running turn may still be changing those), read
+/// through the transcript cache: for a cached transcript only those turns
+/// are copied and none of the older ones decompressed. Every turn when there
+/// is no cursor, or when the turns it covers are no longer the
+/// conversation's first ones (a rewind, a rewritten transcript).
+///
+/// For background readers that index what conversations say (the
+/// personal-agent history, message search): keep the cursor, and index only
+/// from `from` on instead of reading every transcript whole each time it
+/// changes.
+#[allow(dead_code)] // Not called yet: the history indexer is to adopt it.
+pub(crate) async fn get_folder_conversation_turns_since(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    cursor: Option<&TurnCursor>,
+    overlap: usize,
+    cache: CacheUse,
+) -> Result<TurnsSince, AppCommandError> {
+    let need = cursor
+        .and_then(|c| {
+            u64::from_str_radix(&c.prefix_hash, 16)
+                .ok()
+                .map(|prefix| ContentNeed::Since {
+                    turns: c.turns,
+                    prefix,
+                    overlap,
+                })
+        })
+        .unwrap_or(ContentNeed::All);
+    let loaded = load_folder_conversation(conn, conversation_id, need, cache).await?;
+    let all = loaded.all_turns();
+    let from = need.content_from(all);
+    let mut turns = all[from..].to_vec();
+    if let Some(index) = DelegationIndex::new(all, &loaded.children) {
+        index.apply(&mut turns);
+    }
+    inject_tool_approvals(&mut turns, &loaded.approvals);
+    Ok(TurnsSince {
+        from,
+        turns,
+        cursor: TurnCursor {
+            turns: all.len(),
+            prefix_hash: crate::commands::turn_window::prefix_fingerprint(all),
+        },
+        transcript_found: loaded.has_transcript(),
+    })
+}
+
 /// Which turns' content a detail read uses, decided over the whole turn list
 /// (see [`Need`]). The parse it is handed to runs on the blocking pool, so it
 /// is plain data rather than a closure.
@@ -1853,6 +1987,17 @@ pub(crate) enum ContentNeed {
     },
     /// One page of older history ([`get_folder_conversation_turns_core`]).
     Page { before_index: usize, limit: usize },
+    /// No turn's content: ids, roles, times, usage and model only (the usage
+    /// dashboard's facts).
+    Nothing,
+    /// The turns after a reader's [`TurnCursor`], `overlap` turns earlier,
+    /// when the turns it covers are still the first ones; every turn
+    /// otherwise ([`get_folder_conversation_turns_since`]).
+    Since {
+        turns: usize,
+        prefix: u64,
+        overlap: usize,
+    },
 }
 
 impl ContentNeed {
@@ -1860,6 +2005,18 @@ impl ContentNeed {
         use crate::commands::turn_window;
         match *self {
             ContentNeed::All => 0,
+            ContentNeed::Nothing => turns.len(),
+            ContentNeed::Since {
+                turns: read,
+                prefix,
+                overlap,
+            } => {
+                if cursor_holds(turns, read, prefix) {
+                    read.saturating_sub(overlap)
+                } else {
+                    0
+                }
+            }
             ContentNeed::Window {
                 req,
                 in_flight_since,
@@ -6356,6 +6513,187 @@ mod tests {
             .await
             .expect("read by session id");
         assert_eq!(by_id.turns.len(), 2);
+    }
+
+    /// A Claude transcript of `rounds` prompt/reply rounds (the reply spends
+    /// tokens), from round `first` on: the lines and the round's timestamps.
+    fn claude_rounds(first: usize, rounds: usize) -> Vec<String> {
+        (first..first + rounds)
+            .flat_map(|i| {
+                [
+                    serde_json::json!({"type": "user", "timestamp": format!("2026-10-14T{:02}:{:02}:00.000Z", 1 + i / 60, i % 60),
+                        "uuid": format!("u{i}"), "cwd": "/tmp/codeg-since-proj",
+                        "message": {"role": "user", "content": [{"type": "text", "text": format!("question {i}")}]}})
+                    .to_string(),
+                    serde_json::json!({"type": "assistant", "timestamp": format!("2026-10-14T{:02}:{:02}:30.000Z", 1 + i / 60, i % 60),
+                        "uuid": format!("a{i}"), "parentUuid": format!("u{i}"),
+                        "message": {"id": format!("msg_{i}"), "role": "assistant", "model": "claude-opus-5",
+                            "content": [{"type": "text", "text": format!("answer {i}")}],
+                            "usage": {"input_tokens": 10 + i, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}})
+                    .to_string(),
+                ]
+            })
+            .collect()
+    }
+
+    /// A conversation bound to a Claude transcript in a temporary config dir:
+    /// `(dir, transcript path, db, conversation id)`.
+    async fn claude_conversation(
+        lines: &[String],
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        crate::db::AppDatabase,
+        i32,
+    ) {
+        let config_dir = tempfile::tempdir().expect("tempdir");
+        let project = config_dir.path().join("projects").join("-since-proj");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let session_id = "4d2c1b0a-9e8f-4a7b-8c6d-5e4f3a2b1c0d";
+        let path = project.join(format!("{session_id}.jsonl"));
+        std::fs::write(&path, lines.join("\n") + "\n").expect("write transcript");
+        let db = fresh_in_memory_db().await;
+        save_agent_env_json(
+            &db,
+            AgentType::ClaudeCode,
+            &serde_json::json!({ "CLAUDE_CONFIG_DIR": config_dir.path() }).to_string(),
+        )
+        .await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-since-proj").await;
+        let conversation_id = create_conversation_core(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("since".into()),
+        )
+        .await
+        .expect("create conversation");
+        conversation_service::bind_external_id(&db.conn, conversation_id, session_id, &[])
+            .await
+            .expect("bind session");
+        (config_dir, path, db, conversation_id)
+    }
+
+    fn append_lines(path: &std::path::Path, lines: &[String]) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open transcript");
+        f.write_all((lines.join("\n") + "\n").as_bytes())
+            .expect("append");
+        drop(f);
+        // A second later, so a coarse mtime cannot hide the write.
+        let meta = std::fs::metadata(path).expect("stat");
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open");
+        f.set_modified(meta.modified().expect("mtime") + std::time::Duration::from_secs(1))
+            .expect("touch");
+    }
+
+    /// A reader with a cursor gets only the turns added since (and the
+    /// overlap before them); one whose turns were rewritten starts over.
+    #[tokio::test]
+    async fn turns_since_a_cursor_are_only_the_new_ones() {
+        let (dir, path, db, id) = claude_conversation(&claude_rounds(0, 10)).await;
+        let first = get_folder_conversation_turns_since(&db.conn, id, None, 1, CacheUse::Fill)
+            .await
+            .expect("first read");
+        assert_eq!(first.from, 0);
+        assert_eq!(first.turns.len(), 20);
+        assert!(first.transcript_found);
+
+        append_lines(&path, &claude_rounds(10, 3));
+        let next = get_folder_conversation_turns_since(
+            &db.conn,
+            id,
+            Some(&first.cursor),
+            1,
+            CacheUse::Fill,
+        )
+        .await
+        .expect("second read");
+        assert_eq!(next.from, 19);
+        assert_eq!(next.turns.len(), 26 - 19);
+        let (whole, _) = get_folder_conversation_core(&db.conn, id)
+            .await
+            .expect("whole");
+        assert_eq!(
+            serde_json::to_value(&next.turns).unwrap(),
+            serde_json::to_value(&whole.turns[19..]).unwrap()
+        );
+        assert_eq!(next.cursor.turns, 26);
+
+        // The same transcript with its first answer written at another time:
+        // the cursor no longer holds, everything is read again.
+        let mut rewritten = claude_rounds(0, 13);
+        rewritten[1] = rewritten[1].replace("01:00:30.000Z", "01:00:31.000Z");
+        std::fs::write(&path, rewritten.join("\n") + "\n").expect("rewrite");
+        append_lines(&path, &[]);
+        let again = get_folder_conversation_turns_since(
+            &db.conn,
+            id,
+            Some(&next.cursor),
+            1,
+            CacheUse::Fill,
+        )
+        .await
+        .expect("third read");
+        assert_eq!(again.from, 0);
+        assert_eq!(again.turns.len(), 26);
+        crate::parsers::detail_cache::DetailCache::global().forget_under(dir.path());
+    }
+
+    /// The usage facts read from the turns without their content are the
+    /// facts the whole detail gives.
+    #[tokio::test]
+    async fn usage_facts_need_no_turn_content() {
+        let (dir, _path, db, id) = claude_conversation(&claude_rounds(0, 12)).await;
+        let (whole, _) = get_folder_conversation_core(&db.conn, id)
+            .await
+            .expect("whole");
+        let stubs = get_folder_conversation_stubs_core(&db.conn, id, CacheUse::Fill)
+            .await
+            .expect("stubs");
+        assert!(stubs.turns.iter().all(|t| t.blocks.is_empty()));
+        assert_eq!(stubs.turns.len(), whole.turns.len());
+        let at = chrono::Utc::now();
+        let facts = |d: &DbConversationDetail| {
+            crate::commands::token_usage::facts_from_detail(d, at)
+                .into_iter()
+                .map(|f| (f.turn_key, f.occurred_at, f.model, f.input_tokens))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(facts(&stubs), facts(&whole));
+        assert_eq!(facts(&whole).len(), 12);
+        crate::parsers::detail_cache::DetailCache::global().forget_under(dir.path());
+    }
+
+    /// `get_session_info` reads the recent turns of a session and counts all
+    /// of them.
+    #[tokio::test]
+    async fn session_info_reads_the_recent_turns() {
+        use crate::acp::session_info::SessionInfoAccess;
+        let (dir, _path, db, id) = claude_conversation(&claude_rounds(0, 30)).await;
+        let lookup = crate::commands::session_info::DbSessionInfoLookup::new(std::sync::Arc::new(
+            crate::db::AppDatabase {
+                conn: db.conn.clone(),
+            },
+        ));
+        let info = lookup.resolve(id, 4).await;
+        assert!(info.found);
+        assert_eq!(info.message_count, Some(60));
+        let messages = info.messages.expect("messages");
+        assert_eq!(messages.total, 60);
+        assert_eq!(messages.included, 4);
+        let texts: Vec<&str> = messages.items.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["question 28", "answer 28", "question 29", "answer 29"]
+        );
+        crate::parsers::detail_cache::DetailCache::global().forget_under(dir.path());
     }
 
     /// A reopened conversation gets back the approvals its live run showed:

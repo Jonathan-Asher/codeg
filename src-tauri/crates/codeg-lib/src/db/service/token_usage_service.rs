@@ -391,6 +391,142 @@ pub async fn replace_conversation_facts(
     Ok((turn_count, total_tokens))
 }
 
+/// What a fact row says, to tell a fact already counted from a new one.
+#[derive(PartialEq, Eq, Hash)]
+struct FactKey {
+    turn_key: String,
+    occurred_at: DateTime<Utc>,
+    model: Option<String>,
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_creation_tokens: i64,
+    cache_read_tokens: i64,
+    duration_ms: i64,
+}
+
+impl FactKey {
+    fn of_fact(f: &UsageFact) -> Self {
+        Self {
+            turn_key: f.turn_key.clone(),
+            occurred_at: f.occurred_at,
+            model: f.model.clone(),
+            input_tokens: f.input_tokens,
+            output_tokens: f.output_tokens,
+            cache_creation_tokens: f.cache_creation_tokens,
+            cache_read_tokens: f.cache_read_tokens,
+            duration_ms: f.duration_ms,
+        }
+    }
+
+    fn of_row(r: token_usage_turn::Model) -> Self {
+        Self {
+            turn_key: r.turn_key,
+            occurred_at: r.occurred_at,
+            model: r.model,
+            input_tokens: r.input_tokens,
+            output_tokens: r.output_tokens,
+            cache_creation_tokens: r.cache_creation_tokens,
+            cache_read_tokens: r.cache_read_tokens,
+            duration_ms: r.duration_ms,
+        }
+    }
+}
+
+/// [`replace_conversation_facts`], writing only what changed since the last
+/// sync: the conversation's rows are read, the facts that match a row exactly
+/// are left as they are, and only the others are inserted and the rows no
+/// fact matches deleted. The rows end up the same as a replace leaves them.
+///
+/// A long conversation is synced after every turn it takes, and almost all
+/// of its facts are the ones the last sync counted; replacing them wrote
+/// every row again, holding SQLite's write lock for all of it.
+///
+/// Returns the conversation's fact count and token total, and how many rows
+/// were written (inserted plus deleted).
+pub async fn sync_conversation_facts(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    source_updated_at: DateTime<Utc>,
+    facts: &[UsageFact],
+) -> Result<(u32, i64, usize), DbError> {
+    let now = Utc::now();
+    let total_tokens: i64 = facts.iter().map(|f| f.total_tokens()).sum();
+    let turn_count = facts.len() as u32;
+
+    let txn = conn.begin().await?;
+    let mut counted: HashMap<FactKey, Vec<i32>> = HashMap::new();
+    for row in token_usage_turn::Entity::find()
+        .filter(token_usage_turn::Column::ConversationId.eq(conversation_id))
+        .all(&txn)
+        .await?
+    {
+        let id = row.id;
+        counted.entry(FactKey::of_row(row)).or_default().push(id);
+    }
+    let new: Vec<&UsageFact> = facts
+        .iter()
+        .filter(|f| {
+            counted
+                .get_mut(&FactKey::of_fact(f))
+                .and_then(|ids| ids.pop())
+                .is_none()
+        })
+        .collect();
+    let stale: Vec<i32> = counted.into_values().flatten().collect();
+
+    for chunk in stale.chunks(INSERT_CHUNK * 4) {
+        token_usage_turn::Entity::delete_many()
+            .filter(token_usage_turn::Column::Id.is_in(chunk.iter().copied()))
+            .exec(&txn)
+            .await?;
+    }
+    for chunk in new.chunks(INSERT_CHUNK) {
+        let models: Vec<token_usage_turn::ActiveModel> = chunk
+            .iter()
+            .map(|f| token_usage_turn::ActiveModel {
+                id: sea_orm::ActiveValue::NotSet,
+                conversation_id: Set(conversation_id),
+                turn_key: Set(f.turn_key.clone()),
+                occurred_at: Set(f.occurred_at),
+                model: Set(f.model.clone()),
+                input_tokens: Set(f.input_tokens),
+                output_tokens: Set(f.output_tokens),
+                cache_creation_tokens: Set(f.cache_creation_tokens),
+                cache_read_tokens: Set(f.cache_read_tokens),
+                total_tokens: Set(f.total_tokens()),
+                duration_ms: Set(f.duration_ms),
+            })
+            .collect();
+        token_usage_turn::Entity::insert_many(models)
+            .exec(&txn)
+            .await?;
+    }
+
+    let stamp = token_usage_sync::ActiveModel {
+        conversation_id: Set(conversation_id),
+        source_updated_at: Set(source_updated_at),
+        turn_count: Set(turn_count as i32),
+        total_tokens: Set(total_tokens),
+        synced_at: Set(now),
+    };
+    token_usage_sync::Entity::insert(stamp)
+        .on_conflict(
+            sea_orm::sea_query::OnConflict::column(token_usage_sync::Column::ConversationId)
+                .update_columns([
+                    token_usage_sync::Column::SourceUpdatedAt,
+                    token_usage_sync::Column::TurnCount,
+                    token_usage_sync::Column::TotalTokens,
+                    token_usage_sync::Column::SyncedAt,
+                ])
+                .to_owned(),
+        )
+        .exec(&txn)
+        .await?;
+
+    txn.commit().await?;
+    Ok((turn_count, total_tokens, stale.len() + new.len()))
+}
+
 /// Every live conversation, with its last-parse stamp attached.
 ///
 /// Delegation children are included: their tokens are real spend, and folding
@@ -841,6 +977,68 @@ mod tests {
             .expect("fetch");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows.iter().map(|r| r.total_tokens).sum::<i64>(), 360);
+    }
+
+    /// A sync after a conversation grew writes only its new and changed
+    /// facts, and leaves the same rows a replace would.
+    #[tokio::test]
+    async fn a_sync_writes_only_the_facts_that_changed() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/tu-sync").await;
+        let conv = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let mut facts: Vec<UsageFact> = (0..50)
+            .map(|i| {
+                fact(
+                    &format!("turn-{i}"),
+                    &format!("2026-08-01T10:{:02}:00.250Z", i % 60),
+                    100 + i,
+                    i,
+                )
+            })
+            .collect();
+        let (turns, _, written) =
+            sync_conversation_facts(&db.conn, conv, at("2026-08-01T12:00:00Z"), &facts)
+                .await
+                .expect("first sync");
+        assert_eq!((turns, written), (50, 50));
+
+        // Nothing changed: nothing written but the stamp.
+        let (_, _, written) =
+            sync_conversation_facts(&db.conn, conv, at("2026-08-01T12:00:01Z"), &facts)
+                .await
+                .expect("same facts");
+        assert_eq!(written, 0);
+
+        // Two turns appended, the last one's spend grew, one turn went away,
+        // and a duplicate fact (same key and numbers) appeared.
+        facts.push(fact("turn-50", "2026-08-01T11:00:00Z", 7, 7));
+        facts.push(fact("turn-51", "2026-08-01T11:01:00Z", 8, 8));
+        facts[49].output_tokens += 1000;
+        facts.remove(10);
+        facts.push(facts[0].clone());
+        let (turns, tokens, written) =
+            sync_conversation_facts(&db.conn, conv, at("2026-08-01T12:00:02Z"), &facts)
+                .await
+                .expect("grown");
+        // Inserted: two new, the changed one, the duplicate; deleted: the old
+        // version of the changed one and the removed one.
+        assert_eq!(written, 6);
+        assert_eq!(turns as usize, facts.len());
+
+        let mut synced: Vec<(String, i64)> = fetch_facts(&db.conn, &FactQuery::default(), 1000)
+            .await
+            .expect("fetch")
+            .into_iter()
+            .map(|r| (r.model.unwrap_or_default(), r.total_tokens))
+            .collect();
+        synced.sort();
+        let mut want: Vec<(String, i64)> = facts
+            .iter()
+            .map(|f| (f.model.clone().unwrap_or_default(), f.total_tokens()))
+            .collect();
+        want.sort();
+        assert_eq!(synced, want);
+        assert_eq!(synced.iter().map(|(_, t)| t).sum::<i64>(), tokens);
     }
 
     #[tokio::test]

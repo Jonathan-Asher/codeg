@@ -1762,9 +1762,20 @@ fn bench_shape(shape: &str, output_len: usize, target_mb: usize) {
     session.append(&joined(&gen.records(3)));
     let append = timed(&mut session, &tail);
     let after_append = timed(&mut session, &tail);
+    // Steady state: one round appended at a time, each read back as a phone
+    // or a refresh reads it.
+    let rounds = 30;
+    let t = Instant::now();
+    let mut incremental = 0;
+    for _ in 0..rounds {
+        session.append(&joined(&gen.records(1)));
+        let (_, route) = session.serve_shared(&tail);
+        incremental += usize::from(route == Route::Append);
+    }
+    let per_append = ms(t) / rounds as f64;
 
     let mb = |b: usize| b as f64 / 1048576.0;
-    let (entry, view, from, resume) = match session.slot.as_ref() {
+    let (entry, view, from, resume, compressed, frozen) = match session.slot.as_ref() {
         Some(slot) => {
             let state = session.state();
             let view = state.view.as_ref();
@@ -1773,15 +1784,19 @@ fn bench_shape(shape: &str, output_len: usize, target_mb: usize) {
                 view.map_or(0.0, |v| mb(v.bytes)),
                 view.map_or(0, |v| v.complete_from),
                 state.resume.as_ref().map_or(0.0, |r| mb(r.bytes())),
+                mb(state.cold.bytes()),
+                state.resume.as_ref().map_or(0, |r| r.split.frozen_turns),
             )
         }
-        None => (0.0, 0.0, 0, 0.0),
+        None => (0.0, 0.0, 0, 0.0, 0.0, 0),
     };
     println!(
         "BENCH {shape} file_mb={:.1} lines={lines} turns={turns} detail_mb={detail_mb:.1} \
          uncached={uncached_ms:.0}ms cold={cold} hit_tail={hit} whole={whole} \
          hit_tail_again={hit_again} one_turn_append={append} then_hit={after_append} \
-         entry_mb={entry:.1} view_mb={view:.1} tail_from={from} resume_mb={resume:.1}",
+         steady_append={per_append:.1}ms ({incremental}/{rounds} incremental) \
+         entry_mb={entry:.1} view_mb={view:.1} tail_from={from} frozen_turns={frozen} \
+         resume_mb={resume:.1} compressed_mb={compressed:.1}",
         written as f64 / 1048576.0,
     );
 }

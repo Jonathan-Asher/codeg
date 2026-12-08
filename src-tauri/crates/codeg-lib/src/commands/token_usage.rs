@@ -47,7 +47,9 @@ use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::app_error::AppCommandError;
-use crate::commands::conversations::get_folder_conversation_core;
+use crate::commands::conversations::{
+    get_folder_conversation_core, get_folder_conversation_stubs_core,
+};
 use crate::db::entities::folder;
 use crate::db::service::app_metadata_service;
 use crate::db::service::token_usage_service::{
@@ -61,6 +63,7 @@ use crate::models::token_usage::{
     TokenUsageReport, TokenUsageStreak, TokenUsageSyncProgress, TokenUsageSyncResult,
     TokenUsageSyncStatus, TokenUsageTotals,
 };
+use crate::parsers::CacheUse;
 use crate::web::event_bridge::{emit_event, EventEmitter, TOKEN_USAGE_SYNC_PROGRESS_EVENT};
 
 use sea_orm::EntityTrait;
@@ -1148,10 +1151,27 @@ pub async fn token_usage_sync_core_with(
     let mut done = 0u32;
     let mut last_emit = Utc::now() - Duration::milliseconds(PROGRESS_INTERVAL_MS);
 
-    // Parse concurrently (each `get_folder_conversation_core` hands the file
-    // read to the blocking pool), consume in order, write sequentially.
+    // Parse concurrently (each read hands the file read to the blocking
+    // pool), consume in order, write sequentially. The facts need no turn's
+    // content, only its usage, times and model, so a transcript in the
+    // transcript cache is read as it is kept (an append costs what was
+    // appended) — unless `also` reads the conversation's text. A rebuild of
+    // every conversation reads through the cache without filling it, so it
+    // does not push out the ones people have open.
+    let with_content = also.is_some();
+    let cache = if mode == TokenUsageSyncMode::Full {
+        CacheUse::IfPresent
+    } else {
+        CacheUse::Fill
+    };
     let mut parsed = stream::iter(stale.into_iter().map(|candidate| async move {
-        let detail = get_folder_conversation_core(conn, candidate.id).await;
+        let detail = if with_content {
+            get_folder_conversation_core(conn, candidate.id).await
+        } else {
+            get_folder_conversation_stubs_core(conn, candidate.id, cache)
+                .await
+                .map(|detail| (detail, None))
+        };
         (candidate, detail)
     }))
     .buffered(PARSE_CONCURRENCY);
@@ -1203,7 +1223,8 @@ pub async fn token_usage_sync_core_with(
                         .await;
                 }
                 let facts = facts_from_detail(&detail, candidate.updated_at);
-                match usage_service::replace_conversation_facts(
+                // Only the facts that changed since the last sync are written.
+                match usage_service::sync_conversation_facts(
                     conn,
                     candidate.id,
                     candidate.updated_at,
@@ -1211,7 +1232,7 @@ pub async fn token_usage_sync_core_with(
                 )
                 .await
                 {
-                    Ok((turns, tokens)) => {
+                    Ok((turns, tokens, _written)) => {
                         result.synced += 1;
                         result.turns_written += turns as u64;
                         result.tokens_written += tokens.max(0) as u64;
