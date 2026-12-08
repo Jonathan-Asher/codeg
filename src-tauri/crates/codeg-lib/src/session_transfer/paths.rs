@@ -103,7 +103,8 @@ pub fn home_relative(home: &Path, path: &Path) -> Option<String> {
         return None;
     }
     let joined = parts.join("/");
-    relative_components(&joined).map(|_| joined)
+    relative_components(&joined)?;
+    Some(joined)
 }
 
 /// Names under the home folder no move may land in (or copy from): the
