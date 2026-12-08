@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::json;
 
+use super::split::Guard;
 use super::{refresh, stub_before, ClaudeCacheState, Policy, Route};
 use crate::acp::agent_mentions::append_agent_routes;
 use crate::acp::types::PromptInputBlock;
@@ -512,7 +513,8 @@ fn subagent_transcript(seed: u64, calls: usize) -> String {
 // ---------------------------------------------------------------------------
 // Harness
 
-/// Room for everything: hot transcripts keep the detail and the parser state.
+/// Room for everything: hot transcripts keep the whole detail and the parser
+/// state, and every append builds every turn again (nothing is frozen).
 fn roomy() -> Policy {
     Policy {
         limits: Limits {
@@ -521,11 +523,24 @@ fn roomy() -> Policy {
         },
         tail_min_turns: 400,
         tail_max_turns: 1000,
+        live_min_turns: 400,
+        live_max_turns: 1000,
+    }
+}
+
+/// Room for everything, but only a handful of turns live: appends build the
+/// last few turns and freeze the rest, nothing is compressed.
+fn frozen() -> Policy {
+    Policy {
+        live_min_turns: 2,
+        live_max_turns: 4,
+        ..roomy()
     }
 }
 
 /// Room for two copies of a tiny transcript only: hot transcripts keep the
-/// parser state and a tail view of a handful of turns.
+/// parser state with all but a few turns frozen, and the content of a
+/// handful of turns; the rest is compressed.
 fn tight() -> Policy {
     Policy {
         limits: Limits {
@@ -534,7 +549,22 @@ fn tight() -> Policy {
         },
         tail_min_turns: 6,
         tail_max_turns: 9,
+        live_min_turns: 2,
+        live_max_turns: 4,
     }
+}
+
+/// Why each whole parse on this thread since the last call happened.
+fn whole_parses() -> Vec<super::Why> {
+    super::FULL_PARSES.with(|w| std::mem::take(&mut *w.borrow_mut()))
+}
+
+/// Whole parses that a frozen transcript may need on appends the generator
+/// writes: a background task's notification landing after its launch was
+/// frozen (a cut keeps launches live only so far). Anything else reaching
+/// across the cut would be a cut placed wrongly.
+fn expected_guard(why: &super::Why) -> bool {
+    matches!(why, super::Why::Guard(Guard::BackgroundTask))
 }
 
 struct Session {
@@ -747,9 +777,22 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
 // ---------------------------------------------------------------------------
 // Fixtures
 
+/// An append was served incrementally, or — for a transcript with frozen
+/// turns — parsed whole for a reason the generator's records may give.
+fn assert_incremental(policy: Policy, route: Route, what: &str) {
+    let whys = whole_parses();
+    if route == Route::Append {
+        return;
+    }
+    assert!(
+        policy.live_max_turns < 1000 && !whys.is_empty() && whys.iter().all(expected_guard),
+        "{what}: served {route:?}, parsed whole for {whys:?}"
+    );
+}
+
 #[test]
 fn recorded_fixtures_match_a_fresh_parse_whole_and_grown_line_by_line() {
-    for policy in [roomy(), tight()] {
+    for policy in [roomy(), frozen(), tight()] {
         for (name, bytes) in fixtures() {
             let mut session = Session::with_policy(policy);
             session.write(&bytes);
@@ -774,20 +817,15 @@ fn recorded_fixtures_match_a_fresh_parse_whole_and_grown_line_by_line() {
             session.check(&format!("{name} first record"));
             let mut prev = lines[0];
             for &cut in &lines[1..] {
-                // Kept with its parser state unless even one turn is too
-                // large to keep twice; then growth is parsed whole.
-                let resumable = session.state().resume.is_some();
-                if policy.limits.pair_cap > 1 << 20 {
-                    assert!(resumable, "{name}: a hot transcript keeps its parser state");
-                }
+                // A hot transcript keeps its parser state.
+                assert!(
+                    session.state().resume.is_some(),
+                    "{name}: a hot transcript keeps its parser state"
+                );
+                whole_parses();
                 session.append(&bytes[prev..cut]);
                 let route = session.check(&format!("{name} grown to {cut}"));
-                let expected = if resumable {
-                    Route::Append
-                } else {
-                    Route::Full
-                };
-                assert_eq!(route, expected, "{name}: grown to {cut}");
+                assert_incremental(policy, route, &format!("{name}: grown to {cut}"));
                 // A windowed read of the tail.
                 session.check_from(&format!("{name} tail at {cut}"), &|t| {
                     t.len().saturating_sub(3)
@@ -819,14 +857,15 @@ fn grow_and_check(policy: Policy, seeds: std::ops::RangeInclusive<u64>, bulky: b
         assert_eq!(session.check(&format!("seed {seed} first")), Route::Full);
         let mut prev = cuts[0];
         for &cut in &cuts[1..] {
+            whole_parses();
             session.append(&bytes[prev..cut]);
             let window = 1 + rng.below(12) as usize;
             let tail = move |t: &[MessageTurn]| t.len().saturating_sub(window);
             let route = session.check_from(&format!("seed {seed} grown to {cut}"), &tail);
-            assert_eq!(
+            assert_incremental(
+                policy,
                 route,
-                Route::Append,
-                "seed {seed}: an append must not reparse the file"
+                &format!("seed {seed} grown to {cut}: an append must not reparse the file"),
             );
             prev = cut;
             // Asking again without a change: the cached detail, or a whole one
@@ -842,7 +881,13 @@ fn grow_and_check(policy: Policy, seeds: std::ops::RangeInclusive<u64>, bulky: b
                 expected
             );
         }
-        assert!(session.state().resume.is_some());
+        let resume = session.state().resume.as_ref().expect("the parser state");
+        if policy.live_max_turns < 1000 {
+            assert!(
+                resume.split.base > 0 && resume.split.frozen_turns > 0,
+                "seed {seed}: a long transcript has frozen turns"
+            );
+        }
     }
 }
 
@@ -851,10 +896,55 @@ fn growing_transcript_matches_fresh_parse_at_every_step() {
     grow_and_check(roomy(), 1..=16, false);
 }
 
+/// Appends build only the last few turns, the rest frozen (nothing
+/// compressed): the turns must still be a fresh parse's at every step.
+#[test]
+fn growing_transcript_with_frozen_turns_matches_fresh_parse_at_every_step() {
+    grow_and_check(frozen(), 41..=72, false);
+    grow_and_check(frozen(), 73..=78, true);
+}
+
 #[test]
 fn growing_transcript_kept_as_tail_view_matches_fresh_parse_at_every_step() {
     grow_and_check(tight(), 17..=32, false);
     grow_and_check(tight(), 33..=36, true);
+}
+
+/// Grown a few lines at a time, the way a session is written: every append
+/// is served incrementally, every step is a fresh parse.
+#[test]
+fn a_transcript_written_line_by_line_stays_incremental() {
+    for (policy, seed) in [(frozen(), 81u64), (tight(), 82), (frozen(), 83)] {
+        let lines = Gen::new(seed).records(60);
+        let mut session = Session::with_policy(policy);
+        session.write(&joined(&lines[..3]));
+        session.check(&format!("seed {seed} start"));
+        let mut appends = 0;
+        let mut whole = 0;
+        let mut at = 3;
+        let mut rng = Rng::new(seed);
+        while at < lines.len() {
+            let step = (1 + rng.below(4) as usize).min(lines.len() - at);
+            whole_parses();
+            session.append(&joined(&lines[at..at + step]));
+            at += step;
+            let route = session.check_from(&format!("seed {seed} line {at}"), &|t| {
+                t.len().saturating_sub(5)
+            });
+            assert_incremental(policy, route, &format!("seed {seed} line {at}"));
+            if route == Route::Append {
+                appends += 1;
+            } else {
+                whole += 1;
+            }
+        }
+        assert!(
+            whole * 10 <= appends,
+            "seed {seed}: {whole} whole parses against {appends} appends"
+        );
+        let split = &session.state().resume.as_ref().unwrap().split;
+        assert!(split.frozen_turns > 0, "seed {seed}: nothing frozen");
+    }
 }
 
 #[test]
@@ -864,20 +954,45 @@ fn a_large_transcript_is_kept_once() {
     let mut session = Session::with_policy(tight());
     session.write(&bytes);
     session.check("cold");
+    whole_parses();
     session.append(&joined(&gen.records(4)));
-    assert_eq!(
-        session.check_from("append", &|t| t.len() - 2),
-        Route::Append
-    );
+    let route = session.check_from("append", &|t| t.len() - 2);
+    assert_incremental(tight(), route, "append");
     let state = session.state();
     let view = state.view.as_ref().expect("a tail view");
     let resume = state.resume.as_ref().expect("the parser state");
     assert!(view.complete_from > 0);
+    assert!(resume.split.base > 0);
     let whole = crate::parsers::detail_cache::detail_bytes(&session.fresh_detail());
-    // The parser state, and much less than a second whole detail.
+    // Much less than one whole detail, parser state included: the frozen
+    // messages are tombstones and the older turns' content is compressed.
     assert!(view.bytes * 3 < whole, "view {} of {whole}", view.bytes);
-    assert!(state.bytes() < resume.bytes() + whole / 2);
+    assert!(
+        state.bytes() * 2 < whole,
+        "kept {} of {whole} (state {}, compressed {})",
+        state.bytes(),
+        resume.bytes(),
+        state.cold.bytes()
+    );
     assert_eq!(session.slot.as_ref().unwrap().bytes, state.bytes());
+}
+
+/// The turns `split::turn_starts` counts are the turns grouping makes.
+#[test]
+fn turn_starts_are_where_grouping_starts_turns() {
+    for seed in 1..=24u64 {
+        let session = Session::new();
+        session.write(&joined(&Gen::new(seed).records(40)));
+        let mut acc = super::ClaudeRecordAccumulator::new(session.path.clone());
+        super::super::feed_whole_transcript(&mut acc, &std::fs::read(&session.path).unwrap());
+        let starts = super::split::turn_starts(&acc.messages);
+        let turns = super::super::group_into_turns(acc.messages.clone());
+        assert_eq!(
+            starts.iter().filter(|s| **s).count(),
+            turns.len(),
+            "seed {seed}"
+        );
+    }
 }
 
 #[test]
@@ -1110,25 +1225,38 @@ fn a_cold_transcript_does_not_keep_resume_state_but_stays_correct() {
         session.check("cold open");
         assert!(
             session.state().resume.is_none(),
-            "a dormant transcript keeps one copy"
+            "a dormant transcript keeps no parser state"
         );
-        assert_eq!(session.state().view.as_ref().unwrap().complete_from, 0);
+        let whole = session.state().view.as_ref().unwrap().complete_from == 0;
+        assert_eq!(whole, policy.limits.pair_cap > 1 << 20);
 
         // It changes after all: parsed whole once, then kept for appends.
         session.append(&joined(&gen.records(3)));
         assert_eq!(session.check("first change"), Route::Full);
         assert!(session.state().resume.is_some());
+        whole_parses();
         session.append(&joined(&gen.records(3)));
-        assert_eq!(session.check("second change"), Route::Append);
+        let route = session.check("second change");
+        assert_incremental(policy, route, "second change");
 
-        // Untouched for longer than the hot window: the parser state goes and
-        // the whole detail stays.
+        // Untouched for longer than the hot window: a parser state larger
+        // than a small detail goes, a small one stays for the next append.
         session.now += Duration::from_secs(3600);
         let route = session.check("idle");
         assert!(matches!(route, Route::Hit | Route::Rebuild), "{route:?}");
-        assert!(session.state().resume.is_none());
-        assert_eq!(session.state().view.as_ref().unwrap().complete_from, 0);
-        assert_eq!(session.check("idle again"), Route::Hit);
+        assert_eq!(
+            session.state().resume.is_some(),
+            policy.limits.pair_cap > 1 << 20
+        );
+        let expected = session.expected_unchanged(&|_| 0);
+        assert_eq!(session.check("idle again"), expected);
+        session.append(&joined(&gen.records(2)));
+        let route = session.check("written again");
+        if policy.limits.pair_cap > 1 << 20 {
+            assert_eq!(route, Route::Append);
+        } else {
+            assert_eq!(route, Route::Full);
+        }
     }
 }
 
@@ -1143,6 +1271,238 @@ fn a_transcript_too_large_to_keep_is_not_cached() {
     assert_eq!(session.check("too large"), Route::Full);
     assert!(session.slot.is_none());
     assert_eq!(session.check("again"), Route::Full);
+}
+
+// ---------------------------------------------------------------------------
+// Frozen turns
+
+/// A session with frozen turns: a long generated transcript, read, then
+/// grown once so the parse runs incrementally.
+fn frozen_session(seed: u64, policy: Policy) -> (Session, Gen) {
+    let mut gen = Gen::new(seed);
+    let lines = gen.records(60);
+    let mut session = Session::with_policy(policy);
+    session.write(&joined(&lines));
+    assert_eq!(
+        session.check(&format!("seed {seed} first read")),
+        Route::Full
+    );
+    whole_parses();
+    session.append(&joined(&[gen.prompt()]));
+    let route = session.check(&format!("seed {seed} one prompt"));
+    assert_incremental(policy, route, &format!("seed {seed} one prompt"));
+    let split = &session.state().resume.as_ref().expect("parser state").split;
+    assert!(split.frozen_turns > 0, "seed {seed}: nothing frozen");
+    (session, gen)
+}
+
+/// The id of a tool call, and of a background launch, among the frozen turns.
+fn frozen_ids(session: &Session) -> (Vec<String>, Vec<String>) {
+    let state = session.state();
+    let frozen = state.resume.as_ref().unwrap().split.frozen_turns;
+    let mut detail = (*state.view.as_ref().unwrap().detail).clone();
+    let from = state.view.as_ref().unwrap().complete_from;
+    state.cold.fill(&mut detail.turns, 0, from).unwrap();
+    let mut calls = Vec::new();
+    let mut launches = Vec::new();
+    for block in detail.turns[..frozen].iter().flat_map(|t| t.blocks.iter()) {
+        if let crate::models::ContentBlock::ToolUse {
+            tool_use_id: Some(id),
+            tool_name,
+            ..
+        } = block
+        {
+            if tool_name == "Agent" {
+                launches.push(id.clone());
+            }
+            calls.push(id.clone());
+        }
+    }
+    (calls, launches)
+}
+
+#[test]
+fn frozen_transcripts_truncated_rewritten_or_replaced_are_parsed_whole() {
+    for (seed, policy) in [(91u64, frozen()), (92, tight())] {
+        let (mut session, mut gen) = frozen_session(seed, policy);
+        let bytes = std::fs::read(&session.path).unwrap();
+
+        // Truncated to half: parsed whole, frozen again, then grown.
+        session.write(&bytes[..bytes.len() / 2]);
+        assert_eq!(
+            session.check(&format!("seed {seed} truncated")),
+            Route::Full
+        );
+        whole_parses();
+        session.append(&joined(&gen.records(3)));
+        let route = session.check(&format!("seed {seed} grown after truncation"));
+        assert_incremental(policy, route, "grown after truncation");
+
+        // A byte before the old end changed, and more appended.
+        let mut altered = std::fs::read(&session.path).unwrap();
+        let consumed = session.state().resume.as_ref().unwrap().consumed as usize;
+        let flip = (consumed.saturating_sub(40)..consumed)
+            .find(|&i| altered[i].is_ascii_alphanumeric())
+            .expect("an ASCII byte to flip");
+        altered[flip] = if altered[flip] == b'x' { b'y' } else { b'x' };
+        altered.extend_from_slice(&joined(&gen.records(2)));
+        session.write(&altered);
+        assert_eq!(
+            session.check(&format!("seed {seed} tail rewritten")),
+            Route::Full
+        );
+
+        // Replaced by another file with the same bytes plus an append.
+        let replacement = session.path.with_extension("tmp");
+        let mut grown = std::fs::read(&session.path).unwrap();
+        grown.extend_from_slice(&joined(&gen.records(2)));
+        std::fs::write(&replacement, grown).unwrap();
+        bump(&replacement);
+        bump(&replacement);
+        std::fs::rename(replacement, &session.path).unwrap();
+        let route = session.check(&format!("seed {seed} replaced"));
+        if cfg!(unix) {
+            assert_eq!(route, Route::Full);
+        }
+        whole_parses();
+        session.append(&joined(&gen.records(2)));
+        let route = session.check(&format!("seed {seed} grown after replacement"));
+        assert_incremental(policy, route, "grown after replacement");
+    }
+}
+
+#[test]
+fn a_rewind_in_a_frozen_transcript_is_parsed_whole() {
+    let (mut session, mut gen) = frozen_session(93, frozen());
+    // The last prompt, rewound: claude-agent-acp writes the marker, then the
+    // edited prompt hangs off the same parent.
+    let parent = "p-rewound";
+    let dropped = json!({"type": "user", "uuid": "u-dropped", "parentUuid": parent,
+        "timestamp": gen.ts(), "sessionId": SESSION,
+        "message": {"role": "user", "content": "the prompt that is taken back"}})
+    .to_string();
+    let anchor = json!({"type": "assistant", "uuid": parent, "parentUuid": null,
+        "timestamp": gen.ts(), "sessionId": SESSION,
+        "message": {"id": "msg_anchor", "role": "assistant", "model": "claude-opus-4-5",
+            "content": [{"type": "text", "text": "an answer"}]}})
+    .to_string();
+    whole_parses();
+    session.append(&joined(&[anchor, dropped]));
+    let route = session.check("anchor and prompt");
+    assert_incremental(frozen(), route, "anchor and prompt");
+
+    let marker = session.path.with_extension("").join("rewind.json");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(
+        &marker,
+        format!(r#"{{"resumeSessionAt":"{parent}","droppedPromptUuid":"u-dropped"}}"#),
+    )
+    .unwrap();
+    assert_eq!(session.check("marker written"), Route::Full);
+    let edited = json!({"type": "user", "uuid": "u-edited", "parentUuid": parent,
+        "timestamp": gen.ts(), "sessionId": SESSION,
+        "message": {"role": "user", "content": "the edited prompt"}})
+    .to_string();
+    session.append(&joined(&[edited]));
+    session.check("edited prompt appended");
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(session.check("marker removed"), Route::Full);
+    session.append(&joined(&gen.records(3)));
+    session.check("grown after the rewind");
+}
+
+/// Each way an append can reach across the cut is noticed: the transcript is
+/// parsed whole, and the detail is a fresh parse's.
+#[test]
+fn an_append_reaching_across_the_cut_is_parsed_whole() {
+    let guard_of = |session: &mut Session, what: &str| -> Vec<super::Why> {
+        whole_parses();
+        assert_eq!(session.check(what), Route::Full, "{what}");
+        whole_parses()
+    };
+
+    // A tool result answering a frozen call.
+    let (mut session, mut gen) = frozen_session(94, frozen());
+    let (calls, _) = frozen_ids(&session);
+    let call = calls.first().expect("a frozen tool call").clone();
+    session.append(&joined(&[gen.tool_result(&call, "late output", None)]));
+    let whys = guard_of(&mut session, "late tool result");
+    assert_eq!(whys, vec![super::Why::Guard(Guard::ToolIds)]);
+
+    // An assistant line of an API message a frozen line owns the usage of.
+    let (mut session, mut gen) = frozen_session(95, frozen());
+    let owned = {
+        let state = session.state();
+        let acc = &state.resume.as_ref().unwrap().acc;
+        let base = state.resume.as_ref().unwrap().split.base;
+        acc.usage_owner_by_message_id
+            .iter()
+            .find(|(_, owner)| **owner < base)
+            .map(|(id, _)| id.clone())
+            .expect("a frozen usage owner")
+    };
+    let usage = json!({"input_tokens": 1, "output_tokens": 999_999,
+        "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0});
+    let line = gen.assistant_line(&owned, json!({"type": "text", "text": "more"}), &usage);
+    session.append(&joined(&[line]));
+    let whys = guard_of(&mut session, "frozen usage owner");
+    assert_eq!(whys, vec![super::Why::Guard(Guard::UsageOwner)]);
+
+    // A turn-start marker timestamped before the cut.
+    let (mut session, _) = frozen_session(96, frozen());
+    let early = json!({"type": "user", "timestamp": "2026-09-01T08:00:01.000Z", "uuid": "n-early",
+        "message": {"role": "user", "content":
+            "<task-notification>\n<task-id>nobody</task-id>\n<status>completed</status>\n</task-notification>"}})
+    .to_string();
+    session.append(&joined(&[early]));
+    let whys = guard_of(&mut session, "early marker");
+    assert_eq!(whys, vec![super::Why::Guard(Guard::Marker)]);
+
+    // A background task launched in a frozen turn settling now.
+    let found = (97..160u64).find_map(|seed| {
+        let (session, gen) = frozen_session(seed, frozen());
+        let (_, launches) = frozen_ids(&session);
+        let acc = &session.state().resume.as_ref().unwrap().acc;
+        let task = launches
+            .iter()
+            .find_map(|launch| acc.background_acks.get(launch).cloned())?;
+        Some((session, gen, task))
+    });
+    let (mut session, mut gen, task) = found.expect("a seed with a frozen background launch");
+    let ts = gen.ts();
+    let notification = json!({"type": "user", "timestamp": ts, "uuid": "n-late",
+        "message": {"role": "user", "content": format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<status>failed</status>\n<summary>late</summary>\n</task-notification>")}})
+    .to_string();
+    session.append(&joined(&[notification]));
+    let whys = guard_of(&mut session, "late notification");
+    assert_eq!(whys, vec![super::Why::Guard(Guard::BackgroundTask)]);
+}
+
+/// Everything a frozen transcript keeps is much smaller than its detail.
+#[test]
+fn a_frozen_transcript_keeps_much_less_than_its_detail() {
+    let mut gen = Gen::bulky(97);
+    let mut session = Session::with_policy(tight());
+    session.write(&joined(&gen.records(200)));
+    session.check("read");
+    whole_parses();
+    session.append(&joined(&gen.records(2)));
+    let route = session.check_from("appended", &|t| t.len().saturating_sub(3));
+    assert_incremental(tight(), route, "appended");
+    let whole = crate::parsers::detail_cache::detail_bytes(&session.fresh_detail());
+    let state = session.state();
+    let resume = state.resume.as_ref().unwrap();
+    assert!(
+        resume.acc_bytes * 3 < whole,
+        "parser state {} of {whole}",
+        resume.acc_bytes
+    );
+    assert!(
+        state.cold.bytes() * 3 < whole,
+        "compressed {} of {whole}",
+        state.cold.bytes()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,18 +1559,24 @@ fn subagent_changes_redo_only_the_attribution() {
     session.append(&joined(&gen.records(5)));
     assert_eq!(session.check("both again"), Route::Append);
 
-    // Kept as a tail view, a sub-agent change rebuilds from the parser state.
+    // Kept as a tail view, the turns without their content keep their usage:
+    // a sub-agent change is redone on the cached detail just the same, and
+    // so is a whole read of it.
     let mut session2 = Session::with_policy(tight());
     std::fs::create_dir_all(session2.subagent_dir()).unwrap();
     session2.write(&joined(&Gen::new(78).records(40)));
     session2.check("tail view");
+    assert!(session2.state().view.as_ref().unwrap().complete_from > 0);
     let p = session2.subagent_dir().join("agent-late.jsonl");
     std::fs::write(&p, subagent_transcript(400, 2)).unwrap();
     bump(&p);
     assert_eq!(
         session2.check_from("a sub-agent appeared", &|t| t.len() - 1),
-        Route::Rebuild
+        Route::Reattribute
     );
+    std::fs::write(&p, subagent_transcript(401, 3)).unwrap();
+    bump(&p);
+    assert_eq!(session2.check("a sub-agent grew"), Route::Reattribute);
 }
 
 #[test]

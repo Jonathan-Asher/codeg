@@ -33,7 +33,7 @@
 //! last handle.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -190,6 +190,8 @@ impl DetailCache {
                     .spawn(|| loop {
                         std::thread::sleep(SWEEP_EVERY);
                         DetailCache::global().sweep_idle();
+                        // A summary whose interval ended with no read after it.
+                        flush_read_log(&mut lock(read_log()), Instant::now(), false);
                     });
             }
             cache
@@ -449,6 +451,101 @@ impl DetailCache {
     }
 }
 
+// ---------------------------------------------------------------------------
+// What the reads cost, summed up at intervals: how often each way of serving
+// a read ran, the transcript bytes it parsed and the time it took, and the
+// slowest read. One info line per interval with reads in it, so a box can be
+// checked without debug logging.
+
+/// The interval a read summary covers.
+const READ_SUMMARY_EVERY: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Default, Clone, Copy)]
+struct Tally {
+    reads: u64,
+    parsed_bytes: u64,
+    elapsed: Duration,
+}
+
+#[derive(Default)]
+struct ReadLog {
+    since: Option<Instant>,
+    by_route: Vec<(&'static str, Tally)>,
+    slowest: Option<(Duration, &'static str, PathBuf)>,
+}
+
+fn read_log() -> &'static Mutex<ReadLog> {
+    static LOG: OnceLock<Mutex<ReadLog>> = OnceLock::new();
+    LOG.get_or_init(Mutex::default)
+}
+
+/// Count one served read: how it was served (`route`: hit, append, full, …),
+/// the transcript bytes it parsed, and how long it took.
+pub(crate) fn note_read(route: &'static str, parsed_bytes: u64, elapsed: Duration, path: &Path) {
+    let now = Instant::now();
+    let mut log = lock(read_log());
+    log.since.get_or_insert(now);
+    match log.by_route.iter_mut().find(|(r, _)| *r == route) {
+        Some((_, tally)) => {
+            tally.reads += 1;
+            tally.parsed_bytes += parsed_bytes;
+            tally.elapsed += elapsed;
+        }
+        None => log.by_route.push((
+            route,
+            Tally {
+                reads: 1,
+                parsed_bytes,
+                elapsed,
+            },
+        )),
+    }
+    if log.slowest.as_ref().is_none_or(|(d, _, _)| elapsed > *d) {
+        log.slowest = Some((elapsed, route, path.to_path_buf()));
+    }
+    flush_read_log(&mut log, now, false);
+}
+
+/// Log the summary once its interval is over (or now, `force`).
+fn flush_read_log(log: &mut ReadLog, now: Instant, force: bool) {
+    let Some(since) = log.since else {
+        return;
+    };
+    let span = now.duration_since(since);
+    if !force && span < READ_SUMMARY_EVERY {
+        return;
+    }
+    let ReadLog {
+        by_route, slowest, ..
+    } = std::mem::take(log);
+    if by_route.is_empty() {
+        return;
+    }
+    let routes = by_route
+        .iter()
+        .map(|(route, t)| {
+            format!(
+                "{route} {} ({:.1} MB parsed, {:.1} s)",
+                t.reads,
+                t.parsed_bytes as f64 / 1_048_576.0,
+                t.elapsed.as_secs_f64()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (slowest_ms, slowest_route, slowest_path) = slowest
+        .map(|(d, r, p)| (d.as_millis() as u64, r, p.display().to_string()))
+        .unwrap_or_default();
+    tracing::info!(
+        span_s = span.as_secs(),
+        slowest_ms,
+        slowest_route,
+        slowest_path = %slowest_path,
+        "[transcript_cache] reads in the last {} s: {routes}; slowest {slowest_ms} ms ({slowest_route})",
+        span.as_secs()
+    );
+}
+
 /// Debug-log what left the cache.
 fn report(gone: &[(CacheKey, MapEntry, Gone)], total: usize) {
     for (key, entry, why) in gone {
@@ -492,12 +589,6 @@ pub(crate) fn opt_string_bytes(s: &Option<String>) -> usize {
 /// The vector's own buffer (not what its elements own).
 pub(crate) fn vec_bytes<T>(v: &Vec<T>) -> usize {
     heap(v.capacity() * std::mem::size_of::<T>())
-}
-
-/// A string set's buffer and keys.
-pub(crate) fn string_set_bytes(s: &HashSet<String>) -> usize {
-    heap(s.capacity() * (std::mem::size_of::<String>() + 1))
-        + s.iter().map(string_bytes).sum::<usize>()
 }
 
 /// What a JSON value owns on the heap.

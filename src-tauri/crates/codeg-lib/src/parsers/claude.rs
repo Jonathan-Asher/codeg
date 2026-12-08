@@ -3469,20 +3469,104 @@ struct Assembled {
     context_window_max_tokens: Option<u64>,
 }
 
+/// How [`assemble_detail_with`] builds the turns, for the transcript cache,
+/// which builds the turns of a transcript's recent part on their own (see
+/// `transcript_cache`). The default is a whole parse.
+#[derive(Clone, Copy, Debug, Default)]
+struct AssembleOpts {
+    /// Leave out the first `skip` messages, once the background lifecycle has
+    /// run over all of them: the turns they make are kept elsewhere.
+    skip: usize,
+    /// The number of the first turn's id (`turn-<n>`), so turns built from a
+    /// later part of the transcript are named as a whole parse names them.
+    first_turn_id: usize,
+    /// Drop the turns left without blocks even when no tool result moved
+    /// here: a whole parse drops them whenever one moved anywhere, and one
+    /// moved in the part of the transcript built elsewhere.
+    drop_empty_turns: bool,
+    /// Fill [`AssembleReport::relocated_from`].
+    observe: bool,
+}
+
+/// What [`assemble_detail_with`] saw while it built the turns.
+#[derive(Debug, Default)]
+struct AssembleReport {
+    /// The id number of each turn a tool result was moved out of by
+    /// `relocate_orphaned_tool_results` (when `observe` was set).
+    relocated_from: Vec<usize>,
+}
+
 /// Stage B of the detail parse: everything after the records are fed, except
 /// the sub-agent attribution and the stats it changes. Split out so the
 /// transcript cache can redo just the attribution when only a sub-agent's file
 /// moved, and run this on a copy of an accumulator it keeps.
 fn assemble_detail(
-    mut acc: ClaudeRecordAccumulator,
+    acc: ClaudeRecordAccumulator,
     conversation_id: &str,
     transcript_watermark: u64,
 ) -> Assembled {
+    assemble_detail_with(
+        acc,
+        conversation_id,
+        transcript_watermark,
+        AssembleOpts::default(),
+    )
+    .0
+}
+
+/// The turns `relocate_orphaned_tool_results` moves a tool result out of,
+/// by id number: its own detection, run beforehand. A whole parse drops every
+/// turn left without blocks once anything moved, so the transcript cache has
+/// to know whether anything did, and where.
+fn relocation_sources(turns: &[MessageTurn], first_turn_id: usize) -> Vec<usize> {
+    let mut tool_use_turn: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    for (idx, turn) in turns.iter().enumerate() {
+        for block in &turn.blocks {
+            if let ContentBlock::ToolUse {
+                tool_use_id: Some(id),
+                ..
+            } = block
+            {
+                tool_use_turn.insert(id.as_str(), idx);
+            }
+        }
+    }
+    if tool_use_turn.is_empty() {
+        return Vec::new();
+    }
+    let mut from = Vec::new();
+    for (idx, turn) in turns.iter().enumerate() {
+        for block in &turn.blocks {
+            if let ContentBlock::ToolResult {
+                tool_use_id: Some(id),
+                ..
+            } = block
+            {
+                if tool_use_turn
+                    .get(id.as_str())
+                    .is_some_and(|target| *target != idx)
+                {
+                    from.push(first_turn_id + idx);
+                }
+            }
+        }
+    }
+    from
+}
+
+/// [`assemble_detail`] as `opts` says.
+fn assemble_detail_with(
+    mut acc: ClaudeRecordAccumulator,
+    conversation_id: &str,
+    transcript_watermark: u64,
+    opts: AssembleOpts,
+) -> (Assembled, AssembleReport) {
     acc.finalize_background_lifecycle();
     let turn_starts = acc.chronological_turn_starts();
 
     let ClaudeRecordAccumulator {
-        messages,
+        mut messages,
         cwd,
         relocated_cwd,
         git_branch,
@@ -3500,8 +3584,24 @@ fn assemble_detail(
     let folder_path = cwd.clone();
     let folder_name = folder_path.as_ref().map(|p| folder_name_from_path(p));
 
+    if opts.skip > 0 {
+        messages.drain(..opts.skip.min(messages.len()));
+    }
     let mut turns = group_into_turns(messages);
+    if opts.first_turn_id > 0 {
+        // `group_into_turns` names every turn by its position.
+        for (i, turn) in turns.iter_mut().enumerate() {
+            turn.id = format!("turn-{}", opts.first_turn_id + i);
+        }
+    }
+    let mut report = AssembleReport::default();
+    if opts.observe {
+        report.relocated_from = relocation_sources(&turns, opts.first_turn_id);
+    }
     super::relocate_orphaned_tool_results(&mut turns);
+    if opts.drop_empty_turns {
+        turns.retain(|turn| !turn.blocks.is_empty());
+    }
     super::structurize_read_tool_output(&mut turns);
     super::resolve_patch_line_numbers(&mut turns, cwd.as_deref());
     // Only very old Claude Code builds wrote `system` / `turn_duration`
@@ -3537,16 +3637,19 @@ fn assemble_detail(
         delegation_call_id: None,
     };
 
-    Assembled {
-        detail: ConversationDetail {
-            summary,
-            turns,
-            session_stats: None,
-            transcript_watermark: Some(transcript_watermark),
+    (
+        Assembled {
+            detail: ConversationDetail {
+                summary,
+                turns,
+                session_stats: None,
+                transcript_watermark: Some(transcript_watermark),
+            },
+            context_window_used_tokens,
+            context_window_max_tokens,
         },
-        context_window_used_tokens,
-        context_window_max_tokens,
-    }
+        report,
+    )
 }
 
 /// Session totals over the finished turns (sub-agent spend included), plus the
