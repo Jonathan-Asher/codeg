@@ -251,7 +251,10 @@ impl PushMessage {
             .as_ref()
             .is_some_and(|p| p.question.is_some());
         match self.kind {
-            PushKind::Critical => CATEGORY_CRITICAL,
+            // Ack and Snooze answer a session: an alert about none (the
+            // sign-in alarm, `acp::sign_in_watch`) only opens the app.
+            PushKind::Critical if self.conversation_id.is_some() => CATEGORY_CRITICAL,
+            PushKind::Critical => CATEGORY_SESSION,
             PushKind::NeedsYou if self.permission.is_some() => CATEGORY_PERMISSION,
             PushKind::NeedsYou if question => CATEGORY_QUESTION,
             _ => CATEGORY_SESSION,

@@ -7331,6 +7331,20 @@
       "saveFailed": "保存できませんでした: {message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude にサインインできません",
+    "titleExpiring": "Claude のサインインがまもなく期限切れになります",
+    "titlePool": "アカウントプールのアカウントが離脱しました",
+    "failedOne": "{server} で Claude にサインインできません：{time} 以降、1 件のターンが失敗しました。もう一度サインインしてください。",
+    "failedMany": "{server} で Claude にサインインできません：{time} 以降、{count} 件のターンが失敗しました。もう一度サインインしてください。",
+    "signedOut": "{server} で Claude にサインインできません：{time} からサインアウトしています。もう一度サインインしてください。",
+    "expiring": "{server} の Claude のサインインは {date} ごろに期限切れになります。それまでに更新してください。",
+    "poolAccount": "{server} のプールアカウント {account} が離脱しました：サインインに失敗しています。もう一度サインインしてください。",
+    "signIn": "サインイン",
+    "openPool": "アカウントプールを開く",
+    "dismiss": "閉じる",
+    "reminder": "（{count} 回目の通知）"
+  },
   "BrowserSettings": {
     "title": "内蔵ブラウザ",
     "description": "会話、ツールの結果、ターミナルから開いたウェブページを、アプリを離れずにファイルの隣のタブとして表示できます。",

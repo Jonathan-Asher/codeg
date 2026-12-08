@@ -7331,6 +7331,20 @@
       "saveFailed": "無法儲存：{message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude 無法登入",
+    "titleExpiring": "Claude 的登入即將過期",
+    "titlePool": "帳號池中有帳號離線",
+    "failedOne": "Claude 無法在 {server} 上登入：自 {time} 起已有 1 個回合失敗。請重新登入。",
+    "failedMany": "Claude 無法在 {server} 上登入：自 {time} 起已有 {count} 個回合失敗。請重新登入。",
+    "signedOut": "Claude 無法在 {server} 上登入：自 {time} 起處於未登入狀態。請重新登入。",
+    "expiring": "Claude 在 {server} 上的登入將於 {date} 前後過期。請在此之前續期。",
+    "poolAccount": "{server} 上的帳號池帳號 {account} 已離線：登入失敗。請重新登入該帳號。",
+    "signIn": "登入",
+    "openPool": "開啟帳號池",
+    "dismiss": "略過",
+    "reminder": "（第 {count} 次提醒）"
+  },
   "BrowserSettings": {
     "title": "內建瀏覽器",
     "description": "從對話、工具結果和終端機開啟的網頁可以作為分頁顯示在檔案旁邊，而不必離開應用程式。",

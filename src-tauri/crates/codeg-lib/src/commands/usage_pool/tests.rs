@@ -785,6 +785,28 @@ fn several_blockers_hold_until_the_last_clears() {
     assert_eq!(account(&pool, "beta").blocked_until, Some(NOW + 3 * HOUR));
 }
 
+/// What the sign-in alarm names (`acp::sign_in_watch`): an account whose
+/// sign-in died, switched off for it or not, or one the pool holds in error;
+/// never one merely switched off.
+#[test]
+fn an_account_drops_out_on_a_dead_sign_in_or_an_error() {
+    let fixture = fixture_pool();
+    assert!(fixture.accounts.iter().all(|a| !a.dropped_out()));
+    let dead = pool_from(with_account(
+        "alpha",
+        json!({ "status": "error", "refreshDead": true }),
+    ));
+    assert!(account(&dead, "alpha").dropped_out());
+    assert!(!account(&dead, "gamma").dropped_out(), "only switched off");
+    let benched = pool_from(with_account(
+        "gamma",
+        json!({ "enabled": false, "refreshDead": true }),
+    ));
+    assert!(account(&benched, "gamma").dropped_out());
+    let erroring = pool_from(with_account("beta", json!({ "status": "error" })));
+    assert!(account(&erroring, "beta").dropped_out());
+}
+
 #[test]
 fn a_failing_account_has_no_known_end() {
     let pool = pool_from(with_account("beta", json!({ "status": "error" })));

@@ -7331,6 +7331,20 @@
       "saveFailed": "Could not save: {message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude can't sign in",
+    "titleExpiring": "Claude's sign-in expires soon",
+    "titlePool": "A pool account dropped out",
+    "failedOne": "Claude can't sign in on {server}: 1 turn failed since {time}. Sign in again.",
+    "failedMany": "Claude can't sign in on {server}: {count} turns failed since {time}. Sign in again.",
+    "signedOut": "Claude can't sign in on {server}: signed out since {time}. Sign in again.",
+    "expiring": "Claude's sign-in on {server} expires around {date}. Renew it before then.",
+    "poolAccount": "Pool account {account} on {server} dropped out: its sign-in failed. Sign it in again.",
+    "signIn": "Sign in",
+    "openPool": "Open account pool",
+    "dismiss": "Dismiss",
+    "reminder": "(reminder {count})"
+  },
   "BrowserSettings": {
     "title": "Built-in browser",
     "description": "Web pages opened from conversations, tool results and the terminal can appear as tabs next to your files instead of leaving the app.",

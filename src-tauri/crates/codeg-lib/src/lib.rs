@@ -1893,6 +1893,19 @@ mod tauri_app {
                     crate::web::event_bridge::EventEmitter::from_app(app.handle()),
                 ));
 
+                // Alarm when Claude Code can't sign in here (a turn fails for
+                // it, or the periodic check finds it signed out), and when a
+                // pool account drops out. Mirrored in `bin/codeg_server.rs`.
+                tauri::async_runtime::spawn(crate::acp::sign_in_watch::sign_in_watch_task(
+                    app.state::<std::sync::Arc<crate::acp::InternalEventBus>>()
+                        .inner()
+                        .clone(),
+                    app.state::<ConnectionManager>().clone_ref(),
+                    app.state::<crate::db::AppDatabase>().conn.clone(),
+                    crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                    effective_data_dir.clone(),
+                ));
+
                 // A Talk left on with no client reporting it (a phone
                 // suspended mid-call) goes off after 15 minutes. Mirrored in
                 // `bin/codeg_server.rs`.
@@ -2461,6 +2474,8 @@ mod tauri_app {
                 critical_sessions_commands::get_critical_alerts,
                 critical_sessions_commands::ack_critical_session,
                 critical_sessions_commands::snooze_critical_session,
+                critical_sessions_commands::get_sign_in_alerts,
+                critical_sessions_commands::dismiss_sign_in_alert,
                 critical_sessions_commands::get_critical_session_settings,
                 critical_sessions_commands::update_critical_session_settings,
                 talk_commands::set_conversation_talk_mode,

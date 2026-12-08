@@ -9079,6 +9079,40 @@ export interface CriticalAlertsSnapshot {
   alerts: CriticalAlert[]
 }
 
+/** What a sign-in alert is about (Rust `SignInAlertKind`). */
+export type SignInAlertKind =
+  | "sign_in_failed"
+  | "sign_in_expiring"
+  | "pool_account_failed"
+
+/** One alert of the server's sign-in alarm (Rust `SignInAlert`,
+ *  `acp/sign_in_watch.rs`). `id` is unique per firing; `key` names the outage
+ *  (what Dismiss takes). */
+export interface SignInAlert {
+  id: string
+  key: string
+  kind: SignInAlertKind
+  /** The server's name. */
+  server: string
+  /** When the outage began. */
+  since: string
+  /** Claude turns that failed for the sign-in since then. */
+  failed_turns: number
+  /** `sign_in_expiring`: when the sign-in runs out. */
+  expires_at?: string | null
+  /** `pool_account_failed`: the account's name. */
+  account?: string | null
+  /** 1 for the first alert, 2+ for reminders. */
+  count: number
+  fired_at: string
+  sound: boolean
+}
+
+/** The sign-in alerts on show (Rust `SignInAlertsSnapshot`). */
+export interface SignInAlertsSnapshot {
+  alerts: SignInAlert[]
+}
+
 // --- Talk mode ---
 
 /** The language Talk mode answers in. `auto`: the language of the user's

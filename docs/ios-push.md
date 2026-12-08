@@ -116,6 +116,7 @@ backend's event bus, so they fire with no window open:
 | A plan waiting for approval | `needs_you`, `needs: "plan"` | "Claude Code: The agent has a plan — review it" |
 | An error that breaks the session | `error` | "Claude Code error: …" |
 | A critical session alert, the first and every repeat | `critical` | "⚑ Critical session needs you: <session>" |
+| Claude can't sign in on the server, a sign-in about to expire, or a pool account that dropped out (the first alert and every reminder) | `critical`, no `conversation_id` | "Claude can't sign in" / "Claude can't sign in on <server>: 3 turns failed since 10:24. Sign in again." |
 
 The title is the session's title, or "<folder> - Codeg" when it has none.
 When the title is the session's, the body starts with the folder name.
@@ -296,7 +297,7 @@ Custom fields (top level):
 | `conversation_id` | session pushes | The session to open. |
 | `folder_id` | session pushes | Its workspace folder. |
 | `agent_type` | session pushes | Stored agent id (`claude_code`, `codex`, `pi`, …). |
-| `critical_kind` | `critical` | `idle`, `needs_you`, `interrupted`, `stalled`, `background_stalled` |
+| `critical_kind` | `critical` about a session | `idle`, `needs_you`, `interrupted`, `stalled`, `background_stalled`. Absent on a sign-in alert, which names no session and comes as `CODEG_SESSION`. |
 | `needs` | `needs_you` | `permission`, `question`, `plan` |
 | `connection_id`, `request_id` | `needs: permission` | The pending permission request. |
 | `approve_option_id` | `needs: permission`, when the request has one | Its "allow once" option (else the first "allow" option). |

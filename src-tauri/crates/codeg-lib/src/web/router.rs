@@ -353,6 +353,14 @@ pub fn build_router_with_srn(
             post(handlers::critical_sessions::snooze_critical_session),
         )
         .route(
+            "/get_sign_in_alerts",
+            post(handlers::critical_sessions::get_sign_in_alerts),
+        )
+        .route(
+            "/dismiss_sign_in_alert",
+            post(handlers::critical_sessions::dismiss_sign_in_alert),
+        )
+        .route(
             "/get_critical_session_settings",
             post(handlers::critical_sessions::get_critical_session_settings),
         )

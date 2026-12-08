@@ -10,6 +10,7 @@ use crate::acp::critical_watch::{
     set_conversation_critical_core, snooze_critical_session_core, CriticalAlertsSnapshot,
     CriticalSessionSettings,
 };
+use crate::acp::sign_in_watch::{dismiss_sign_in_alert_core, sign_in_alerts, SignInAlertsSnapshot};
 use crate::app_error::AppCommandError;
 use crate::db::AppDatabase;
 use crate::web::event_bridge::EventEmitter;
@@ -74,4 +75,22 @@ pub async fn update_critical_session_settings(
     db: State<'_, AppDatabase>,
 ) -> Result<CriticalSessionSettings, AppCommandError> {
     save_critical_settings(&db.conn, settings).await
+}
+
+/// The sign-in alarm's alerts on show (`acp::sign_in_watch`).
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn get_sign_in_alerts() -> Result<SignInAlertsSnapshot, AppCommandError> {
+    Ok(sign_in_alerts())
+}
+
+/// Hide a sign-in alert's banner until its next reminder.
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn dismiss_sign_in_alert(
+    app: tauri::AppHandle,
+    key: String,
+) -> Result<SignInAlertsSnapshot, AppCommandError> {
+    Ok(dismiss_sign_in_alert_core(
+        &EventEmitter::from_app(&app),
+        &key,
+    ))
 }

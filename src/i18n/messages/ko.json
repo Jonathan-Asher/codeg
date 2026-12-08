@@ -7331,6 +7331,20 @@
       "saveFailed": "저장할 수 없습니다: {message}"
     }
   },
+  "SignInAlerts": {
+    "titleFailed": "Claude에 로그인할 수 없습니다",
+    "titleExpiring": "Claude 로그인이 곧 만료됩니다",
+    "titlePool": "계정 풀의 계정이 이탈했습니다",
+    "failedOne": "{server}에서 Claude에 로그인할 수 없습니다: {time} 이후 턴 1개가 실패했습니다. 다시 로그인하세요.",
+    "failedMany": "{server}에서 Claude에 로그인할 수 없습니다: {time} 이후 턴 {count}개가 실패했습니다. 다시 로그인하세요.",
+    "signedOut": "{server}에서 Claude에 로그인할 수 없습니다: {time}부터 로그아웃 상태입니다. 다시 로그인하세요.",
+    "expiring": "{server}의 Claude 로그인이 {date}쯤 만료됩니다. 그 전에 갱신하세요.",
+    "poolAccount": "{server}의 풀 계정 {account}이(가) 이탈했습니다: 로그인에 실패했습니다. 다시 로그인하세요.",
+    "signIn": "로그인",
+    "openPool": "계정 풀 열기",
+    "dismiss": "닫기",
+    "reminder": "({count}번째 알림)"
+  },
   "BrowserSettings": {
     "title": "내장 브라우저",
     "description": "대화, 도구 결과, 터미널에서 연 웹 페이지를 앱을 벗어나지 않고 파일 옆의 탭으로 표시할 수 있습니다.",

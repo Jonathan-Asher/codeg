@@ -79,6 +79,7 @@ pub(crate) mod reported_usage;
 pub mod result_tool;
 pub mod rewind;
 pub(crate) mod safeguard_refusal;
+pub mod sign_in_watch;
 pub mod scratch_dir;
 pub mod selection;
 pub mod service_error;

@@ -63485,6 +63485,15 @@ mod claude_auth_retry_tests {
     /// restart was asked for.
     #[cfg(unix)]
     async fn refused_prompt(frame: Option<serde_json::Value>) -> (Vec<AcpEvent>, bool) {
+        refused_prompt_with(frame, r#"{"loggedIn": true, "authMethod": "claude.ai"}"#).await
+    }
+
+    /// [`refused_prompt`] with the CLI's `auth status` answer given.
+    #[cfg(unix)]
+    async fn refused_prompt_with(
+        frame: Option<serde_json::Value>,
+        cli_status: &str,
+    ) -> (Vec<AcpEvent>, bool) {
         use agent_client_protocol::schema::v1::PromptResponse;
         use std::time::Duration;
 
@@ -63516,7 +63525,7 @@ mod claude_auth_retry_tests {
                 crate::pty_flow::tests::script(
                     dir.path(),
                     "claude",
-                    r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"#,
+                    &format!("echo '{cli_status}'"),
                 ),
                 Vec::new(),
             )));
@@ -63684,6 +63693,87 @@ mod claude_auth_retry_tests {
                     .iter()
                     .any(|event| matches!(event, AcpEvent::TurnComplete { .. })),
                 "the turn goes on in the next process: {seen:?}"
+            );
+        });
+    }
+
+    /// What Claude Code's CLI says when its own login can no longer be
+    /// refreshed (the 2026-12-08 outage on the remote box).
+    const OAUTH_EXPIRED: &str =
+        "Failed to authenticate: OAuth session expired and could not be refreshed";
+
+    /// The raw SDK frame of that failure, as claude-agent-acp mirrors it
+    /// before rejecting the prompt with `authRequired`.
+    #[cfg(unix)]
+    fn oauth_expired_frame() -> serde_json::Value {
+        serde_json::json!({
+            "type": "assistant",
+            "parent_tool_use_id": null,
+            "error": "authentication_failed",
+            "uuid": "7d335002",
+            "session_id": "s1",
+            "message": {
+                "model": "<synthetic>",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": OAUTH_EXPIRED }],
+            },
+        })
+    }
+
+    /// The expired login is a sign-in failure, never a content refusal, in
+    /// whatever words it arrives.
+    #[test]
+    fn an_expired_login_is_a_sign_in_failure_not_a_refusal() {
+        assert_eq!(crate::acp::safeguard_refusal::classify(OAUTH_EXPIRED), None);
+        let mut worded = agent_client_protocol::Error::auth_required();
+        worded.message = OAUTH_EXPIRED.to_string();
+        let rejection = PromptRejection::of(&worded, None);
+        assert_eq!(rejection, PromptRejection::AuthRequired);
+        assert_eq!(rejection.stop_reason(), "auth_required");
+        let with_data = agent_client_protocol::Error::auth_required().data(OAUTH_EXPIRED);
+        assert_eq!(
+            PromptRejection::of(&with_data, None),
+            PromptRejection::AuthRequired
+        );
+    }
+
+    /// The whole turn, as it ran on the box that morning: the frame, the bare
+    /// `authRequired`, and a new CLI process that says it is signed out. The
+    /// turn ends as `auth_required` with the sign-in verdict — what the
+    /// sign-in alarm (`acp::sign_in_watch`) counts.
+    #[cfg(unix)]
+    #[test]
+    fn an_expired_login_ends_the_turn_as_auth_required() {
+        on_connection_stack(|| async {
+            let (seen, respawn) = refused_prompt_with(
+                Some(oauth_expired_frame()),
+                r#"{"loggedIn": false, "authMethod": "none"}"#,
+            )
+            .await;
+            assert!(!respawn, "a signed-out CLI is not retried: {seen:?}");
+            let codes: Vec<Option<String>> = seen
+                .iter()
+                .filter_map(|event| match event {
+                    AcpEvent::Error { code, .. } => Some(code.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                codes,
+                vec![Some("turn_failed_auth_required".to_string())],
+                "{seen:?}"
+            );
+            let end = seen.last().expect("the turn ended");
+            assert!(
+                matches!(
+                    end,
+                    AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "auth_required"
+                ),
+                "{seen:?}"
+            );
+            assert_eq!(
+                crate::acp::sign_in_watch::turn_outcome(end),
+                Some(crate::acp::sign_in_watch::TurnOutcome::SignInFailed)
             );
         });
     }

@@ -2178,6 +2178,23 @@ pub async fn update_critical(
     Ok(active.update(conn).await?)
 }
 
+/// Whether a live conversation of `agent_type` saw activity since `since`:
+/// the sign-in alarm (`acp::sign_in_watch`) only speaks for an agent in use.
+pub async fn agent_used_since(
+    conn: &DatabaseConnection,
+    agent_type: AgentType,
+    since: chrono::DateTime<Utc>,
+) -> Result<bool, DbError> {
+    use sea_orm::PaginatorTrait;
+    let count = conversation::Entity::find()
+        .filter(conversation::Column::AgentType.eq(agent_type.as_wire().into_owned()))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(conversation::Column::UpdatedAt.gte(since))
+        .count(conn)
+        .await?;
+    Ok(count > 0)
+}
+
 /// Every live conversation marked critical — what the critical session
 /// watchdog watches. A partial scan in practice: few rows are ever critical.
 pub async fn list_critical(conn: &DatabaseConnection) -> Result<Vec<conversation::Model>, DbError> {

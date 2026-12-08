@@ -867,6 +867,15 @@ struct QuotaHold {
 }
 
 impl PoolAccount {
+    /// Out of service until a person signs it in again: its sign-in can no
+    /// longer be refreshed (the pool may also have switched it off for that),
+    /// or the pool holds it in an error state. An account merely switched off
+    /// in the config is not one.
+    pub(crate) fn dropped_out(&self) -> bool {
+        !self.provider
+            && (self.refresh_failed || (self.enabled && self.status == PoolAccountStatus::Error))
+    }
+
     fn window(&self, id: &str) -> Option<&PlanUsageWindow> {
         self.windows.iter().find(|w| w.id == id)
     }
@@ -1499,6 +1508,32 @@ async fn refresh(min_age: Duration) -> Option<PlanUsagePool> {
 /// refresh), otherwise the held reading while it's recent.
 pub(crate) async fn report_reading(force: bool) -> Option<PlanUsagePool> {
     refresh(if force { FORCE_MIN_AGE } else { POLL_INTERVAL }).await
+}
+
+/// The accounts that dropped out of the pool ([`PoolAccount::dropped_out`]),
+/// from the reading the poll task keeps — the pool is not asked here — when
+/// that reading is newer than `seen`: when it was taken, and the names (none
+/// with no pool; `None` for a stale reading, which says nothing new). For the
+/// sign-in alarm (`acp::sign_in_watch`).
+pub(crate) fn dropped_out_since(seen: Option<Instant>) -> Option<(Instant, Option<Vec<String>>)> {
+    with_store(|store| {
+        let at = store.fetched_at?;
+        if seen.is_some_and(|seen| seen >= at) {
+            return None;
+        }
+        let names = match &store.reading {
+            None => Some(Vec::new()),
+            Some(pool) if pool.stale => None,
+            Some(pool) => Some(
+                pool.accounts
+                    .iter()
+                    .filter(|account| account.dropped_out())
+                    .map(|account| account.name.clone())
+                    .collect(),
+            ),
+        };
+        Some((at, names))
+    })
 }
 
 /// What a reading says for the log: no pool, a pool, or a pool in trouble.
