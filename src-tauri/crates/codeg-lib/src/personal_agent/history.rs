@@ -475,7 +475,9 @@ impl Makers {
 
 /// A conversation as it is searched: its title, each input and each turn's
 /// last answer. What codeg made counts less, and its inputs are prompts,
-/// not the owner's.
+/// not the owner's. Written all at once, what the index holds once it is
+/// read (it is written a few turns at a time: [`write_session`]).
+#[cfg(test)]
 pub(crate) fn session_docs(detail: &DbConversationDetail, made: Made) -> Vec<NewDoc> {
     let docs = SessionDocs::new(detail, made);
     let mut out = docs.title();
@@ -968,7 +970,9 @@ pub(crate) enum Indexed {
 
 /// Index one conversation as parsed — while the owner has conversations
 /// searched. A transcript that came back with no turns at all (gone,
-/// unreadable) keeps what was found in it before.
+/// unreadable) keeps what was found in it before. The passes call
+/// [`index_parsed`] with a pace of their own.
+#[cfg(test)]
 pub(crate) async fn index_session(
     db: &AppDatabase,
     index: &HistoryIndex,
@@ -2157,7 +2161,7 @@ mod tests {
     fn said(i: usize, words: &str) -> MessageTurn {
         serde_json::from_value(json!({
             "id": format!("t{i}"),
-            "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "role": if i.is_multiple_of(2) { "user" } else { "assistant" },
             "blocks": [{ "type": "text", "text": words }],
             "timestamp": Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0).unwrap()
                 + Duration::seconds(i as i64),

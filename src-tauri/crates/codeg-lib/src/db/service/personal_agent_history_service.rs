@@ -15,9 +15,8 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ActiveValue::{NotSet, Set},
-    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait,
-    FromQueryResult, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement,
-    TransactionTrait, Value,
+    ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, FromQueryResult,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement, TransactionTrait, Value,
 };
 
 use crate::db::entities::conversation::{self, ConversationKind};
@@ -289,7 +288,7 @@ async fn ids_of(
         .await?;
     Ok(rows
         .iter()
-        .map(|r| r.try_get_by_index::<i32>(0).map_err(DbErr::from))
+        .map(|r| r.try_get_by_index::<i32>(0))
         .collect::<Result<Vec<_>, _>>()?)
 }
 
