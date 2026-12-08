@@ -92,6 +92,7 @@ mod m20261130_000001_model_provider_protocols;
 mod m20261201_000001_personal_agent_handoff;
 mod m20261205_000001_space;
 mod m20261206_000001_personal_agent_turn_step;
+mod m20261209_000001_personal_agent_history_mark;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -190,6 +191,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261201_000001_personal_agent_handoff::Migration),
             Box::new(m20261205_000001_space::Migration),
             Box::new(m20261206_000001_personal_agent_turn_step::Migration),
+            Box::new(m20261209_000001_personal_agent_history_mark::Migration),
         ]
     }
 }

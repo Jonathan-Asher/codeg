@@ -1717,14 +1717,14 @@ impl super::host::EngineHost {
         let index = match self.assistants_set_up().await
             && self.primary().prefs().await.searches_sessions()
         {
-            true => Some(super::history::IndexAsParsed {
-                db: &self.db,
-                index: &self.history,
-                makers: super::history::Makers::load(&self.db).await,
-            }),
+            true => Some(super::history::IndexAsParsed::new(
+                &self.db,
+                &self.history,
+                super::history::Makers::load(&self.db).await,
+            )),
             false => None,
         };
-        match crate::commands::token_usage::token_usage_sync_core_with(
+        let synced = crate::commands::token_usage::token_usage_sync_core_with(
             &self.db.conn,
             &self.emitter,
             crate::commands::token_usage::TokenUsageSyncMode::Incremental,
@@ -1732,8 +1732,11 @@ impl super::host::EngineHost {
                 .as_ref()
                 .map(|i| i as &dyn crate::commands::token_usage::ParsedConversation),
         )
-        .await
-        {
+        .await;
+        if let Some(index) = &index {
+            index.log().await;
+        }
+        match synced {
             Ok(r) => tracing::debug!(
                 "[personal_agent] usage synced: {} conversation(s)",
                 r.synced

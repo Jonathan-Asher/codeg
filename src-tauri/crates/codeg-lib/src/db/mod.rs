@@ -1,5 +1,6 @@
 pub mod entities;
 pub mod error;
+pub mod foreground;
 pub mod migration;
 pub mod service;
 pub mod watch;
