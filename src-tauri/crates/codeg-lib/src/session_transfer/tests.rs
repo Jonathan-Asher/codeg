@@ -629,9 +629,12 @@ fn raw_entry(
     builder.append(&header, data).unwrap();
 }
 
+/// One raw tar entry: path, type, body and an optional link target.
+type RawEntry<'a> = (&'a [u8], tar::EntryType, &'a [u8], Option<&'a [u8]>);
+
 fn hostile_bundle(
     manifest: &BundleManifest,
-    entries: &[(&[u8], tar::EntryType, &[u8], Option<&[u8]>)],
+    entries: &[RawEntry<'_>],
 ) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     let json = serde_json::to_vec(manifest).unwrap();
@@ -836,7 +839,7 @@ fn a_bundle_over_the_limits_is_refused() {
     let path = root.join(format!("{SID}.jsonl"));
     fs::write(&path, &big).unwrap();
     let file = source_file(HistoryRoot::ClaudeProject, &format!("{SID}.jsonl"), &path);
-    let m = claude_manifest(&[file.clone()], false);
+    let m = claude_manifest(std::slice::from_ref(&file), false);
     let bytes = bundle_bytes(&m, &[file], None);
     let small = ExtractLimits {
         max_bytes: 1024,
@@ -863,7 +866,7 @@ fn a_file_that_changed_since_it_was_listed_stops_the_bundle() {
     fs::write(&path, "{}\n").unwrap();
     let mut file = source_file(HistoryRoot::ClaudeProject, &format!("{SID}.jsonl"), &path);
     file.size += 10;
-    let m = claude_manifest(&[file.clone()], false);
+    let m = claude_manifest(std::slice::from_ref(&file), false);
     assert!(write_bundle(Vec::new(), &m, &[file], None).is_err());
 }
 
