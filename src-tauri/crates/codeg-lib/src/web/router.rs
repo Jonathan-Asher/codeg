@@ -3144,13 +3144,20 @@ pub fn build_router_with_srn(
     // router, so it is the OUTERMOST layer. The instrumented `next.run(req)`
     // future therefore wraps routing + auth + handler — auth-reject logs land
     // inside the `http` span.
+    //
+    // It also notes each request as it starts and ends, so background work
+    // (the history index) gives way while people are being served
+    // (`db::foreground`).
     let api = public_api.merge(api).layer(middleware::from_fn(
         |req: axum::extract::Request, next: Next| async move {
             let method = req.method().clone();
             let path = req.uri().path().to_string();
             let request_id = uuid::Uuid::new_v4();
             let span = tracing::info_span!("http", %method, %path, %request_id);
-            next.run(req).instrument(span).await
+            crate::db::foreground::note_request();
+            let res = next.run(req).instrument(span).await;
+            crate::db::foreground::note_request();
+            res
         },
     ));
 

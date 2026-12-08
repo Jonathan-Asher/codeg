@@ -18,14 +18,23 @@
 //! Chinese and Japanese are found by any three characters); a search of one
 //! or two characters looks through the last 90 days. No model is asked:
 //! `history_search` and the page's search share [`search`].
+//!
+//! Writing the index never keeps others waiting long. A conversation that
+//! grew has only its new turns written, and its last turn written before
+//! (which may have grown with it); one whose transcript was rewritten (a
+//! rewind, a truncation) or whose title, project or maker changed is written
+//! again from the start. Its mark says how far it is and what those turns
+//! were ([`resume_at`]). Every write is a short transaction of a few turns,
+//! and in the background each waits for the foreground to go quiet
+//! (`store::Pace`). Each pass logs one line: what it wrote, and how long it
+//! held the write lock.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
-use futures::stream::{self, StreamExt};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -39,13 +48,14 @@ use crate::db::entities::personal_agent_message as message;
 use crate::db::entities::personal_agent_timeline::{self as timeline, TimelineKind};
 use crate::db::entities::{automation_run, work_task};
 use crate::db::service::personal_agent_history_service::{
-    self as store, Filter, Found, NewDoc, MESSAGE, SESSION, TASK, TIMELINE,
+    self as store, Filter, Found, NewDoc, Pace, SessionMark, MESSAGE, SESSION, TASK, TIMELINE,
 };
 use crate::db::service::personal_agent_service as svc;
 use crate::db::AppDatabase;
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
 use crate::models::personal_agent_prefs::{AccountView, Prefs};
 use crate::models::DbConversationDetail;
+use crate::parsers::CacheUse;
 
 /// A document holds this many characters at most; a longer text is cut
 /// into pieces that overlap by [`OVERLAP`], so a phrase across a cut is
@@ -57,8 +67,6 @@ const OVERLAP: usize = 200;
 const PIECES_MAX: usize = 64;
 /// The timeline, messages, tasks read at a time.
 const ROWS_CHUNK: u64 = 500;
-/// Conversations parsed at once, as the usage sync does.
-const PARSE_CONCURRENCY: usize = 4;
 /// How long one pass over the conversations runs while the owner is away.
 const SESSIONS_PASS: StdDuration = StdDuration::from_secs(60);
 /// How often the sources are read.
@@ -66,6 +74,19 @@ const HISTORY_EVERY: StdDuration = StdDuration::from_secs(60);
 const HISTORY_FIRST: StdDuration = StdDuration::from_secs(120);
 /// The owner is away after this long without input.
 const AWAY_AFTER_MINUTES: i64 = 5;
+/// A conversation read by a pass is not read again by one for this long,
+/// however often it changes meanwhile: one being written is read every few
+/// minutes, not every minute.
+const REREAD_AFTER: StdDuration = StdDuration::from_secs(10 * 60);
+/// A conversation changed this recently is likely written again soon: its
+/// parse is kept in the transcript cache, so the next read takes only what
+/// was appended. An older one is read from the cache when it is there, and
+/// not added to it (a pass over every conversation must not push out the
+/// ones people have open).
+const HOT_MINUTES: i64 = 15;
+/// What a conversation's documents are made of, in the digest: a change in
+/// how they are made writes every conversation again as it next changes.
+const DOCS_VERSION: u8 = 1;
 /// A search of one or two characters looks this far back.
 pub const SHORT_DAYS: i64 = 90;
 /// Documents a search ranks before grouping them.
@@ -82,20 +103,60 @@ pub const MARK_CLOSE: char = '\u{3}';
 // ── the index's state, per host ─────────────────────────────────────────────
 
 /// One reader of each kind at a time. Taken in this order: `rows`,
-/// `sessions`, `write`.
+/// `sessions`, `one`, `write`.
 #[derive(Default)]
 pub struct HistoryIndex {
-    /// The timeline, messages and tasks are read, or what is gone is
-    /// forgotten.
+    /// The timeline, messages and tasks are read, or what the owner no
+    /// longer has searched is forgotten.
     rows: tokio::sync::Mutex<()>,
     /// A pass over the conversations.
     sessions: tokio::sync::Mutex<()>,
-    /// Each conversation written, and conversations forgotten: a write
-    /// checks under it that they are still searched, so one parsed before
-    /// the owner turned them off cannot come back after they were cleared.
+    /// One conversation written at a time, from its first transaction to its
+    /// last.
+    one: tokio::sync::Mutex<()>,
+    /// Each transaction of a conversation, and conversations forgotten: a
+    /// write checks under it that none were forgotten since it began
+    /// (`cleared`), so one parsed before the owner turned them off cannot
+    /// come back after they were cleared.
     write: tokio::sync::Mutex<()>,
+    /// How many times the conversations were forgotten (turned off, the
+    /// index rebuilt); changed under `write`.
+    cleared: AtomicU64,
     /// A pass over the conversations is going.
     reading: AtomicBool,
+    /// When a pass last read each conversation ([`REREAD_AFTER`]).
+    read_at: std::sync::Mutex<HashMap<i32, std::time::Instant>>,
+}
+
+impl HistoryIndex {
+    fn read_lately(&self, id: i32) -> bool {
+        self.read_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            .is_some_and(|t| t.elapsed() < REREAD_AFTER)
+    }
+
+    fn note_read(&self, id: i32) {
+        let mut at = self
+            .read_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if at.len() >= 4_096 {
+            at.retain(|_, t| t.elapsed() < REREAD_AFTER);
+        }
+        at.insert(id, std::time::Instant::now());
+    }
+
+    /// The conversations are forgotten: every write under way stops, and
+    /// the next pass reads them all.
+    fn forget_sessions(&self) {
+        self.cleared.fetch_add(1, Ordering::AcqRel);
+        self.read_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
 }
 
 // ── what a document says ────────────────────────────────────────────────────
@@ -416,55 +477,184 @@ impl Makers {
 /// last answer. What codeg made counts less, and its inputs are prompts,
 /// not the owner's.
 pub(crate) fn session_docs(detail: &DbConversationDetail, made: Made) -> Vec<NewDoc> {
-    let s = &detail.summary;
-    let agent = serde_json::to_value(s.agent_type)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string));
-    let title = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
-    let weight = if made.by_codeg { 1 } else { 2 };
-    let doc = |part: String, role: &'static str, body: String, at: DateTime<Utc>| NewDoc {
-        source: SESSION,
-        ref_id: s.id,
-        part,
-        role,
-        bot_id: made.bot,
-        peer_bot_id: None,
-        folder_id: Some(s.folder_id),
-        agent_type: agent.clone(),
-        title: title.map(str::to_string),
-        body,
-        weight,
-        at,
-        row_id: None,
-        conversation_id: Some(s.id),
-    };
-    let mut out = Vec::new();
-    if let Some(t) = title {
-        out.extend(split(doc(
-            "title".into(),
-            "title",
-            t.to_string(),
-            s.created_at,
-        )));
-    }
+    let docs = SessionDocs::new(detail, made);
+    let mut out = docs.title();
     for (i, turn) in detail.turns.iter().enumerate() {
+        out.extend(docs.turn(i, turn));
+    }
+    out
+}
+
+/// What every document of a conversation carries besides its words.
+struct SessionDocs<'a> {
+    detail: &'a DbConversationDetail,
+    made: Made,
+    agent: Option<String>,
+    title: Option<&'a str>,
+}
+
+impl<'a> SessionDocs<'a> {
+    fn new(detail: &'a DbConversationDetail, made: Made) -> Self {
+        let s = &detail.summary;
+        Self {
+            detail,
+            made,
+            agent: serde_json::to_value(s.agent_type)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string)),
+            title: s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()),
+        }
+    }
+
+    fn doc(&self, part: String, role: &'static str, body: String, at: DateTime<Utc>) -> NewDoc {
+        let s = &self.detail.summary;
+        NewDoc {
+            source: SESSION,
+            ref_id: s.id,
+            part,
+            role,
+            bot_id: self.made.bot,
+            peer_bot_id: None,
+            folder_id: Some(s.folder_id),
+            agent_type: self.agent.clone(),
+            title: self.title.map(str::to_string),
+            body,
+            weight: if self.made.by_codeg { 1 } else { 2 },
+            at,
+            row_id: None,
+            conversation_id: Some(s.id),
+        }
+    }
+
+    /// The title's documents.
+    fn title(&self) -> Vec<NewDoc> {
+        match self.title {
+            Some(t) => split(self.doc(
+                "title".into(),
+                "title",
+                t.to_string(),
+                self.detail.summary.created_at,
+            )),
+            None => Vec::new(),
+        }
+    }
+
+    /// Turn `i`'s documents: an input, or what a turn came to.
+    fn turn(&self, i: usize, turn: &MessageTurn) -> Vec<NewDoc> {
         let (role, body) = match turn.role {
             TurnRole::User => (
-                if made.by_codeg { "prompt" } else { "owner" },
+                if self.made.by_codeg {
+                    "prompt"
+                } else {
+                    "owner"
+                },
                 texts(&turn.blocks),
             ),
             TurnRole::Assistant => ("agent", last_answer(turn)),
-            TurnRole::System => continue,
+            TurnRole::System => return Vec::new(),
         };
         // Positional, and unique even where a parser repeats an id.
-        out.extend(split(doc(
-            format!("{i}:{}", turn.id),
-            role,
-            body,
-            turn.timestamp,
-        )));
+        split(self.doc(format!("{i}:{}", turn.id), role, body, turn.timestamp))
+    }
+
+    /// Everything the documents carry but the turns' words: when any of it
+    /// changes, every document does.
+    fn head(&self) -> Fnv {
+        let s = &self.detail.summary;
+        Fnv::new()
+            .bytes(&[DOCS_VERSION, u8::from(self.made.by_codeg)])
+            .bytes(&s.folder_id.to_le_bytes())
+            .bytes(&s.created_at.timestamp_millis().to_le_bytes())
+            .opt(self.made.bot.map(|b| b.to_string()).as_deref())
+            .opt(self.agent.as_deref())
+            .opt(self.title)
+    }
+}
+
+/// FNV-1a, 64 bits: the digest a conversation's mark keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn bytes(mut self, bytes: &[u8]) -> Self {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self
+    }
+
+    /// A text that may be missing, told apart from an empty one and from
+    /// what follows it.
+    fn opt(self, text: Option<&str>) -> Self {
+        match text {
+            None => self.bytes(&[0]),
+            Some(t) => self
+                .bytes(&[1])
+                .bytes(&(t.len() as u64).to_le_bytes())
+                .bytes(t.as_bytes()),
+        }
+    }
+
+    /// A turn as the mark knows it: its place in line, role, time and id —
+    /// what a stub keeps of it, and what a rewrite changes.
+    fn turn(self, turn: &MessageTurn) -> Self {
+        let role: u8 = match turn.role {
+            TurnRole::User => 0,
+            TurnRole::Assistant => 1,
+            TurnRole::System => 2,
+        };
+        self.bytes(&[role])
+            .bytes(&turn.timestamp.timestamp_millis().to_le_bytes())
+            .opt(Some(&turn.id))
+    }
+
+    fn hex(self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+/// The digest of the head and the first `k` turns, for every `k` from 0 to
+/// all of them.
+fn digests(head: Fnv, turns: &[MessageTurn]) -> Vec<Fnv> {
+    let mut out = Vec::with_capacity(turns.len() + 1);
+    let mut d = head;
+    out.push(d);
+    for t in turns {
+        d = d.turn(t);
+        out.push(d);
     }
     out
+}
+
+/// The mark of a conversation whose first `turns` turns are written: the
+/// digest of the ones before the last, which is written again next time
+/// (it may have grown).
+fn mark_of(digests: &[Fnv], turns: usize) -> SessionMark {
+    SessionMark {
+        turns: i32::try_from(turns).unwrap_or(i32::MAX),
+        digest: digests[turns.saturating_sub(1).min(digests.len() - 1)].hex(),
+    }
+}
+
+/// Where writing a conversation starts: at the last turn written before,
+/// when the ones before it are still those that were written (and what the
+/// documents carry is the same); from the start when it has no mark, or its
+/// transcript was rewritten (a rewind, a truncation, a turn in between that
+/// changed).
+fn resume_at(mark: Option<&SessionMark>, digests: &[Fnv]) -> usize {
+    let Some(m) = mark else {
+        return 0;
+    };
+    let settled = usize::try_from(m.turns).unwrap_or(0).saturating_sub(1);
+    match digests.get(settled) {
+        Some(d) if d.hex() == m.digest => settled,
+        _ => 0,
+    }
 }
 
 // ── reading the sources ─────────────────────────────────────────────────────
@@ -512,47 +702,65 @@ macro_rules! changed_after {
 /// through: a pass that could not read the account, or clear what it should
 /// have, is for the next pass to do again.
 pub(crate) async fn tidy(db: &AppDatabase, index: &HistoryIndex) -> bool {
-    let _one = index.rows.lock().await;
-    // No conversation is written while they are cleared.
-    let _write = index.write.lock().await;
     let conn = &db.conn;
     let mut done = true;
-    if let Err(e) = store::prune(conn).await {
+    // What is gone: looked for without the write lock, taken out a few at a
+    // time in the background. Nothing reads it back in (a row, a message, a
+    // conversation gone is not read again), so no reader waits for it.
+    let mut pace = Pace::background();
+    if let Err(e) = store::prune_paced(conn, &mut pace).await {
         tracing::debug!("[personal_agent] history prune: {e}");
         done = false;
     }
-    // Unread is not "none set up": an index is not dropped on a failed read.
-    let prefs = match svc::primary_bot(conn).await {
-        Ok(p) => p.map(|p| AccountView::from_settings(&p.settings).prefs),
-        Err(e) => {
-            tracing::debug!("[personal_agent] history tidy: account unread: {e}");
-            return false;
-        }
-    };
-    for (source, on) in [
-        (
-            SESSION,
-            prefs.as_ref().is_some_and(Prefs::searches_sessions),
-        ),
-        (TASK, prefs.as_ref().is_some_and(Prefs::searches_tasks)),
-    ] {
-        if on {
-            continue;
-        }
-        match store::has_source(conn, source).await {
-            Ok(false) => {}
-            Ok(true) => {
-                if let Err(e) = store::clear_source(conn, source).await {
-                    tracing::debug!("[personal_agent] history {source} not cleared: {e}");
+    {
+        let _one = index.rows.lock().await;
+        // No conversation is written while they are cleared.
+        let _write = index.write.lock().await;
+        // Unread is not "none set up": an index is not dropped on a failed
+        // read.
+        let prefs = match svc::primary_bot(conn).await {
+            Ok(p) => p.map(|p| AccountView::from_settings(&p.settings).prefs),
+            Err(e) => {
+                tracing::debug!("[personal_agent] history tidy: account unread: {e}");
+                pace.log("tidy");
+                return false;
+            }
+        };
+        for (source, on) in [
+            (
+                SESSION,
+                prefs.as_ref().is_some_and(Prefs::searches_sessions),
+            ),
+            (TASK, prefs.as_ref().is_some_and(Prefs::searches_tasks)),
+        ] {
+            if on {
+                continue;
+            }
+            match store::has_source(conn, source).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    if source == SESSION {
+                        index.forget_sessions();
+                    }
+                    // Under the locks a search waits for: short transactions
+                    // that let a waiting writer through, without waiting for
+                    // the foreground to go quiet.
+                    let mut hurried = Pace::foreground();
+                    let res = store::clear_source_paced(conn, source, &mut hurried).await;
+                    pace.absorb(&hurried);
+                    if let Err(e) = res {
+                        tracing::debug!("[personal_agent] history {source} not cleared: {e}");
+                        done = false;
+                    }
+                }
+                Err(e) => {
+                    tracing::debug!("[personal_agent] history {source} unread: {e}");
                     done = false;
                 }
             }
-            Err(e) => {
-                tracing::debug!("[personal_agent] history {source} unread: {e}");
-                done = false;
-            }
         }
     }
+    pace.log("tidy");
     done
 }
 
@@ -574,7 +782,37 @@ async fn deleted_bots(db: &AppDatabase) -> HashSet<i32> {
 
 /// Read the timeline, the messages and the tasks (when searched) from where
 /// they were last read.
+///
+/// A row is a short text: one transaction each, letting a writer that waits
+/// for the lock through between them (a search waits for this, so it does
+/// not wait for the foreground to go quiet).
 pub(crate) async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
+    let mut pace = Pace::foreground();
+    read_rows_with(db, index, &mut pace).await;
+    pace.log("rows");
+}
+
+/// Write `docs` for `source`'s `ref_id` at `pace`; whether it went.
+async fn put_row(
+    conn: &sea_orm::DatabaseConnection,
+    source: &str,
+    ref_id: i32,
+    docs: Vec<NewDoc>,
+    pace: &mut Pace,
+) -> bool {
+    if !pace.ready(conn).await {
+        return false;
+    }
+    match store::replace_counted(conn, source, ref_id, docs, pace).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::debug!("[personal_agent] history: {source} {ref_id} not indexed: {e}");
+            false
+        }
+    }
+}
+
+async fn read_rows_with(db: &AppDatabase, index: &HistoryIndex, pace: &mut Pace) {
     let _one = index.rows.lock().await;
     let conn = &db.conn;
     let prefs = active_prefs(db).await;
@@ -612,7 +850,7 @@ pub(crate) async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
                 Some(b) if deleted.contains(&b) => Vec::new(),
                 _ => timeline_doc(r, folder),
             };
-            if store::replace(conn, TIMELINE, r.id, docs).await.is_err() {
+            if !put_row(conn, TIMELINE, r.id, docs, pace).await {
                 return;
             }
         }
@@ -657,7 +895,7 @@ pub(crate) async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
             } else {
                 message_doc(m, line)
             };
-            if store::replace(conn, MESSAGE, m.id, docs).await.is_err() {
+            if !put_row(conn, MESSAGE, m.id, docs, pace).await {
                 return;
             }
         }
@@ -701,7 +939,7 @@ pub(crate) async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
                 .personal_agent_dispatch_id
                 .and_then(|d| by_dispatch.as_ref()?.get(&d).copied().flatten());
             let docs = task_doc(t, bot);
-            if store::replace(conn, TASK, t.id, docs).await.is_err() {
+            if !put_row(conn, TASK, t.id, docs, pace).await {
                 return;
             }
         }
@@ -711,6 +949,21 @@ pub(crate) async fn read_rows(db: &AppDatabase, index: &HistoryIndex) {
             break;
         }
     }
+}
+
+/// What became of a conversation handed to the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Indexed {
+    /// Written as it is now, or left as it was on purpose (not searched, an
+    /// assistant's own, a transcript that came back empty).
+    Done,
+    /// Its turns from this one on are to be written, and the detail holds
+    /// their words from a later turn only: read it again from here.
+    ReadFrom(usize),
+    /// Stopped partway: the conversations were forgotten meanwhile, the
+    /// pace's budget ran out, or a write failed. What went is kept with its
+    /// mark; the rest is for a later pass (the conversation stays unread).
+    Stopped,
 }
 
 /// Index one conversation as parsed — while the owner has conversations
@@ -723,32 +976,174 @@ pub(crate) async fn index_session(
     id: i32,
     updated_at: DateTime<Utc>,
     detail: &DbConversationDetail,
-) {
+) -> Indexed {
+    let mut pace = Pace::background();
+    index_parsed(db, index, makers, id, updated_at, detail, 0, &mut pace).await
+}
+
+/// [`index_session`] at `pace`, for a `detail` that holds the words of its
+/// turns from `content_from` on (the ones before may be stubs: id, role and
+/// time).
+///
+/// What was written before and is still so stays: the turns from the last
+/// one written on go in, a few at a time ([`resume_at`]). Each transaction
+/// carries the mark it brings the conversation to, so one stopped partway
+/// goes on from there; the last also carries the stamp that it is read.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn index_parsed(
+    db: &AppDatabase,
+    index: &HistoryIndex,
+    makers: &Makers,
+    id: i32,
+    updated_at: DateTime<Utc>,
+    detail: &DbConversationDetail,
+    content_from: usize,
+    pace: &mut Pace,
+) -> Indexed {
     let conn = &db.conn;
     if detail.summary.kind == ConversationKind::Personal {
-        return;
+        return Indexed::Done;
     }
-    let _write = index.write.lock().await;
-    if !active_prefs(db)
-        .await
-        .is_some_and(|p| p.searches_sessions())
-    {
-        return;
-    }
-    let res =
-        if detail.turns.is_empty() && store::has_docs(conn, SESSION, id).await.unwrap_or(false) {
-            store::stamp_session(conn, id, updated_at).await
-        } else {
-            let docs = session_docs(detail, makers.of(id, &detail.summary.kind));
-            store::replace_session(conn, id, updated_at, docs).await
-        };
-    if let Err(e) = res {
+    let _one = index.one.lock().await;
+    // Searched at all: read under the write lock, so a clearing done before
+    // is seen, and one done after is told by `cleared`.
+    let cleared = {
+        let _write = index.write.lock().await;
+        if !active_prefs(db)
+            .await
+            .is_some_and(|p| p.searches_sessions())
+        {
+            return Indexed::Done;
+        }
+        index.cleared.load(Ordering::Acquire)
+    };
+    let made = makers.of(id, &detail.summary.kind);
+    write_session(
+        conn,
+        index,
+        cleared,
+        made,
+        id,
+        updated_at,
+        detail,
+        content_from,
+        pace,
+    )
+    .await
+}
+
+/// The writing of [`index_parsed`], once the conversations are known to be
+/// searched as of `cleared`: every transaction checks, under the write lock,
+/// that they were not forgotten since.
+#[allow(clippy::too_many_arguments)]
+async fn write_session(
+    conn: &sea_orm::DatabaseConnection,
+    index: &HistoryIndex,
+    cleared: u64,
+    made: Made,
+    id: i32,
+    updated_at: DateTime<Utc>,
+    detail: &DbConversationDetail,
+    content_from: usize,
+    pace: &mut Pace,
+) -> Indexed {
+    let forgotten = || index.cleared.load(Ordering::Acquire) != cleared;
+    let failed = |e: crate::db::error::DbError| {
         tracing::debug!("[personal_agent] history: conversation {id} not indexed: {e}");
+        Indexed::Stopped
+    };
+    if detail.turns.is_empty() && store::has_docs(conn, SESSION, id).await.unwrap_or(false) {
+        let _write = index.write.lock().await;
+        if forgotten() {
+            return Indexed::Stopped;
+        }
+        return match store::stamp_session(conn, id, updated_at).await {
+            Ok(()) => Indexed::Done,
+            Err(e) => failed(e),
+        };
     }
+    let docs = SessionDocs::new(detail, made);
+    let digests = digests(docs.head(), &detail.turns);
+    let mark = match store::session_mark(conn, id).await {
+        Ok(m) => m,
+        Err(e) => return failed(e),
+    };
+    let from = resume_at(mark.as_ref(), &digests);
+    if from < content_from {
+        return Indexed::ReadFrom(from);
+    }
+    // What is written again goes out: the last turn written before (it may
+    // have grown), or everything.
+    let mut remove = match store::session_doc_ids(conn, id, from).await {
+        Ok(ids) => ids,
+        Err(e) => return failed(e),
+    };
+    let total = detail.turns.len();
+    let mut batch = if from == 0 { docs.title() } else { Vec::new() };
+    let mut next = from;
+    loop {
+        if !pace.ready(conn).await {
+            return Indexed::Stopped;
+        }
+        let room = pace.room();
+        if remove.len() > room {
+            // More to take out than one transaction holds: those first, on
+            // their own.
+            let out: Vec<i32> = remove.drain(..room).collect();
+            let _write = index.write.lock().await;
+            if forgotten() {
+                return Indexed::Stopped;
+            }
+            if let Err(e) = store::remove_docs(conn, &out, pace).await {
+                return failed(e);
+            }
+            continue;
+        }
+        // Whole turns, as many as the room holds (at least one).
+        let mut text: usize = batch.iter().map(|d| d.body.len()).sum();
+        while next < total
+            && (batch.is_empty() || (remove.len() + batch.len() < room && text < store::TEXT_MAX))
+        {
+            let more = docs.turn(next, &detail.turns[next]);
+            text += more.iter().map(|d| d.body.len()).sum::<usize>();
+            batch.extend(more);
+            next += 1;
+        }
+        let last = next == total;
+        let mark = mark_of(&digests, next);
+        let _write = index.write.lock().await;
+        if forgotten() {
+            return Indexed::Stopped;
+        }
+        if let Err(e) = store::put_session(
+            conn,
+            id,
+            &remove,
+            std::mem::take(&mut batch),
+            &mark,
+            last.then_some(updated_at),
+            pace,
+        )
+        .await
+        {
+            return failed(e);
+        }
+        remove.clear();
+        if last {
+            break;
+        }
+    }
+    pace.tally.conversations += 1;
+    Indexed::Done
 }
 
 /// Read the conversations changed since they were read, newest first, for
 /// up to `budget` (none: all of them). Whether some are left.
+///
+/// One at a time, each once nobody is being served; one read in the last
+/// [`REREAD_AFTER`] waits. A conversation is read from the cache's parse
+/// where there is one, and from the last turn written on: a transcript that
+/// only grew is not read whole again (see [`HOT_MINUTES`]).
 pub(crate) async fn read_sessions(
     db: &AppDatabase,
     index: &HistoryIndex,
@@ -779,35 +1174,68 @@ pub(crate) async fn read_sessions(
     let _reading = Reading(&index.reading);
     let makers = Makers::load(db).await;
     let deadline = budget.map(|b| std::time::Instant::now() + b);
-    let total = stale.len();
     let conn = &db.conn;
-    let mut parsed = stream::iter(stale.into_iter().map(|(id, at)| async move {
-        let detail = crate::commands::conversations::get_folder_conversation_core(conn, id).await;
-        (id, at, detail)
-    }))
-    .buffered(PARSE_CONCURRENCY);
-    let mut done = 0;
-    while let Some((id, at, detail)) = parsed.next().await {
-        done += 1;
-        match detail {
-            Ok((detail, _)) => index_session(db, index, &makers, id, at, &detail).await,
-            // Read again once it changes; until then what was found stays.
-            Err(e) => {
-                tracing::debug!("[personal_agent] history: conversation {id} unreadable: {e}");
-                let _write = index.write.lock().await;
-                if active_prefs(db)
-                    .await
-                    .is_some_and(|p| p.searches_sessions())
-                {
-                    let _ = store::stamp_session(conn, id, at).await;
+    let mut pace = Pace::background();
+    let mut left = false;
+    for (id, at) in stale {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            left = true;
+            break;
+        }
+        if index.read_lately(id) {
+            left = true;
+            continue;
+        }
+        // A parse is the heaviest part: not while someone is being served.
+        if !pace.ready(conn).await {
+            left = true;
+            break;
+        }
+        index.note_read(id);
+        let cache = if clock::now() - at < Duration::minutes(HOT_MINUTES) {
+            CacheUse::Fill
+        } else {
+            CacheUse::IfPresent
+        };
+        // The words from the last turn written on: all that is written,
+        // unless the transcript was rewritten.
+        let mut from = match store::session_mark(conn, id).await {
+            Ok(Some(m)) => usize::try_from(m.turns).unwrap_or(0).saturating_sub(1),
+            _ => 0,
+        };
+        loop {
+            match crate::commands::conversations::get_folder_conversation_from(
+                conn, id, from, cache,
+            )
+            .await
+            {
+                Ok(detail) => {
+                    let done =
+                        index_parsed(db, index, &makers, id, at, &detail, from, &mut pace).await;
+                    if let Indexed::ReadFrom(earlier) = done {
+                        if earlier < from {
+                            from = earlier;
+                            continue;
+                        }
+                    }
+                }
+                // Read again once it changes; until then what was found stays.
+                Err(e) => {
+                    tracing::debug!("[personal_agent] history: conversation {id} unreadable: {e}");
+                    let _write = index.write.lock().await;
+                    if active_prefs(db)
+                        .await
+                        .is_some_and(|p| p.searches_sessions())
+                    {
+                        let _ = store::stamp_session(conn, id, at).await;
+                    }
                 }
             }
-        }
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            return done < total;
+            break;
         }
     }
-    false
+    pace.log("conversations");
+    left
 }
 
 /// The usage sync's pass indexes the conversations it parses.
@@ -815,12 +1243,41 @@ pub(crate) struct IndexAsParsed<'a> {
     pub db: &'a AppDatabase,
     pub index: &'a HistoryIndex,
     pub makers: Makers,
+    /// The pass's pace, and what it wrote.
+    pace: tokio::sync::Mutex<Pace>,
+}
+
+impl<'a> IndexAsParsed<'a> {
+    pub(crate) fn new(db: &'a AppDatabase, index: &'a HistoryIndex, makers: Makers) -> Self {
+        Self {
+            db,
+            index,
+            makers,
+            pace: tokio::sync::Mutex::new(Pace::background()),
+        }
+    }
+
+    /// The pass's one line.
+    pub(crate) async fn log(&self) {
+        self.pace.lock().await.log("usage sync");
+    }
 }
 
 #[async_trait::async_trait]
 impl crate::commands::token_usage::ParsedConversation for IndexAsParsed<'_> {
     async fn parsed(&self, id: i32, updated_at: DateTime<Utc>, detail: &DbConversationDetail) {
-        index_session(self.db, self.index, &self.makers, id, updated_at, detail).await;
+        let mut pace = self.pace.lock().await;
+        index_parsed(
+            self.db,
+            self.index,
+            &self.makers,
+            id,
+            updated_at,
+            detail,
+            0,
+            &mut pace,
+        )
+        .await;
     }
 }
 
@@ -884,11 +1341,16 @@ impl super::host::EngineHost {
         let me = self.clone();
         tokio::spawn(async move {
             {
-                // Not while a pass writes.
+                // Not while a pass writes; a conversation being written
+                // stops at its next transaction.
                 let _rows = me.history.rows.lock().await;
                 let _sessions = me.history.sessions.lock().await;
                 let _write = me.history.write.lock().await;
-                if let Err(e) = store::clear_all(&me.db.conn).await {
+                me.history.forget_sessions();
+                let mut pace = Pace::foreground();
+                let res = store::clear_all_paced(&me.db.conn, &mut pace).await;
+                pace.log("rebuild");
+                if let Err(e) = res {
                     tracing::warn!("[personal_agent] history rebuild: {e}");
                     return;
                 }
@@ -1679,5 +2141,368 @@ mod tests {
         assert_eq!(since_of(" ", tz, now).unwrap(), None);
         assert!(since_of("last week", tz, now).is_err());
         assert!(since_of("0d", tz, now).is_err());
+    }
+
+    // ── a conversation written a few turns at a time ────────────────────────
+
+    use crate::db::service::personal_agent_history_service::{session_mark, stale_sessions};
+
+    const OWNERS: Made = Made {
+        by_codeg: false,
+        bot: None,
+    };
+
+    /// Turn `i`: the owner's when even, the agent's when odd, each with an id
+    /// and a time of its own.
+    fn said(i: usize, words: &str) -> MessageTurn {
+        serde_json::from_value(json!({
+            "id": format!("t{i}"),
+            "role": if i % 2 == 0 { "user" } else { "assistant" },
+            "blocks": [{ "type": "text", "text": words }],
+            "timestamp": Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0).unwrap()
+                + Duration::seconds(i as i64),
+        }))
+        .unwrap()
+    }
+
+    fn lines(n: usize) -> Vec<MessageTurn> {
+        (0..n)
+            .map(|i| said(i, &format!("line {i} about the zebrafish")))
+            .collect()
+    }
+
+    /// What a cached tail view keeps of a turn before it: id, role, time.
+    fn stub(t: &MessageTurn) -> MessageTurn {
+        let mut t = t.clone();
+        t.blocks.clear();
+        t
+    }
+
+    async fn conversation(title: &str) -> (AppDatabase, DbConversationDetail) {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let folder = crate::db::service::folder_service::add_folder(&db.conn, "/tmp/history-marks")
+            .await
+            .unwrap();
+        let c = crate::db::service::conversation_service::create(
+            &db.conn,
+            folder.id,
+            crate::models::AgentType::ClaudeCode,
+            Some(title.into()),
+            None,
+        )
+        .await
+        .unwrap();
+        let summary = crate::db::service::conversation_service::get_by_id(&db.conn, c.id)
+            .await
+            .unwrap();
+        let detail = DbConversationDetail {
+            summary,
+            turns: Vec::new(),
+            history_unavailable: None,
+            session_stats: None,
+            transcript_watermark: None,
+            in_flight_user_turn_id: None,
+            turns_offset: None,
+            turns_total: None,
+            assistant_turns_before_offset: None,
+            user_turns_before_offset: None,
+            prefix_hash: None,
+            uncovered_prefix_max_ts: None,
+        };
+        (db, detail)
+    }
+
+    /// A document as the index holds it, without its row id.
+    type Row = (
+        String,
+        String,
+        String,
+        i32,
+        DateTime<Utc>,
+        Option<String>,
+        Option<i32>,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+    );
+
+    /// The conversation's documents in the index, by part.
+    async fn held(db: &AppDatabase, id: i32) -> Vec<Row> {
+        use crate::db::entities::personal_agent_history_doc as doc;
+        let mut rows: Vec<Row> = doc::Entity::find()
+            .filter(doc::Column::Source.eq(SESSION))
+            .filter(doc::Column::RefId.eq(id))
+            .all(&db.conn)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| {
+                (
+                    d.part,
+                    d.role,
+                    d.body,
+                    d.weight,
+                    d.at,
+                    d.title,
+                    d.folder_id,
+                    d.agent_type,
+                    d.bot_id,
+                    d.conversation_id,
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
+
+    /// What a full index of `detail` holds: all its documents, written at
+    /// once.
+    fn full(detail: &DbConversationDetail) -> Vec<Row> {
+        let mut rows: Vec<Row> = session_docs(detail, OWNERS)
+            .into_iter()
+            .map(|d| {
+                (
+                    d.part,
+                    d.role.to_string(),
+                    d.body,
+                    d.weight,
+                    d.at,
+                    d.title,
+                    d.folder_id,
+                    d.agent_type,
+                    d.bot_id,
+                    d.conversation_id,
+                )
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
+
+    async fn write(
+        db: &AppDatabase,
+        index: &HistoryIndex,
+        detail: &DbConversationDetail,
+        content_from: usize,
+        pace: &mut Pace,
+    ) -> Indexed {
+        let cleared = index.cleared.load(Ordering::Acquire);
+        write_session(
+            &db.conn,
+            index,
+            cleared,
+            OWNERS,
+            detail.summary.id,
+            detail.summary.updated_at,
+            detail,
+            content_from,
+            pace,
+        )
+        .await
+    }
+
+    async fn turns_marked(db: &AppDatabase, id: i32) -> Option<i32> {
+        session_mark(&db.conn, id).await.unwrap().map(|m| m.turns)
+    }
+
+    #[tokio::test]
+    async fn a_conversation_that_grew_gets_only_its_new_turns_and_reads_as_a_full_index() {
+        let (db, mut detail) = conversation("Zebrafish tank").await;
+        let index = HistoryIndex::default();
+        let id = detail.summary.id;
+        let mut turns = lines(6);
+        // The answer still being written.
+        turns[5] = said(5, "Looking");
+        detail.turns = turns.clone();
+        let mut pace = Pace::foreground();
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut pace).await,
+            Indexed::Done
+        );
+        assert_eq!(held(&db, id).await, full(&detail));
+        assert_eq!(turns_marked(&db, id).await, Some(6));
+        assert!(stale_sessions(&db.conn).await.unwrap().is_empty(), "read");
+
+        // The answer went on and four turns came. Read as a cached tail view
+        // gives it, the turns written before are stubs.
+        turns[5] = said(5, "Looking. Found it: the zebrafish tank heater");
+        turns.extend((6..10).map(|i| said(i, &format!("more {i} on the zebrafish"))));
+        detail.turns = turns
+            .iter()
+            .enumerate()
+            .map(|(i, t)| if i < 5 { stub(t) } else { t.clone() })
+            .collect();
+        let mut pace = Pace::foreground();
+        assert_eq!(
+            write(&db, &index, &detail, 5, &mut pace).await,
+            Indexed::Done
+        );
+        detail.turns = turns.clone();
+        assert_eq!(held(&db, id).await, full(&detail), "as a full index");
+        // The last turn written before went out and in again, with the new
+        // ones; nothing before it was touched.
+        assert_eq!((pace.tally.removed, pace.tally.inserted), (1, 5));
+        assert_eq!(pace.tally.txns, 1);
+        assert_eq!(turns_marked(&db, id).await, Some(10));
+
+        // Read again unchanged: its last turn again, nothing else.
+        let mut pace = Pace::foreground();
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut pace).await,
+            Indexed::Done
+        );
+        assert_eq!((pace.tally.removed, pace.tally.inserted), (1, 1));
+        assert_eq!(held(&db, id).await, full(&detail));
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_transcript_is_written_again_from_the_start() {
+        let (db, mut detail) = conversation("Rewind").await;
+        let index = HistoryIndex::default();
+        let id = detail.summary.id;
+        detail.turns = lines(8);
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut Pace::foreground()).await,
+            Indexed::Done
+        );
+        let before = held(&db, id).await.len();
+        assert_eq!(before, 9, "the title and eight turns");
+
+        // A rewind: from turn 3 on, other turns.
+        let mut turns = lines(3);
+        turns.extend((3..7).map(|i| {
+            let mut t = said(i, &format!("after the rewind {i}"));
+            t.id = format!("r{i}");
+            t
+        }));
+        // Read from the last turn written on, it is to be read again whole;
+        // nothing is written from the stubs.
+        let stubbed = DbConversationDetail {
+            turns: turns.iter().map(stub).collect(),
+            ..detail.clone()
+        };
+        assert_eq!(
+            write(&db, &index, &stubbed, 7, &mut Pace::foreground()).await,
+            Indexed::ReadFrom(0)
+        );
+        assert_eq!(held(&db, id).await.len(), before);
+        detail.turns = turns;
+        let mut pace = Pace::foreground();
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut pace).await,
+            Indexed::Done
+        );
+        assert_eq!(held(&db, id).await, full(&detail));
+        assert_eq!(pace.tally.removed as usize, before, "every document went");
+
+        // Cut short, fewer turns than were written: from the start again.
+        detail.turns = lines(2);
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut Pace::foreground()).await,
+            Indexed::Done
+        );
+        assert_eq!(held(&db, id).await, full(&detail));
+        assert_eq!(turns_marked(&db, id).await, Some(2));
+
+        // Renamed: every document carries the title, so all go again.
+        detail.summary.title = Some("Zebrafish, renamed".into());
+        detail.turns = lines(4);
+        let mut pace = Pace::foreground();
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut pace).await,
+            Indexed::Done
+        );
+        assert_eq!(held(&db, id).await, full(&detail));
+        assert_eq!(pace.tally.removed, 3, "the old title and both turns");
+    }
+
+    #[tokio::test]
+    async fn a_long_conversation_goes_in_transactions_of_its_own_and_a_stopped_one_goes_on() {
+        let (db, mut detail) = conversation("Long").await;
+        let index = HistoryIndex::default();
+        let id = detail.summary.id;
+        detail.turns = lines(40);
+        // Four documents a transaction, stopped after three.
+        let mut pace = Pace::foreground().with_room(4).with_budget(3);
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut pace).await,
+            Indexed::Stopped
+        );
+        assert_eq!((pace.tally.txns, pace.tally.largest), (3, 4));
+        // Each went in on its own: the title and eleven turns, with the mark.
+        assert_eq!(held(&db, id).await.len(), 12);
+        assert_eq!(turns_marked(&db, id).await, Some(11));
+        assert!(
+            stale_sessions(&db.conn)
+                .await
+                .unwrap()
+                .iter()
+                .any(|(c, _)| *c == id),
+            "not read before its last transaction"
+        );
+
+        // The next pass goes on from there: the last turn written goes
+        // again, nothing before it.
+        let mut pace = Pace::foreground().with_room(4);
+        assert_eq!(
+            write(&db, &index, &detail, 0, &mut pace).await,
+            Indexed::Done
+        );
+        assert_eq!((pace.tally.removed, pace.tally.inserted), (1, 30));
+        assert_eq!((pace.tally.txns, pace.tally.largest), (8, 4));
+        assert_eq!(held(&db, id).await, full(&detail));
+        assert!(stale_sessions(&db.conn).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_conversation_forgotten_while_written_stops_at_its_next_transaction() {
+        let (db, mut detail) = conversation("Forgotten").await;
+        let index = HistoryIndex::default();
+        let id = detail.summary.id;
+        detail.turns = lines(10);
+        let cleared = index.cleared.load(Ordering::Acquire);
+        index.forget_sessions();
+        let mut pace = Pace::foreground();
+        let done = write_session(
+            &db.conn,
+            &index,
+            cleared,
+            OWNERS,
+            id,
+            detail.summary.updated_at,
+            &detail,
+            0,
+            &mut pace,
+        )
+        .await;
+        assert_eq!(done, Indexed::Stopped);
+        assert_eq!(pace.tally.txns, 0);
+        assert!(held(&db, id).await.is_empty());
+    }
+
+    #[test]
+    fn the_mark_tells_a_transcript_that_grew_from_one_rewritten() {
+        let head = Fnv::new().opt(Some("t"));
+        let turns = lines(5);
+        let d = digests(head, &turns);
+        let mark = mark_of(&d, 5);
+        assert_eq!(mark.turns, 5);
+        // Grown, or its last turn changed: from the last turn written.
+        let mut grown = lines(8);
+        grown[4] = said(4, "changed");
+        assert_eq!(resume_at(Some(&mark), &digests(head, &grown)), 4);
+        // A turn before it changed, the head changed, fewer turns, no mark:
+        // from the start.
+        let mut rewritten = lines(8);
+        rewritten[2].timestamp += Duration::seconds(30);
+        assert_eq!(resume_at(Some(&mark), &digests(head, &rewritten)), 0);
+        assert_eq!(
+            resume_at(Some(&mark), &digests(Fnv::new().opt(Some("u")), &turns)),
+            0
+        );
+        assert_eq!(resume_at(Some(&mark), &digests(head, &lines(3))), 0);
+        assert_eq!(resume_at(None, &d), 0);
+        // Its last turn gone: from where it was, nothing new to write.
+        assert_eq!(resume_at(Some(&mark), &digests(head, &lines(4))), 4);
     }
 }

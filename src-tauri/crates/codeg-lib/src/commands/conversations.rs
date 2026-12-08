@@ -1837,6 +1837,27 @@ pub(crate) async fn get_folder_conversation_with_text(
     Ok((loaded.into_detail(shaped), parsed_title))
 }
 
+/// [`get_folder_conversation_core`] for a background reader that reads the
+/// words of the turns from `from` on only (the history index, after the
+/// turns it has). The turns before may come back as stubs (id, role,
+/// timestamp), so a large transcript the cache keeps as a tail view is not
+/// rebuilt whole for it. `cache` says whether a parse may be added to the
+/// transcript cache.
+pub(crate) async fn get_folder_conversation_from(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    from: usize,
+    cache: CacheUse,
+) -> Result<DbConversationDetail, AppCommandError> {
+    let need = ContentNeed::Window {
+        req: Some(crate::commands::turn_window::TurnWindowReq::FromIndex(from)),
+        in_flight_since: None,
+    };
+    let loaded = load_folder_conversation(conn, conversation_id, need, cache).await?;
+    let shaped = shape_turns(loaded.all_turns(), &loaded.children, None, None);
+    Ok(loaded.into_detail(shaped))
+}
+
 /// Which turns' content a detail read uses, decided over the whole turn list
 /// (see [`Need`]). The parse it is handed to runs on the blocking pool, so it
 /// is plain data rather than a closure.
