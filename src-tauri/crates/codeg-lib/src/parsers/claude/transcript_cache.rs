@@ -1461,7 +1461,7 @@ fn stub_copy(detail: &ConversationDetail, from: usize) -> ConversationDetail {
                 completed_at: t.completed_at,
                 agent_message_id: t.agent_message_id.clone(),
                 spoken: t.spoken,
-                rewind_block: t.rewind_block.clone(),
+                rewind_block: t.rewind_block,
             }
         })
         .collect();

@@ -193,25 +193,22 @@ impl Split {
             return Err(Guard::Mismatch);
         }
         for block in live.iter().flat_map(|t| t.blocks.iter()) {
-            match block {
+            let crosses = match block {
                 ContentBlock::ToolUse {
                     tool_use_id: Some(id),
                     ..
                 } => {
                     let h = hash_id(id);
-                    if self.tool_use_ids.contains(&h) || self.tool_result_ids.contains(&h) {
-                        return Err(Guard::ToolIds);
-                    }
+                    self.tool_use_ids.contains(&h) || self.tool_result_ids.contains(&h)
                 }
                 ContentBlock::ToolResult {
                     tool_use_id: Some(id),
                     ..
-                } => {
-                    if self.tool_use_ids.contains(&hash_id(id)) {
-                        return Err(Guard::ToolIds);
-                    }
-                }
-                _ => {}
+                } => self.tool_use_ids.contains(&hash_id(id)),
+                _ => false,
+            };
+            if crosses {
+                return Err(Guard::ToolIds);
             }
         }
         for (launch, (task, fingerprint)) in &self.acks {
