@@ -47,14 +47,17 @@ const ROOM_MAX: usize = 256;
 /// A transaction's text at most, in bytes. A turn's pieces go together, so
 /// a transaction holding one long turn can carry more.
 pub const TEXT_MAX: usize = 100_000;
-/// How long a background transaction waits for the foreground to go quiet
-/// before it goes anyway: busy all along, the index still moves on, one
-/// short transaction at a time.
+/// How long a background transaction waits while people are being served
+/// (a request lately) before it goes anyway: busy all along, the index still
+/// moves on, one short transaction at a time.
 const DEFER_MAX: Duration = Duration::from_secs(2);
-/// How long a hurried one waits while another connection is in use: long
-/// enough for a writer that waited for the lock to get it (SQLite's busy
-/// handler looks again every few to 25 ms early in its wait).
-const HURRIED_MAX: Duration = Duration::from_millis(50);
+/// How long a transaction waits while another pooled connection is in use.
+/// A writer waiting for the lock holds one, and gets the lock within this
+/// (SQLite's busy handler looks again every few to 25 ms early in its wait);
+/// so may a reader, or a caller's own future parked mid-query, which never
+/// lets go while the pass runs — so not for long.
+const IN_USE_MAX: Duration = Duration::from_millis(250);
+const HURRIED_IN_USE_MAX: Duration = Duration::from_millis(50);
 /// How often a waiting transaction looks again. The pool takes back the
 /// connection of the pass's own last statement on a task of its own, so the
 /// first looks come quickly.
@@ -138,25 +141,31 @@ impl Pace {
         self.room
     }
 
-    /// Whether the next transaction may go, and when. In the background,
-    /// once nobody is being served (`db::foreground`), or after
-    /// [`DEFER_MAX`]; hurried, once no other connection is in use (a writer
-    /// waiting for the lock holds one), or after [`HURRIED_MAX`]. `false`
-    /// once the budget is spent. Called between transactions, never inside
-    /// one: a connection the caller held would count as someone else's.
+    /// Whether the next transaction may go, and when (`db::foreground`):
+    /// in the background, once no request was served lately (or after
+    /// [`DEFER_MAX`]) and no other connection is in use (or after
+    /// [`IN_USE_MAX`]); hurried, only the second, and for less. `false` once
+    /// the budget is spent. Called between transactions, never inside one:
+    /// a connection the caller held would count as someone else's.
     pub async fn ready(&mut self, conn: &DatabaseConnection) -> bool {
         if self.budget == Some(0) {
             return false;
         }
         tokio::task::yield_now().await;
-        let (busy, max): (fn(&DatabaseConnection) -> bool, Duration) = if self.background {
-            (foreground::busy, DEFER_MAX)
+        let in_use_max = if self.background {
+            IN_USE_MAX
         } else {
-            (another_connection_in_use, HURRIED_MAX)
+            HURRIED_IN_USE_MAX
         };
         let start = Instant::now();
         let mut step = 0;
-        while busy(conn) && start.elapsed() < max {
+        loop {
+            let waited = start.elapsed();
+            let serving = self.background && foreground::served_lately() && waited < DEFER_MAX;
+            let in_use = foreground::connections_in_use(conn) > 0 && waited < in_use_max;
+            if !serving && !in_use {
+                break;
+            }
             let ms = DEFER_STEPS_MS[step.min(DEFER_STEPS_MS.len() - 1)];
             step += 1;
             tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -239,10 +248,6 @@ impl Pace {
             tracing::debug!("{line}");
         }
     }
-}
-
-fn another_connection_in_use(conn: &DatabaseConnection) -> bool {
-    foreground::connections_in_use(conn) > 0
 }
 
 /// Documents out by id, in transactions of [`Pace::room`], each when the

@@ -9,7 +9,9 @@
 //!   * a pooled database connection in use. A request reading or writing holds
 //!     one, and so does a writer waiting out another's write lock. Background
 //!     work asks between its transactions, when it holds none itself, so any
-//!     connection in use is someone else's.
+//!     connection in use is someone else's — though not always someone being
+//!     served (a future parked mid-query keeps its connection), so this one
+//!     is waited on only briefly.
 //!
 //! A long request that does not touch the database (an upload, a model call)
 //! counts only as it starts and ends, so it never holds background work back.
