@@ -9,8 +9,10 @@ import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { ActivityLiveProvider } from "./activity/activity-live-context"
 import {
   CompletedTurnContent,
+  isStatusLine,
   resetManualFoldMemory,
   splitAssistantTurnParts,
+  STATUS_LINE_CHARS,
 } from "./completed-turn-content"
 
 // A hand-opened fold is also remembered by the reply's first tool call id, and
@@ -62,6 +64,9 @@ const toggle = () =>
   screen.getByRole("button", { name: /^(Activity|Working)$/ })
 const queryToggle = () =>
   screen.queryByRole("button", { name: /^(Activity|Working)$/ })
+/** Every fold control in a reply cut into runs: one chip per run. */
+const toggles = () =>
+  screen.queryAllByRole("button", { name: /^(Activity|Working)$/ })
 
 describe("splitAssistantTurnParts", () => {
   it("keeps only the trailing final response outside progress", () => {
@@ -140,8 +145,12 @@ describe("a reply a Stop hook reopened", () => {
       />
     )
 
-    const trigger = toggle()
-    expect(trigger).toHaveAttribute("aria-expanded", "false")
+    // Each stretch's work folds under a chip of its own.
+    const chips = toggles()
+    expect(chips).toHaveLength(2)
+    for (const chip of chips) {
+      expect(chip).toHaveAttribute("aria-expanded", "false")
+    }
     expect(screen.getByText(/Decision for you:/)).toBeInTheDocument()
     expect(
       screen.getByText(/go ahead with the dev rollout\?/)
@@ -176,7 +185,7 @@ describe("a reply a Stop hook reopened", () => {
         completed
       />
     )
-    fireEvent.click(toggle())
+    for (const chip of toggles()) fireEvent.click(chip)
 
     const text = container.textContent ?? ""
     const at = (needle: string) => {
@@ -186,7 +195,8 @@ describe("a reply a Stop hook reopened", () => {
     }
     expect(at("pytest")).toBeLessThan(at("Decision for you"))
     expect(at("Decision for you")).toBeLessThan(at("Stop hook"))
-    expect(at("Stop hook")).toBeLessThan(at(HOOK_REPLY))
+    expect(at("Stop hook")).toBeLessThan(at("Neither file changed"))
+    expect(at("Neither file changed")).toBeLessThan(at(HOOK_REPLY))
   })
 
   it("still shows the report when nothing before the hook was work", () => {
@@ -203,9 +213,9 @@ describe("a reply a Stop hook reopened", () => {
     expect(screen.queryByText("Neither file changed")).not.toBeInTheDocument()
   })
 
-  it("stays expanded when the reply to the hook stopped on its work", () => {
+  it("keeps the run it stopped on open when the reply to the hook ends on its work", () => {
     // The earlier stretch's answer must not make it safe to fold away the card
-    // the reply finally stopped on.
+    // the reply finally stopped on: only the run the report follows folds.
     const parts: AdaptedContentPart[] = [
       ...stopHookTurn().slice(0, 4),
       {
@@ -221,7 +231,9 @@ describe("a reply a Stop hook reopened", () => {
       <CompletedTurnContent parts={parts} durationMs={9_000} completed />
     )
 
-    expect(queryToggle()).toBeNull()
+    expect(toggles()).toHaveLength(1)
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByRole("button", { name: /pytest/ })).toBeNull()
     expect(screen.getByText(/Decision for you:/)).toBeInTheDocument()
     expect(
       screen.getAllByText("Checked in the browser.").length
@@ -259,77 +271,381 @@ describe("a reply a Stop hook reopened", () => {
   })
 })
 
-describe("a long note before the reply's last work", () => {
-  const NOTE =
-    "Here is where things stand. " +
-    "The OCR path now runs on the fast profile and every check passes. ".repeat(
-      10
-    ) +
-    "Should I roll it out to dev?"
-  const noteTurn = (closing: string): AdaptedContentPart[] => [
-    { type: "reasoning", content: "Checking", isStreaming: false },
-    { type: "text", text: NOTE },
-    {
-      type: "tool-call",
-      toolCallId: "call-lint",
-      toolName: "Bash",
-      input: '{"command":"pnpm lint"}',
-      state: "output-available",
-      output: "ok",
-    },
-    { type: "text", text: closing },
-  ]
+describe("isStatusLine", () => {
+  it("is one short line of prose that narrates the work", () => {
+    expect(isStatusLine("Let me check the logs.")).toBe(true)
+    expect(isStatusLine("Now running the tests:")).toBe(true)
+    expect(isStatusLine("Reading `src/app.tsx` next.")).toBe(true)
+    expect(isStatusLine("   ")).toBe(true)
+    expect(isStatusLine("x".repeat(STATUS_LINE_CHARS))).toBe(true)
+  })
 
-  it("stays visible when the reply then closes on a short line", () => {
-    expect(NOTE.length).toBeGreaterThanOrEqual(600)
-    const parts = noteTurn("Lint is clean too.")
+  it("is not anything longer, or on more than one line", () => {
+    expect(isStatusLine("x".repeat(STATUS_LINE_CHARS + 1))).toBe(false)
+    expect(isStatusLine("Done.\nNow the docs.")).toBe(false)
+    expect(isStatusLine("Done.\n\nNow the docs.")).toBe(false)
+  })
+
+  it("is not a code block, a list, a table or a heading, however short", () => {
+    expect(isStatusLine("```\nls\n```")).toBe(false)
+    expect(isStatusLine("```ls```")).toBe(false)
+    expect(isStatusLine("- one thing")).toBe(false)
+    expect(isStatusLine("1. one thing")).toBe(false)
+    expect(isStatusLine("| a | b |")).toBe(false)
+    expect(isStatusLine("## Result")).toBe(false)
+  })
+
+  it("is not a question, unless the mark is in code or a link", () => {
+    expect(isStatusLine("Want me to merge it?")).toBe(false)
+    expect(isStatusLine("לשלוח את זה?")).toBe(false)
+    expect(isStatusLine("要合并吗？")).toBe(false)
+    expect(isStatusLine("Matching `a?b` in the parser.")).toBe(true)
+    expect(isStatusLine("Fetching https://example.com/a?b=1 now.")).toBe(true)
+  })
+})
+
+const bash = (id: string, command: string): AdaptedContentPart => ({
+  type: "tool-call",
+  toolCallId: id,
+  toolName: "Bash",
+  input: JSON.stringify({ command }),
+  state: "output-available",
+  output: "ok",
+})
+
+/** The command rows a reply draws: what its open runs show. */
+const commandRow = (command: string | RegExp) =>
+  screen.queryByRole("button", { name: command })
+
+// The turn from the bug report (2026-12-09): asked to rewrite a message in the
+// owner's style, the agent answered mid-turn with the draft in a code block,
+// ran two more commands, and then a background sub-agent's report arrived and
+// closed the turn. Folding everything before the last command hid the answer,
+// draft included, under "Activity · 5 steps".
+const STYLE_ANSWER =
+  "Got it: short lines, commas inside a line, a line break instead of a full stop. " +
+  "This is the version the other session is sending now:\n\n" +
+  "```\nThanks for today\nthe draft is ready, the numbers are in\ntalk tomorrow\n```\n\n" +
+  "I've saved the style in memory, so later drafts follow it."
+const BACKGROUND_REPORT =
+  "Chat search reaching deleted cases is fixed on dev. " +
+  "The index now keeps a tombstone for each deleted case, and the search reads it. ".repeat(
+    8
+  ) +
+  "\n\n**Two decisions for you:** ship it to production now, or wait for the weekly window?"
+
+const styleTurn = (): AdaptedContentPart[] => [
+  { type: "reasoning", content: "Reading the style notes", isStreaming: false },
+  {
+    type: "tool-call",
+    toolCallId: "call-memory",
+    toolName: "Write",
+    input: JSON.stringify({
+      file_path: "memory/writing-style.md",
+      content: "short lines",
+    }),
+    state: "output-available",
+    output: "ok",
+  },
+  { type: "text", text: STYLE_ANSWER },
+  bash("call-status", "git status"),
+  bash("call-log", "git log -1"),
+  { type: "text", text: BACKGROUND_REPORT },
+]
+
+describe("notes the agent writes between its work", () => {
+  it("keep a mid-turn answer in view when a long report closes the turn", () => {
+    const parts = styleTurn()
     expect(
-      splitAssistantTurnParts(parts, { keepLongNotes: true }).segments
+      splitAssistantTurnParts(parts, { keepNotes: true }).segments
     ).toEqual([
-      { hook: null, progress: [parts[0]], answer: [parts[1]] },
-      { hook: null, progress: [parts[2]], answer: [parts[3]] },
+      { hook: null, progress: parts.slice(0, 2), answer: [parts[2]] },
+      { hook: null, progress: parts.slice(3, 5), answer: [parts[5]] },
     ])
 
-    renderWithIntl(
-      <CompletedTurnContent parts={parts} durationMs={30_000} completed />
+    const { container } = renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={289_000} completed />
     )
+    const text = container.textContent ?? ""
+    // Both texts: the answer whole, from its first words, past the draft's
+    // code block, to its last line; and the report.
+    expect(screen.getByText(/Got it: short lines/)).toBeInTheDocument()
     expect(
-      screen.getByText(/Should I roll it out to dev\?/)
+      screen.getByText(/I've saved the style in memory/)
     ).toBeInTheDocument()
-    expect(screen.getByText("Lint is clean too.")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /pnpm lint/ })).toBeNull()
-    expect(screen.queryByText("Checking")).not.toBeInTheDocument()
+    expect(screen.getByText(/Two decisions for you:/)).toBeInTheDocument()
+    // Each run of work folds under its own chip, in place.
+    const chips = toggles()
+    expect(chips).toHaveLength(2)
+    for (const chip of chips) {
+      expect(chip).toHaveAttribute("aria-expanded", "false")
+    }
+    expect(screen.queryByText(/Ran 2 commands/)).toBeNull()
+    expect(screen.queryByText("Reading the style notes")).toBeNull()
+    // Answer, chip, report, in that order; the reply's time on its header.
+    expect(text.indexOf("Got it")).toBeLessThan(text.indexOf("2 steps"))
+    expect(text.indexOf("2 steps")).toBeLessThan(
+      text.indexOf("Chat search reaching")
+    )
+    expect(document.querySelector("div.activity-capsule")!.textContent).toMatch(
+      /4m 49s$/
+    )
   })
 
-  it("folds as before when the closing answer is itself long", () => {
-    const parts = noteTurn("Final summary. ".repeat(45))
+  it("fold a short status line with the work around it", () => {
+    const parts: AdaptedContentPart[] = [
+      { type: "text", text: "Let me check the logs." },
+      bash("call-logs", "tail app.log"),
+      { type: "text", text: "Now running the tests:" },
+      bash("call-tests", "pnpm test"),
+      { type: "text", text: "All 12 tests pass." },
+    ]
     expect(
-      splitAssistantTurnParts(parts, { keepLongNotes: true }).segments
-    ).toHaveLength(1)
+      splitAssistantTurnParts(parts, { keepNotes: true }).segments
+    ).toEqual([{ hook: null, progress: parts.slice(0, 4), answer: [parts[4]] }])
 
     renderWithIntl(
-      <CompletedTurnContent parts={parts} durationMs={30_000} completed />
+      <CompletedTurnContent parts={parts} durationMs={20_000} completed />
+    )
+    expect(toggles()).toHaveLength(1)
+    expect(screen.queryByText("Let me check the logs.")).toBeNull()
+    expect(screen.queryByText("Now running the tests:")).toBeNull()
+    expect(screen.getByText("All 12 tests pass.")).toBeInTheDocument()
+
+    // Opening the chip shows them with its steps.
+    fireEvent.click(toggle())
+    expect(screen.getByText("Let me check the logs.")).toBeInTheDocument()
+    expect(screen.getByText("Now running the tests:")).toBeInTheDocument()
+    expect(commandRow(/pnpm test/)).not.toBeNull()
+  })
+
+  it("keep a question asked mid-turn in view, however short", () => {
+    const parts: AdaptedContentPart[] = [
+      bash("call-diff", "git diff"),
+      { type: "text", text: "Should I also update the docs?" },
+      bash("call-lint", "pnpm lint"),
+      { type: "text", text: "Lint is clean." },
+    ]
+    renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={8_000} completed />
     )
     expect(
-      screen.queryByText(/Should I roll it out to dev\?/)
-    ).not.toBeInTheDocument()
+      screen.getByText("Should I also update the docs?")
+    ).toBeInTheDocument()
+    expect(screen.getByText("Lint is clean.")).toBeInTheDocument()
+    expect(toggles()).toHaveLength(2)
+    expect(commandRow(/pnpm lint/)).toBeNull()
   })
 
-  it("is left alone while the reply is still streaming", () => {
-    const parts = noteTurn("Lint is clean too.")
-    expect(splitAssistantTurnParts(parts).segments).toHaveLength(1)
-  })
-
-  it("does not make a reply that ends on its work foldable", () => {
-    // No closing answer: the reply stays fully expanded, exactly as before.
-    const parts = noteTurn("").slice(0, 3)
-    renderWithIntl(
-      <CompletedTurnContent parts={parts} durationMs={30_000} completed />
+  it("give each run its own chip, opened on its own", () => {
+    const parts: AdaptedContentPart[] = [
+      bash("call-a1", "ls src"),
+      bash("call-a2", "ls docs"),
+      {
+        type: "text",
+        text: "Two places need the change:\n\n- the parser\n- the docs",
+      },
+      bash("call-b1", "sed -i s/a/b/ parser.ts"),
+      { type: "text", text: "The parser now reads:\n\n```ts\nparse(b)\n```" },
+      bash("call-c1", "pnpm test"),
+      bash("call-c2", "pnpm lint"),
+      bash("call-c3", "pnpm build"),
+      { type: "text", text: "Both are updated and the build passes." },
+    ]
+    const { container } = renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={60_000} completed />
     )
+    const chips = toggles()
+    expect(chips).toHaveLength(3)
+    const capsules = [...document.querySelectorAll("div.activity-capsule")]
+    expect(capsules.map((c) => c.textContent)).toEqual([
+      "Activity2 steps · 1m 0s",
+      "Activity1 step",
+      "Activity3 steps",
+    ])
+
+    // The middle chip opens its own run and nothing else.
+    fireEvent.click(chips[1]!)
+    expect(chips[1]).toHaveAttribute("aria-expanded", "true")
+    expect(chips[0]).toHaveAttribute("aria-expanded", "false")
+    expect(chips[2]).toHaveAttribute("aria-expanded", "false")
+    expect(commandRow(/sed -i/)).not.toBeNull()
+    expect(commandRow(/ls src/)).toBeNull()
+    expect(commandRow(/pnpm build/)).toBeNull()
+
+    // Reads in order: chip, note, chip (open), note, chip, closing.
+    const text = container.textContent ?? ""
+    const at = (needle: string) => {
+      const index = text.indexOf(needle)
+      expect(index, needle).toBeGreaterThanOrEqual(0)
+      return index
+    }
+    expect(at("2 steps")).toBeLessThan(at("Two places"))
+    expect(at("Two places")).toBeLessThan(at("sed -i"))
+    expect(at("sed -i")).toBeLessThan(at("The parser now reads"))
+    expect(at("The parser now reads")).toBeLessThan(at("3 steps"))
+    expect(at("3 steps")).toBeLessThan(at("the build passes"))
+
+    // Its foot folds it again.
+    fireEvent.click(screen.getByRole("button", { name: /^Collapse 1 step$/ }))
+    expect(chips[1]).toHaveAttribute("aria-expanded", "false")
+  })
+
+  it("leave a reply of text alone unchanged", () => {
+    const parts: AdaptedContentPart[] = [
+      {
+        type: "text",
+        text: "Here is the plan:\n\n1. Parse\n2. Render\n\nWant me to start?",
+      },
+      { type: "text", text: "Short line." },
+    ]
+    expect(
+      splitAssistantTurnParts(parts, { keepNotes: true }).segments
+    ).toEqual([{ hook: null, progress: [], answer: parts }])
+
+    renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={4_000} completed />
+    )
+    expect(screen.getByText("Reply")).toBeInTheDocument()
     expect(queryToggle()).toBeNull()
-    expect(
-      screen.getByText(/Should I roll it out to dev\?/)
-    ).toBeInTheDocument()
+    expect(screen.getByText("Short line.")).toBeInTheDocument()
+  })
+
+  it("open on a note under the reply's header, the reply's time on it", () => {
+    const parts: AdaptedContentPart[] = [
+      { type: "text", text: "Here is what I found:\n\n- one\n- two" },
+      bash("call-check", "pnpm test"),
+      { type: "text", text: "Tests pass." },
+    ]
+    renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={9_000} completed />
+    )
+    const capsules = [...document.querySelectorAll("div.activity-capsule")]
+    expect(capsules.map((c) => c.textContent)).toEqual([
+      "Reply9s",
+      "Activity1 step",
+    ])
+    expect(toggles()).toHaveLength(1)
+    expect(screen.getByText("Here is what I found:")).toBeInTheDocument()
+  })
+
+  it("are not cut out while the reply streams", () => {
+    const parts = styleTurn()
+    expect(splitAssistantTurnParts(parts).segments).toHaveLength(1)
+
+    renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={null} completed={false} />
+    )
+    // One header over the whole reply, open, the answer on its rail.
+    expect(toggles()).toHaveLength(1)
+    expect(toggle()).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText(/Ran 2 commands/)).toBeInTheDocument()
+  })
+
+  it("keep the run the reply stopped on open, with nothing after it", () => {
+    const parts: AdaptedContentPart[] = [
+      { type: "reasoning", content: "Checking", isStreaming: false },
+      { type: "text", text: "Should I roll it out to dev?" },
+      bash("call-lint", "pnpm lint"),
+    ]
+    renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={30_000} completed />
+    )
+    // The run before the question folds; the one it stopped on cannot.
+    expect(toggles()).toHaveLength(1)
+    expect(screen.getByText("Should I roll it out to dev?")).toBeInTheDocument()
+    expect(commandRow(/pnpm lint/)).not.toBeNull()
+    expect(screen.queryByText("Checking")).toBeNull()
+  })
+
+  it("count a failure a later run redid as recovered on its chip", () => {
+    const failed: AdaptedContentPart = {
+      type: "tool-call",
+      toolCallId: "call-build-1",
+      toolName: "Bash",
+      input: JSON.stringify({ command: "pnpm build" }),
+      state: "output-error",
+      errorText: "exit 1",
+    }
+    const parts: AdaptedContentPart[] = [
+      failed,
+      {
+        type: "text",
+        text: "The build fails on a missing import:\n\n```\nimport x\n```",
+      },
+      bash("call-build-2", "pnpm build"),
+      { type: "text", text: "Fixed, the build passes." },
+    ]
+    renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={30_000} completed />
+    )
+    expect(screen.getByText("1 failed, recovered")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "1 failed" })).toBeNull()
+  })
+})
+
+describe("a run the reader opened", () => {
+  it("stays open when the thread rebuilds its parts, and folds on the next send", () => {
+    const view = renderWithIntl(
+      <CompletedTurnContent
+        parts={styleTurn()}
+        durationMs={289_000}
+        completed
+        foldEpoch={5}
+      />
+    )
+    fireEvent.click(toggles()[1]!)
+    view.unmount()
+
+    const again = renderWithIntl(
+      <CompletedTurnContent
+        parts={styleTurn()}
+        durationMs={289_000}
+        completed
+        foldEpoch={5}
+      />
+    )
+    expect(toggles()[0]).toHaveAttribute("aria-expanded", "false")
+    expect(toggles()[1]).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText(/Ran 2 commands/)).toBeInTheDocument()
+    again.unmount()
+
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={styleTurn()}
+        durationMs={289_000}
+        completed
+        foldEpoch={6}
+      />
+    )
+    for (const chip of toggles()) {
+      expect(chip).toHaveAttribute("aria-expanded", "false")
+    }
+    expect(screen.getByText(/Got it: short lines/)).toBeInTheDocument()
+  })
+
+  it("leaves the other runs of the current round as they were", () => {
+    // The round just finished: every run shows open, as a reply with one run
+    // does, and folding one leaves the rest.
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={styleTurn()}
+        durationMs={289_000}
+        completed
+        currentRound
+        roundOpen
+        foldEpoch={2}
+      />
+    )
+    const chips = toggles()
+    expect(chips.map((c) => c.getAttribute("aria-expanded"))).toEqual([
+      "true",
+      "true",
+    ])
+    fireEvent.click(chips[0]!)
+    expect(chips[0]).toHaveAttribute("aria-expanded", "false")
+    expect(chips[1]).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByText(/Ran 2 commands/)).toBeInTheDocument()
   })
 })
 

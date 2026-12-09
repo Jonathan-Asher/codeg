@@ -5,6 +5,7 @@ import {
   useCallback,
   useId,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type RefObject,
@@ -25,21 +26,23 @@ import {
 } from "@/components/ui/instant-collapsible"
 import { buildActivity, hasVisibleAnswer } from "@/lib/activity/build-activity"
 import { disclosureKeysFor } from "@/lib/activity/group"
+import { summarizeActivity } from "@/lib/activity/summarize"
 import { ActivityParts, ContentPartsRenderer } from "./content-parts-renderer"
 import { ActivityHeader } from "./activity/activity-header"
 import { useActivityLive } from "./activity/activity-live-context"
 import { openDisclosures } from "./activity/disclosure-store"
 import { useFoldBack } from "./activity/fold-back"
 import { WorkingMark } from "./activity/rail-icon"
+import type { ActivityFoot } from "./activity/timeline-foot"
 import type { ActivityModel } from "@/lib/activity/types"
 import { HookFeedbackMarker } from "./hook-feedback-marker"
 import { ReplyMotion } from "./reply-motion"
 
 /**
- * One stretch of a reply between boundaries: the work the fold hides, then the
- * answer that stays visible under it. `hook` is the Stop-hook feedback that
- * opened the stretch; `null` for the first one and for a stretch cut off by a
- * kept-visible note (see `LONG_NOTE_CHARS`).
+ * One run of a reply: the work its chip folds away, then the answer that stays
+ * visible under it. `hook` is the Stop-hook feedback that opened the run's
+ * stretch; `null` for the first stretch and for a run that starts after a note
+ * kept in view (see `staysInView`).
  */
 export interface AssistantTurnSegment {
   hook: AdaptedHookFeedbackPart | null
@@ -48,100 +51,133 @@ export interface AssistantTurnSegment {
 }
 
 export interface SplitAssistantTurnParts {
-  /** Every progress part of the reply, in order: what the fold hides. */
+  /** Every progress part of the reply, in order: what the folds hide. */
   progress: AdaptedContentPart[]
-  /** Every part that stays visible with the fold shut, in order. */
+  /** Every part that stays visible with the folds shut, in order. */
   answer: AdaptedContentPart[]
   /** The same parts in render order, cut at each boundary. */
   segments: AssistantTurnSegment[]
 }
 
 /**
- * A note before the reply's last work is kept visible when it is at least this
- * long and the reply's closing answer is shorter. Long prose in the middle of
- * a turn is a report, not a status line ("Now running the tests."), and when
- * the turn then closes on a line or two, that report is very likely what the
- * reader needed: an agent that wraps up, hits one more check, and signs off
- * briefly would otherwise have its whole report, question included, folded
- * away under the header. Showing a mid-turn report the reader did not need
- * costs a scroll; hiding a question costs a turn that sits idle.
+ * The longest note that still reads as a status line: what an agent says
+ * between two calls to narrate them ("Let me check the logs.", "Now running
+ * the tests:"). Past this, it is telling the reader something.
  */
-export const LONG_NOTE_CHARS = 600
+export const STATUS_LINE_CHARS = 160
 
-function visibleTextLength(parts: AdaptedContentPart[]): number {
-  let length = 0
-  for (const part of parts) {
-    if (part.type === "text") length += part.text.trim().length
-  }
-  return length
+/** A fenced code block, opening or closing. */
+const FENCE = /```|~~~/
+/** A line that starts a block of its own: a list item, a heading, a quote, a
+ *  table row. */
+const BLOCK_START = /^\s*(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\|)/
+const INLINE_CODE = /`[^`]*`/g
+const LINK = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi
+/** A question mark, the Latin one and the full-width and Arabic ones. */
+const QUESTION = /[?\uFF1F\u061F]/
+
+/**
+ * Whether a note is only a status line: one short line of prose (at most
+ * `STATUS_LINE_CHARS`) with no code block, list, table, heading or question.
+ * A question mark inside inline code or a URL is not a question.
+ */
+export function isStatusLine(text: string): boolean {
+  const line = text.trim()
+  if (line.length === 0) return true
+  if (line.length > STATUS_LINE_CHARS || line.includes("\n")) return false
+  if (FENCE.test(line) || BLOCK_START.test(line)) return false
+  return !QUESTION.test(line.replace(INLINE_CODE, "").replace(LINK, ""))
 }
 
 /**
- * Cut one stretch at its last progress item, and keep a long note before that
- * work visible when the closing answer is short (`LONG_NOTE_CHARS`). The
- * guard only applies to a closing answer made of prose: an image or a plan
- * card is an answer of its own, and a reply that ends on its work has nothing
- * folded to begin with.
+ * Whether an answer part written before more work stays in view in a settled
+ * reply: anything the agent says that is more than a status line, the plan
+ * document it proposes, and a failure in its own words. A generated image is
+ * an outcome the fold already keeps in view under its chip.
+ */
+function staysInView(part: AdaptedContentPart): boolean {
+  switch (part.type) {
+    case "text":
+      return !isStatusLine(part.text)
+    case "proposed-plan":
+    case "turn-error":
+      return true
+    default:
+      return false
+  }
+}
+
+/**
+ * Cut one stretch into runs. Everything after its last progress item is the
+ * closing answer, whatever its length. With `keepNotes`, the work before that
+ * is cut again at each note that stays in view (`staysInView`), together with
+ * the answer parts written right alongside it, so each run of work between
+ * two notes folds on its own and the notes stay where they were written. A
+ * status line between calls is not a note: it folds with the calls around it.
  */
 function splitStretch(
   parts: AdaptedContentPart[],
-  keepLongNotes: boolean
+  keepNotes: boolean
 ): Array<{ progress: AdaptedContentPart[]; answer: AdaptedContentPart[] }> {
   const { body, trailing } = splitTrailingAnswerParts(parts)
-  const whole = [{ progress: body, answer: trailing }]
-  if (!keepLongNotes || body.length === 0) return whole
-  const closingIsShortProse =
-    trailing.length > 0 &&
-    trailing.every((part) => part.type === "text") &&
-    visibleTextLength(trailing) > 0 &&
-    visibleTextLength(trailing) < LONG_NOTE_CHARS
-  if (!closingIsShortProse) return whole
-
-  let note = -1
-  for (let i = body.length - 1; i >= 0; i--) {
-    const part = body[i]!
-    if (part.type === "text" && part.text.trim().length >= LONG_NOTE_CHARS) {
-      note = i
-      break
+  if (!keepNotes) return [{ progress: body, answer: trailing }]
+  const runs: Array<{
+    progress: AdaptedContentPart[]
+    answer: AdaptedContentPart[]
+  }> = []
+  let progress: AdaptedContentPart[] = []
+  let at = 0
+  while (at < body.length) {
+    if (!isTurnAnswerPart(body[at]!)) {
+      progress.push(body[at]!)
+      at += 1
+      continue
     }
+    let end = at + 1
+    while (end < body.length && isTurnAnswerPart(body[end]!)) end += 1
+    const written = body.slice(at, end)
+    if (written.some(staysInView)) {
+      runs.push({ progress, answer: written })
+      progress = []
+    } else {
+      progress.push(...written)
+    }
+    at = end
   }
-  if (note < 0) return whole
-  // Keep the note together with answer parts written right alongside it.
-  let start = note
-  while (start > 0 && isTurnAnswerPart(body[start - 1]!)) start -= 1
-  let end = note + 1
-  while (end < body.length && isTurnAnswerPart(body[end]!)) end += 1
-  return [
-    { progress: body.slice(0, start), answer: body.slice(start, end) },
-    { progress: body.slice(end), answer: trailing },
-  ]
+  runs.push({ progress, answer: trailing })
+  return runs
 }
 
 /**
- * Split a completed assistant reply into what the fold hides and what stays
- * visible.
+ * Split a reply into what folds away and what stays visible.
  *
- * Within a stretch, everything up to the last progress item (tool, reasoning)
- * is progress and what follows is the answer. Text before or between work is
- * commentary; a text-only response is left untouched because there is no
- * reliable signal that any of it is progress rather than the answer. The
- * progress/answer taxonomy is the adapter's (`isTurnAnswerPart`), shared with
- * the Goal capsule's trailing-answer lift — the same question ("what may a
- * collapsed chip swallow?") must not get two answers.
+ * Within a stretch, everything after the last progress item (tool, reasoning)
+ * is the closing answer. A text-only response is left untouched: there is no
+ * work to fold. The progress/answer taxonomy is the adapter's
+ * (`isTurnAnswerPart`), shared with the Goal capsule's trailing-answer lift —
+ * the same question ("what may a collapsed chip swallow?") must not get two
+ * answers.
+ *
+ * `keepNotes` is for a settled reply: every note the agent wrote before its
+ * last work stays in view too, in its place, unless it is only a status line
+ * (`isStatusLine`). The work between two such notes is a run of its own, with
+ * its own chip, so the reply reads note → chip → note → chip → closing answer
+ * rather than one fold over everything before the closing words. An agent
+ * that answers mid-turn and then carries on (a background report arriving,
+ * one more check) would otherwise have that answer folded away under a
+ * closing that may be about something else. While the turn streams its fold
+ * is open anyway, and moving parts between runs as the reply grows would
+ * remount them, so a live reply is not cut at its notes.
  *
  * A Stop-hook marker cuts the reply into stretches first. The agent had
  * finished when the hook fired, so the answer it wrote then is a final answer;
  * the work it does in reply to the hook must not turn that answer into
  * progress. Each stretch is split on its own, and the hook's feedback renders
  * between them.
- *
- * `keepLongNotes` adds the long-note guard (`LONG_NOTE_CHARS`). It is for a
- * settled reply: while the turn streams, its fold is open anyway, and moving
- * parts between stretches as the closing answer grows would remount them.
  */
 export function splitAssistantTurnParts(
   parts: AdaptedContentPart[],
-  { keepLongNotes = false }: { keepLongNotes?: boolean } = {}
+  { keepNotes = false }: { keepNotes?: boolean } = {}
 ): SplitAssistantTurnParts {
   const stretches: Array<{
     hook: AdaptedHookFeedbackPart | null
@@ -157,7 +193,7 @@ export function splitAssistantTurnParts(
 
   const segments: AssistantTurnSegment[] = []
   for (const stretch of stretches) {
-    splitStretch(stretch.parts, keepLongNotes).forEach((piece, i) => {
+    splitStretch(stretch.parts, keepNotes).forEach((piece, i) => {
       segments.push({ hook: i === 0 ? stretch.hook : null, ...piece })
     })
   }
@@ -245,13 +281,10 @@ function readManualFold(
   return id ? manualFoldById.get(id) : undefined
 }
 
-function writeManualFold(
-  parts: AdaptedContentPart[],
+function rememberFoldById(
+  id: string,
   entry: { epoch: number; open: boolean }
 ): void {
-  manualFold.set(parts, entry)
-  const id = foldIdentity(parts)
-  if (!id) return
   manualFoldById.delete(id)
   manualFoldById.set(id, entry)
   while (manualFoldById.size > MAX_FOLD_IDS) {
@@ -259,6 +292,81 @@ function writeManualFold(
     if (oldest === undefined) break
     manualFoldById.delete(oldest)
   }
+}
+
+function writeManualFold(
+  parts: AdaptedContentPart[],
+  entry: { epoch: number; open: boolean }
+): void {
+  manualFold.set(parts, entry)
+  const id = foldIdentity(parts)
+  if (id) rememberFoldById(id, entry)
+}
+
+/**
+ * A run's own fold, in a settled reply cut into several runs (each with its
+ * chip): the same overrides, for one run. Keyed by the run's first tool call
+ * id where it has one (`run:tool:<id>`, apart from the reply's own entry), or
+ * by the reply's and the run's place in it; and by the reply's `parts` array
+ * and the run's place, for a reply with no tool call id at all. A run with no
+ * choice under the current epoch follows the reply's fold.
+ */
+const runFold = new WeakMap<
+  AdaptedContentPart[],
+  Map<number, { epoch: number; open: boolean }>
+>()
+
+function runFoldKey(
+  parts: AdaptedContentPart[],
+  progress: AdaptedContentPart[],
+  index: number
+): string | null {
+  const own = foldIdentity(progress)
+  if (own) return `run:${own}`
+  const reply = foldIdentity(parts)
+  return reply ? `run:${reply}#${index}` : null
+}
+
+function readRunFold(
+  parts: AdaptedContentPart[],
+  key: string | null,
+  index: number
+): { epoch: number; open: boolean } | undefined {
+  // Every choice with a key is written under it, so that one is the newest.
+  return (
+    (key ? manualFoldById.get(key) : undefined) ??
+    runFold.get(parts)?.get(index)
+  )
+}
+
+function writeRunFold(
+  parts: AdaptedContentPart[],
+  key: string | null,
+  index: number,
+  entry: { epoch: number; open: boolean }
+): void {
+  let byIndex = runFold.get(parts)
+  if (!byIndex) {
+    byIndex = new Map()
+    runFold.set(parts, byIndex)
+  }
+  byIndex.set(index, entry)
+  if (key) rememberFoldById(key, entry)
+}
+
+/**
+ * A run's model, read within its reply: a failure a later run redid counts as
+ * recovered, as it does in the reply's own summary.
+ */
+function withinReply(
+  model: ActivityModel,
+  replyRecovered: ReadonlySet<string>
+): ActivityModel {
+  if (replyRecovered.size === 0 || model.summary.failed === 0) return model
+  const summary = summarizeActivity(model.steps, replyRecovered)
+  return summary.unrecovered === model.summary.unrecovered
+    ? model
+    : { ...model, summary }
 }
 
 type RevealRef = RefObject<((stepKey: string) => boolean) | null>
@@ -293,13 +401,17 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
 }) {
   const tElapsed = useTranslations("Folder.chat.liveTurnStats")
   const split = useMemo(
-    () => splitAssistantTurnParts(parts, { keepLongNotes: completed }),
+    () => splitAssistantTurnParts(parts, { keepNotes: completed }),
     [parts, completed]
   )
-  // A Stop hook sent the agent back to work, or a long report sits before the
-  // reply's last work (`splitAssistantTurnParts`): each stretch folds its own
-  // work under its own list and keeps its own answer in view.
+  // A Stop hook sent the agent back to work, or the settled reply has notes
+  // between its runs of work (`splitAssistantTurnParts`): each run draws its
+  // own steps and keeps its own answer in view.
   const segmented = split.segments.length > 1
+  // Settled, each of those runs folds under a chip of its own, in place: the
+  // reply reads note → chip → note → chip → closing answer. While the reply
+  // streams its runs share the one fold under the reply's header, as before.
+  const perRun = completed && segmented
 
   const [localOpen, setLocalOpen] = useState(() => {
     const entry = readManualFold(parts)
@@ -332,6 +444,38 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
   }
 
   const open = currentRound ? roundOpen : localOpen
+
+  // Each run's own fold (`perRun`): the reader's choice for that run under the
+  // current epoch, or else the reply's fold, so a send folds them all and the
+  // current round shows them all open, as it does a reply with one run. Read
+  // from the module's memory (`writeRunFold`) on each render, which a choice
+  // made here redraws.
+  const [, redrawRuns] = useReducer((n: number) => n + 1, 0)
+  const runKeys = useMemo(
+    () =>
+      split.segments.map((segment, i) =>
+        runFoldKey(parts, segment.progress, i)
+      ),
+    [parts, split.segments]
+  )
+  const runChoice = (i: number): boolean => {
+    const entry = readRunFold(parts, runKeys[i] ?? null, i)
+    return entry?.epoch === foldEpoch ? entry.open : open
+  }
+  // The run the reader just unfolded, the one whose body plays the unfold
+  // (see `openMark`); a run that mounts open never does.
+  const [enteringRun, setEnteringRun] = useState<number | null>(null)
+  const setRunOpen = useCallback(
+    (i: number, next: boolean) => {
+      writeRunFold(parts, runKeys[i] ?? null, i, {
+        epoch: foldEpoch,
+        open: next,
+      })
+      setEnteringRun(next ? i : null)
+      redrawRuns()
+    },
+    [parts, runKeys, foldEpoch]
+  )
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -427,9 +571,11 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
     () => buildActivity(parts, { isStreaming, keepAnswer: proseOnRail }),
     [parts, isStreaming, proseOnRail]
   )
-  // Stretches: each draws its own steps (the whole reply's model still heads
-  // the turn). The last one, while its closing words are on the rail, takes
-  // them in as `activity` does.
+  // Runs: each draws its own steps. While the reply streams, the whole
+  // reply's model still heads the turn, and the last run, while its closing
+  // words are on the rail, takes them in as `activity` does. Settled, each
+  // run's chip heads its own steps, read within the reply (`withinReply`).
+  const replyRecovered = activity.summary.recoveredKeys
   const segmentModels = useMemo<Array<ActivityModel | null> | null>(() => {
     if (!segmented) return null
     const last = split.segments.length - 1
@@ -438,44 +584,69 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
         i === last && proseOnRail
           ? [...segment.progress, ...segment.answer]
           : segment.progress
-      return body.length > 0
-        ? buildActivity(body, { isStreaming, keepAnswer: true })
-        : null
+      if (body.length === 0) return null
+      const model = buildActivity(body, { isStreaming, keepAnswer: true })
+      return perRun ? withinReply(model, replyRecovered) : model
     })
-  }, [segmented, split, isStreaming, proseOnRail])
+  }, [segmented, split, isStreaming, proseOnRail, perRun, replyRecovered])
   const segmentReveals = useMemo<RevealRef[]>(
     () => split.segments.map(() => ({ current: null })),
     [split.segments]
   )
+  // Each run's chip, for its foot to bring back into view as it folds.
+  const segmentHeads = useMemo<Array<RefObject<HTMLDivElement | null>>>(
+    () => split.segments.map(() => ({ current: null })),
+    [split.segments]
+  )
   // The header's red "N failed": open the turn at the first failure nothing
-  // redid — the row, and the group it is folded into.
+  // redid — the row, and the group it is folded into. A run's chip does the
+  // same for its own run.
+  const jumpTo = useCallback(
+    (
+      key: string,
+      items: ActivityModel["items"],
+      reveal: (key: string) => void,
+      unfold: (() => void) | null
+    ) => {
+      openDisclosures(disclosureKeysFor(items, key))
+      unfold?.()
+      requestAnimationFrame(() => {
+        // Drawn by now, if the steps were folded; the row itself may still
+        // be a scroll away.
+        reveal(key)
+        requestAnimationFrame(() => {
+          const root = turnRef.current
+          if (!root) return
+          const escaped = CSS.escape(key)
+          // The step's own row: a group's first member shares the group's
+          // key, and is the one inside it.
+          const rows = root.querySelectorAll(`[data-step-key="${escaped}"]`)
+          const row =
+            rows[rows.length - 1] ??
+            root.querySelector(`[data-step-key^="${escaped}:"]`)
+          row?.scrollIntoView({ block: "center", behavior: "smooth" })
+        })
+      })
+    },
+    []
+  )
   const failureKey = activity.summary.firstUnrecoveredKey
   const jumpToFailure = useCallback(() => {
     if (!failureKey) return
-    openDisclosures(disclosureKeysFor(activity.items, failureKey))
-    if (!bodyOpen) handleOpenChange(true)
-    requestAnimationFrame(() => {
-      // Drawn by now, if the steps were folded; the row itself may still
-      // be a scroll away.
-      if (segmented) {
-        segmentReveals.some((reveal) => reveal.current?.(failureKey))
-      } else {
-        revealRef.current?.(failureKey)
-      }
-      requestAnimationFrame(() => {
-        const root = turnRef.current
-        if (!root) return
-        const escaped = CSS.escape(failureKey)
-        // The step's own row: a group's first member shares the group's key,
-        // and is the one inside it.
-        const rows = root.querySelectorAll(`[data-step-key="${escaped}"]`)
-        const row =
-          rows[rows.length - 1] ??
-          root.querySelector(`[data-step-key^="${escaped}:"]`)
-        row?.scrollIntoView({ block: "center", behavior: "smooth" })
-      })
-    })
+    jumpTo(
+      failureKey,
+      activity.items,
+      (key) => {
+        if (segmented) {
+          segmentReveals.some((reveal) => reveal.current?.(key))
+        } else {
+          revealRef.current?.(key)
+        }
+      },
+      bodyOpen ? null : () => handleOpenChange(true)
+    )
   }, [
+    jumpTo,
     activity,
     failureKey,
     bodyOpen,
@@ -527,6 +698,69 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
     [working, bodyOpen, steps, took, tActivity, foldBack, handleOpenChange]
   )
 
+  // Settled runs (`perRun`). A run folds when something stays in view after
+  // it — its note, or the closing answer; the reply's last run, stopped on its
+  // work with nothing after it, shows its steps for the same reason a reply
+  // that ends on its work does (see `foldable`). Its foot says what it folds;
+  // the reply's time goes with the first run's, as it does on its chip.
+  const runFoldable = useMemo<boolean[]>(() => {
+    if (!perRun || !segmentModels) return []
+    const last = split.segments.length - 1
+    return split.segments.map(
+      (segment, i) =>
+        !!segmentModels[i] && (i < last || hasVisibleAnswer(segment.answer))
+    )
+  }, [perRun, segmentModels, split.segments])
+  const runFeet = useMemo<Array<ActivityFoot | undefined>>(() => {
+    if (!perRun || !segmentModels) return []
+    return segmentModels.map((model, i) => {
+      if (!model || !runFoldable[i]) return undefined
+      const count = model.summary.steps
+      return {
+        working: false,
+        what:
+          [
+            count > 0 ? tActivity("header.steps", { count }) : null,
+            i === 0 ? took : null,
+          ]
+            .filter(Boolean)
+            .join(tActivity("header.separator")) || tActivity("header.label"),
+        onFold: (control: HTMLButtonElement) => {
+          const head = segmentHeads[i]?.current ?? null
+          foldBack({
+            head,
+            control,
+            toggle:
+              head?.querySelector<HTMLElement>("button[aria-expanded]") ?? null,
+            fold: () => setRunOpen(i, false),
+          })
+        },
+      }
+    })
+  }, [
+    perRun,
+    segmentModels,
+    runFoldable,
+    took,
+    tActivity,
+    segmentHeads,
+    foldBack,
+    setRunOpen,
+  ])
+  // Where each run's answer stood while the reply was written: on the rail,
+  // as the note at its place in its stretch (`prose:<index>`), so it glides
+  // off the rail into place as the reply settles.
+  const answerMotionKeys = useMemo(() => {
+    const keys: string[] = []
+    let offset = 0
+    for (const segment of split.segments) {
+      if (segment.hook) offset = 0
+      keys.push(`prose:${offset + segment.progress.length}`)
+      offset += segment.progress.length + segment.answer.length
+    }
+    return keys
+  }, [split.segments])
+
   const header = (
     <ActivityHeader
       ref={headerRef}
@@ -560,6 +794,56 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
         parts={parts}
         role="assistant"
         isStreaming={isStreaming}
+      />
+    )
+  }
+
+  // A settled run's steps are drawn when the run is open, or cannot fold.
+  const runOpen = (i: number) => (runFoldable[i] ? runChoice(i) : true)
+  const runBodyId = (i: number) => (i === 0 ? bodyId : `${bodyId}-${i}`)
+  const runBodyClass = (i: number) =>
+    cn(
+      "reply-fold-body w-full outline-none",
+      enteringRun === i && "reply-fold-enter"
+    )
+  // A settled run's chip: what its own steps add up to, its failures, its
+  // fold. The first one stands where the reply's header does and carries the
+  // reply's time; a reply that opens on a note has no first run, and its
+  // header is the reply's time alone.
+  const runHeader = (i: number) => {
+    const model = segmentModels?.[i] ?? null
+    const chosen = runChoice(i)
+    const failure = model?.summary.firstUnrecoveredKey ?? null
+    return (
+      <ActivityHeader
+        ref={segmentHeads[i]}
+        motionKey={i === 0 ? "header" : `header:${i}`}
+        summary={model?.summary ?? null}
+        completed={completed}
+        hasSteps={!!model && model.items.length > 0}
+        elapsed={i === 0 ? elapsed : null}
+        onJumpToFailure={
+          model && failure
+            ? () =>
+                jumpTo(
+                  failure,
+                  model.items,
+                  (key) => {
+                    segmentReveals[i]?.current?.(key)
+                  },
+                  runOpen(i) ? null : () => setRunOpen(i, true)
+                )
+            : undefined
+        }
+        toggle={
+          runFoldable[i]
+            ? {
+                open: chosen,
+                onToggle: () => setRunOpen(i, !chosen),
+                controls: runBodyId(i),
+              }
+            : undefined
+        }
       />
     )
   }
@@ -598,12 +882,17 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
   const footSegment =
     working && lastWithSteps !== split.segments.length - 1 ? -1 : lastWithSteps
   const segmentFoot = (i: number) =>
-    i === footSegment && (foldable || working) ? foot : undefined
+    perRun
+      ? runFeet[i]
+      : i === footSegment && (foldable || working)
+        ? foot
+        : undefined
   const footDrawn = segmentModels
     ? bodyOpen && footSegment >= 0 && (foldable || working)
     : footShown
   // What the header heads: the whole reply, or its first stretch.
   const firstModel = segmentModels ? segmentModels[0] : activity
+  const firstOpen = perRun ? runOpen(0) : bodyOpen
   return (
     <ReplyMotion
       shape={shape}
@@ -614,7 +903,7 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
     >
       <div
         ref={turnRef}
-        className={foldable ? "space-y-4" : "space-y-3"}
+        className={foldable || perRun ? "space-y-4" : "space-y-3"}
         // The newest reply (globals.css): its blocks are laid out at once
         // rather than when scrolled near, so none of them is drawn first at a
         // placeholder height while it is written or as it settles.
@@ -622,15 +911,17 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
       >
         <Collapsible
           className="w-full"
-          open={bodyOpen}
-          onOpenChange={handleOpenChange}
+          open={firstOpen}
+          onOpenChange={
+            perRun ? (next: boolean) => setRunOpen(0, next) : handleOpenChange
+          }
         >
-          {header}
+          {perRun ? runHeader(0) : header}
           {/* Folded: what can outlive the turn — a delegation or sub-agent
               still running — stays in view under the header, and so do the
               turn's outcomes (its images, a sub-agent the provider stopped;
               see `canOutliveTurn`). */}
-          {!bodyOpen && firstModel ? (
+          {!firstOpen && firstModel ? (
             <ActivityParts
               model={firstModel}
               isStreaming={isStreaming}
@@ -644,7 +935,10 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
               list's own, under the header) or the closed track never reaches
               zero. */}
           {firstModel ? (
-            <CollapsibleContent id={bodyId} className={foldBodyClass}>
+            <CollapsibleContent
+              id={bodyId}
+              className={perRun ? runBodyClass(0) : foldBodyClass}
+            >
               <div>
                 <ActivityParts
                   model={firstModel}
@@ -666,15 +960,18 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
         {segmented ? (
           <>
             {split.segments[0]!.answer.length > 0 ? (
-              <ContentPartsRenderer
-                parts={split.segments[0]!.answer}
-                role="assistant"
-                isStreaming={isStreaming}
-              />
+              <div data-motion-key={perRun ? answerMotionKeys[0] : undefined}>
+                <ContentPartsRenderer
+                  parts={split.segments[0]!.answer}
+                  role="assistant"
+                  isStreaming={isStreaming}
+                />
+              </div>
             ) : null}
-            {/* Later stretches: the hook that sent the agent back to work,
-                then that stretch's own steps under the same fold, then its
-                answer. One wrapper per stretch keeps the closed folds from
+            {/* Later runs: the hook that sent the agent back to work, then
+                the run's own steps — under its own chip once the reply is
+                settled, under the reply's fold while it streams — then its
+                answer. One wrapper per run keeps the closed folds from
                 leaving gaps: the fold's root stays mounted when shut, so the
                 spacing lives inside it. */}
             {split.segments.slice(1).map((segment, j) => {
@@ -683,28 +980,42 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
               const last = i === split.segments.length - 1
               const answerHere =
                 segment.answer.length > 0 && !(last && proseOnRail)
+              const stepsOpen = perRun ? runOpen(i) : bodyOpen
+              const headed = perRun || !!segment.hook
               return (
-                <div key={i}>
+                <div key={i} className={perRun ? "space-y-4" : undefined}>
                   {segment.hook ? (
                     <HookFeedbackMarker part={segment.hook} />
                   ) : null}
                   {model ? (
-                    <Collapsible className="w-full" open={bodyOpen}>
-                      {!bodyOpen ? (
+                    <Collapsible
+                      className="w-full"
+                      open={stepsOpen}
+                      onOpenChange={
+                        perRun
+                          ? (next: boolean) => setRunOpen(i, next)
+                          : undefined
+                      }
+                    >
+                      {perRun ? runHeader(i) : null}
+                      {!stepsOpen ? (
                         <ActivityParts
                           model={model}
                           isStreaming={isStreaming}
                           pinnedOnly
-                          headed={!!segment.hook}
+                          headed={headed}
                         />
                       ) : null}
-                      <CollapsibleContent className={foldBodyClass}>
+                      <CollapsibleContent
+                        id={perRun ? runBodyId(i) : undefined}
+                        className={perRun ? runBodyClass(i) : foldBodyClass}
+                      >
                         <div>
                           <ActivityParts
                             model={model}
                             isStreaming={isStreaming}
                             foot={segmentFoot(i)}
-                            headed={!!segment.hook}
+                            headed={headed}
                             revealRef={segmentReveals[i]}
                           />
                         </div>
@@ -714,10 +1025,16 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
                   {answerHere ? (
                     <div
                       className={
-                        segment.hook || (bodyOpen && model) ? "pt-4" : undefined
+                        !perRun && (segment.hook || (bodyOpen && model))
+                          ? "pt-4"
+                          : undefined
                       }
                       data-motion-key={
-                        last ? `prose:${segment.progress.length}` : undefined
+                        perRun
+                          ? answerMotionKeys[i]
+                          : last
+                            ? `prose:${segment.progress.length}`
+                            : undefined
                       }
                     >
                       <ContentPartsRenderer
