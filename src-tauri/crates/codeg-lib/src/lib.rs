@@ -89,6 +89,9 @@ pub mod runtime_lock;
 pub mod session_model;
 /// Moving a session to another project, with its files.
 pub mod session_move;
+/// Moving a session to another computer (another codeg server), with its
+/// history and, when missing there, its folder.
+pub mod session_transfer;
 /// The skills engine: every skill link, copy, status and store write
 /// (both runtimes).
 pub mod skills;
@@ -158,6 +161,7 @@ mod tauri_app {
         auto_resume as auto_resume_commands,
         critical_sessions as critical_sessions_commands,
         session_move as session_move_commands,
+        session_transfer as session_transfer_commands,
         continuation as continuation_commands,
         side_question as side_question_commands,
         talk as talk_commands,
@@ -2541,6 +2545,9 @@ mod tauri_app {
                 conversations::update_conversation_title,
                 conversations::update_conversation_pinned,
                 session_move_commands::move_conversation_to_folder,
+                session_transfer_commands::plan_session_transfer,
+                session_transfer_commands::run_session_transfer,
+                session_transfer_commands::get_session_move_records,
                 continuation_commands::continue_in_agent_handoff,
                 continuation_commands::build_mechanical_handoff,
                 conversations::mark_conversations_viewed,

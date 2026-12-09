@@ -169,28 +169,21 @@ pub fn apply_all(plans: &[Plan]) -> std::io::Result<Applied> {
 
 // ─── Claude Code ─────────────────────────────────────────────────────────
 
-/// Plan moving Claude Code session `session_id` to `new_cwd`. `None` when its
-/// transcript is not where Claude Code keeps it (nothing codeg can move).
-pub fn plan_claude(roots: &ClaudeRoots, session_id: &str, new_cwd: &str) -> Option<ClaudePlan> {
+/// The project folder holding Claude Code session `session_id`, and its
+/// transcript with the ones `/clear` rolled over to, in order:
+/// `(session id, path)`. `None` when the transcript is not where Claude Code
+/// keeps it. The successors are found by their place beside the transcript
+/// and their timestamps, so the chain is read before anything moves.
+pub(crate) fn claude_transcript_chain(
+    roots: &ClaudeRoots,
+    session_id: &str,
+) -> Option<(PathBuf, Vec<(String, PathBuf)>)> {
     if !crate::commands::quick_ask::is_safe_session_id(session_id) {
         return None;
     }
     let projects = roots.config_dir.join("projects");
     let transcript = crate::parsers::claude::find_session_file_in(&projects, session_id)?;
     let src_dir = transcript.parent()?.to_path_buf();
-    // Claude Code names the project folder after its process's working
-    // directory, which the OS reports with symlinks resolved (a session run
-    // in `/tmp/x` is filed under `-private-tmp-x` on macOS), and records the
-    // same path as its `cwd`.
-    let new_cwd = fs::canonicalize(new_cwd)
-        .map(|path| path.to_string_lossy().to_string())
-        .unwrap_or_else(|_| new_cwd.to_string());
-    let dest_dir = projects.join(crate::commands::quick_ask::claude_project_dir_name(
-        &new_cwd,
-    ));
-    // The `/clear` successors are found by their place beside the
-    // transcript and their timestamps, so the chain is read before anything
-    // moves.
     let mut chain = vec![(session_id.to_string(), transcript.clone())];
     let mut current = (session_id.to_string(), transcript);
     for _ in 0..32 {
@@ -202,6 +195,24 @@ pub fn plan_claude(roots: &ClaudeRoots, session_id: &str, new_cwd: &str) -> Opti
             _ => break,
         }
     }
+    Some((src_dir, chain))
+}
+
+/// Plan moving Claude Code session `session_id` to `new_cwd`. `None` when its
+/// transcript is not where Claude Code keeps it (nothing codeg can move).
+pub fn plan_claude(roots: &ClaudeRoots, session_id: &str, new_cwd: &str) -> Option<ClaudePlan> {
+    let (src_dir, chain) = claude_transcript_chain(roots, session_id)?;
+    let projects = roots.config_dir.join("projects");
+    // Claude Code names the project folder after its process's working
+    // directory, which the OS reports with symlinks resolved (a session run
+    // in `/tmp/x` is filed under `-private-tmp-x` on macOS), and records the
+    // same path as its `cwd`.
+    let new_cwd = fs::canonicalize(new_cwd)
+        .map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_else(|_| new_cwd.to_string());
+    let dest_dir = projects.join(crate::commands::quick_ask::claude_project_dir_name(
+        &new_cwd,
+    ));
     Some(ClaudePlan {
         new_cwd,
         src_dir,
@@ -541,7 +552,7 @@ pub fn header_with_cwd(line: &str, new_cwd: &str) -> Option<String> {
     serde_json::to_string(&header).ok()
 }
 
-fn read_session_map_entry(path: &Path, session_id: &str) -> Option<serde_json::Value> {
+pub(crate) fn read_session_map_entry(path: &Path, session_id: &str) -> Option<serde_json::Value> {
     let raw = fs::read_to_string(path).ok()?;
     let map: serde_json::Value = serde_json::from_str(&raw).ok()?;
     map.get("sessions")?.get(session_id).cloned()
@@ -550,7 +561,7 @@ fn read_session_map_entry(path: &Path, session_id: &str) -> Option<serde_json::V
 /// Write `entry` for `session_id` into pi-acp's map (`None` removes it), the
 /// way pi-acp writes the file: pretty JSON and a trailing newline. Replaced
 /// atomically.
-fn write_session_map_entry(
+pub(crate) fn write_session_map_entry(
     path: &Path,
     session_id: &str,
     entry: Option<serde_json::Value>,
@@ -633,7 +644,7 @@ fn set_aside_existing(path: &Path, applied: &mut Applied) -> std::io::Result<()>
 /// Rename `from` to `to`; across file systems, copy then remove, so the end
 /// state is still exactly one copy (a copy that cannot drop its source is
 /// removed again and the move fails).
-fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(e) if is_cross_device(&e) => {
@@ -707,7 +718,7 @@ fn append_line(path: &Path, line: &str) -> std::io::Result<u64> {
 }
 
 /// The first line of `path`, without its newline (`None`: empty file).
-fn read_first_line(path: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn read_first_line(path: &Path) -> std::io::Result<Option<String>> {
     let file = fs::File::open(path)?;
     let mut line = String::new();
     let read = BufReader::new(file).read_line(&mut line)?;
@@ -736,7 +747,7 @@ fn rewrite_first_line(path: &Path, line: &str) -> std::io::Result<()> {
 
 /// Write `bytes` to `path` through a sibling temp file and a rename. The temp
 /// name does not end in `.jsonl`, so no reader ever takes it for a session.
-fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut name = path.as_os_str().to_os_string();
     name.push(".codeg-move.tmp");
     let tmp = PathBuf::from(name);

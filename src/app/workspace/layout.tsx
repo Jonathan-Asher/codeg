@@ -118,6 +118,7 @@ import { FileWorkspaceHeader } from "@/components/files/file-workspace-header"
 import { FileWorkspacePanel } from "@/components/files/file-workspace-panel"
 import { ExternalConflictDialog } from "@/components/files/external-conflict-dialog"
 import { ContinueInAgentHost } from "@/components/conversations/continue-in-agent-dialog"
+import { MoveToServerHost } from "@/components/conversations/move-to-server-dialog"
 import { ConversationManageHost } from "@/components/conversations/conversation-manage-host"
 import { SessionDialogHost } from "@/components/conversations/session-dialog-host"
 import { AppToaster } from "@/components/ui/app-toaster"
@@ -1680,6 +1681,13 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                         variant="silent"
                       >
                         <ContinueInAgentHost />
+                      </AppErrorBoundary>
+                      {/* "Move to another computer", one for the window. */}
+                      <AppErrorBoundary
+                        scope="move-to-server-dialog"
+                        variant="silent"
+                      >
+                        <MoveToServerHost />
                       </AppErrorBoundary>
                       {/* A session's dialogs and Manage conversations, for
                             the menus that can't hold them: a tab's (inside

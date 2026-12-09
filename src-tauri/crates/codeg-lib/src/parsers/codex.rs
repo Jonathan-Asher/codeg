@@ -1262,6 +1262,143 @@ impl CodexParser {
     }
 }
 
+/// How many threads a move to another computer follows from one Codex
+/// thread (itself, the sub-agents it spawned, theirs): a bound against a
+/// malformed parent cycle, far above any real tree.
+const MAX_TRANSFER_THREADS: usize = 256;
+
+/// Every rollout file a move to another computer carries for Codex thread
+/// `thread_id` (`crate::session_transfer`), under `codex_home`:
+///
+/// * all of the thread's own rollouts in `sessions/` — `thread/revert` leaves
+///   the old file beside the new one, and codex picks the newest by name;
+/// * the rollouts its history continues by reference (`history_base`: a
+///   fork's parent, a revert's earlier file), followed to the root, archived
+///   ones included;
+/// * the same for every sub-agent thread it spawned (a rollout whose header
+///   names it as the parent), and theirs.
+///
+/// Read-only: a rollout is only ever opened for reading, never renamed,
+/// rewritten or archived (codex owns them).
+pub(crate) fn thread_files_for_transfer(codex_home: &Path, thread_id: &str) -> Vec<PathBuf> {
+    let parser = CodexParser {
+        base_dir: codex_home.join("sessions"),
+        text: CodexText::Display,
+    };
+    parser.transfer_files(thread_id)
+}
+
+/// The first `lines` lines of a rollout, plain or compressed.
+fn read_rollout_head(path: &Path, lines: usize) -> Vec<String> {
+    let Ok(file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let compressed = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(COMPRESSED_ROLLOUT_SUFFIX));
+    if compressed {
+        let Ok(decoder) = zstd::stream::read::Decoder::new(file) else {
+            return Vec::new();
+        };
+        return BufReader::new(decoder)
+            .lines()
+            .take(lines)
+            .map_while(Result::ok)
+            .collect();
+    }
+    BufReader::new(file)
+        .lines()
+        .take(lines)
+        .map_while(Result::ok)
+        .collect()
+}
+
+impl CodexParser {
+    fn transfer_files(&self, thread_id: &str) -> Vec<PathBuf> {
+        let live: Vec<PathBuf> = self.rollout_paths().collect();
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut seen_files: HashSet<PathBuf> = HashSet::new();
+        let mut seen_threads: HashSet<String> = HashSet::new();
+        let mut threads = vec![thread_id.to_string()];
+        while let Some(thread) = threads.pop() {
+            if seen_threads.len() >= MAX_TRANSFER_THREADS || !seen_threads.insert(thread.clone()) {
+                continue;
+            }
+            let own: Vec<&PathBuf> = live
+                .iter()
+                .filter(|path| {
+                    RolloutFileName::parse(path).is_some_and(|name| name.thread_id == thread)
+                })
+                .collect();
+            let earliest = own
+                .iter()
+                .filter_map(|path| RolloutFileName::parse(path).map(|n| n.timestamp.to_string()))
+                .min();
+            for path in own {
+                self.push_with_history(path, &mut files, &mut seen_files);
+            }
+            let Some(earliest) = earliest else {
+                continue;
+            };
+            // Its sub-agents: threads started after it whose header names it
+            // as their parent.
+            for path in &live {
+                let Some(name) = RolloutFileName::parse(path) else {
+                    continue;
+                };
+                if name.thread_id == thread
+                    || seen_threads.contains(name.thread_id)
+                    || name.timestamp < earliest.as_str()
+                {
+                    continue;
+                }
+                let parent = read_rollout_head(path, 1)
+                    .first()
+                    .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|header| {
+                        header.get("type").and_then(serde_json::Value::as_str)
+                            == Some("session_meta")
+                    })
+                    .and_then(|header| header.get("payload").and_then(codex_parent_thread_id));
+                if parent.as_deref() == Some(thread.as_str()) {
+                    threads.push(name.thread_id.to_string());
+                }
+            }
+        }
+        files
+    }
+
+    /// `path`, then every rollout its history continues by reference, each
+    /// once.
+    fn push_with_history(
+        &self,
+        path: &Path,
+        files: &mut Vec<PathBuf>,
+        seen: &mut HashSet<PathBuf>,
+    ) {
+        let mut current = path.to_path_buf();
+        let mut visited: HashSet<String> = HashSet::new();
+        loop {
+            if !seen.insert(current.clone()) {
+                return;
+            }
+            files.push(current.clone());
+            let head = read_rollout_head(&current, FORK_HEADER_SCAN_LINES);
+            let Some((_, base_id, _)) = inherited_history_pointer(&head) else {
+                return;
+            };
+            if !visited.insert(base_id.clone()) {
+                return;
+            }
+            match self.find_rollout_by_rollout_id(&base_id) {
+                Some(base) => current = base,
+                None => return,
+            }
+        }
+    }
+}
+
 pub(crate) fn resolve_codex_home_dir() -> PathBuf {
     resolve_codex_home_dir_for_env(&AgentEnv::inherited())
 }
