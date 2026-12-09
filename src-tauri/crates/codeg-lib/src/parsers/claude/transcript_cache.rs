@@ -16,37 +16,45 @@
 //! * **The transcript grew** (same inode, not shorter than what was parsed,
 //!   mtime not earlier, and the first 16 KB, eight 4 KB samples and the last
 //!   64 KB before the old end still the same bytes): only the new bytes are
-//!   read and fed into the kept parser state, and the detail is rebuilt from a
-//!   copy of that state.
+//!   read and fed into the kept parser state, and only the *live* turns — the
+//!   last few dozen — are built again (see [`split`]). The earlier turns are
+//!   *frozen*: kept as built, and reduced to tombstones in the parser state.
+//!   An append costs what was appended plus the live turns, however long the
+//!   transcript is.
 //! * **Anything else** — truncated, rewritten, replaced by another file (a
 //!   fork's copy lives at another path, so it is parsed on its own), a
 //!   sub-agent file an already-fed record read has changed, a rewind marker
 //!   (`<session>/rewind.json`, see `claude_rewind`) written or removed since,
-//!   or no kept state: a full parse, exactly as before.
+//!   an append that reaches across the frozen turns (see [`split`]), or no
+//!   kept state: a full parse, exactly as before.
 //!
-//! ## What is kept, and how much of it
+//! ## What is kept
 //!
-//! The parser state needed to resume (the accumulator, which holds every
-//! message) is about as large as the detail itself, so a transcript is never
-//! kept twice unless both copies together are small (`Limits::pair_cap`, an
-//! eighth of the budget):
-//!
-//! * **Dormant** (not written in the last 15 minutes): the finished detail.
-//! * **Being written, small**: the detail and the parser state.
-//! * **Being written, large**: the parser state, plus a *tail view* of the
-//!   detail — its last 400 to 1000 turns whole, every earlier turn reduced to
-//!   a stub (id, role, timestamp). The stubs are what a window needs to place
-//!   itself (offset, alignment, prefix fingerprint, counts), so a windowed
-//!   fetch of recent history is served from the view. A request that reads
-//!   content further back (an older page, a full fetch) gets a whole detail
-//!   rebuilt from the parser state, which is not kept.
-//! * **Too large even once** (more than half the budget): not cached; logged.
+//! * **The detail** as served: every turn, and the content (blocks) of the
+//!   recent ones — at least `tail_min_turns`, up to `tail_max_turns` while
+//!   small, or all of them for a small transcript. The blocks of the older
+//!   turns are compressed ([`cold`]); a read that needs them gets a copy with
+//!   the chunks it reads decompressed. Turns without their blocks keep
+//!   everything else (id, role, times, usage, model), so windows, counts,
+//!   stats and the usage dashboard read them as they are.
+//! * **The parser state** of a transcript written in the last 15 minutes (or
+//!   of any transcript whose state is small): the frozen messages as
+//!   tombstones, the live ones whole, and the record-level bookkeeping.
+//! * **Too large even so** (more than half the budget): not cached; logged.
 //!
 //! The kept parser state is always the state after the last COMPLETE line. A
 //! trailing line without its newline — usually one the agent is still
 //! writing, possibly cut mid-character — is fed into the copy the detail is
 //! built from, never into the kept state, so it is read again (whole, next
 //! time) once it ends. That is also exactly what a fresh parse does with it.
+//!
+//! Every read is counted by how it was served, what it parsed and how long it
+//! took (`detail_cache::note_read`): debug-logged one by one, summed up at
+//! info level every few minutes, and logged at info when it took a second or
+//! more.
+
+mod cold;
+mod split;
 
 use std::collections::HashMap;
 use std::fs;
@@ -58,15 +66,17 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Utc};
 
 use super::{
-    assemble_detail, feed_transcript_bytes, feed_whole_transcript, finish_session_stats,
-    fold_subagent_spend, list_subagent_transcripts, parse_subagent_tool_calls, Assembled,
-    ClaudeRecordAccumulator,
+    assemble_detail_with, feed_transcript_bytes, feed_whole_transcript, finish_session_stats,
+    fold_subagent_spend, list_subagent_transcripts, parse_subagent_tool_calls, AssembleOpts,
+    Assembled, ClaudeRecordAccumulator,
 };
 use crate::models::{
-    AgentTimelineEntry, AgentToolCall, AgentType, ConversationDetail, MessageTurn, TurnUsage,
+    AgentTimelineEntry, AgentToolCall, AgentType, ContentBlock, ConversationDetail, MessageTurn,
+    TurnRole, TurnUsage,
 };
 use crate::parsers::detail_cache::{self, CachedValue, DetailCache, FileStamp, Limits};
 use crate::parsers::{sanitize_detail, CacheUse, Need, ParseError};
+use split::{Guard, Split};
 
 /// Bytes at the start of the transcript that must be unchanged for an append
 /// to be parsed incrementally.
@@ -79,16 +89,27 @@ const SPOT_LEN: usize = 4 * 1024;
 /// A transcript modified this recently is assumed to still be in use, and
 /// keeps the state needed to parse its next append incrementally.
 const HOT_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// A read this slow is logged at info level.
+const SLOW_READ: Duration = Duration::from_secs(1);
 
-/// How a tail view is cut: it keeps the content of at least `tail_min_turns`
-/// trailing turns (a default `tailTurns` fetch is 120 turns, plus up to 200
-/// for aligning to a user turn), and grows up to `tail_max_turns` while its
-/// content stays under half of `pair_cap`.
+/// What is kept of a transcript, and how.
+///
+/// The content of at least `tail_min_turns` trailing turns stays as is (a
+/// default `tailTurns` fetch is 120 turns, plus up to 200 for aligning to a
+/// user turn), up to `tail_max_turns` while it stays under half of
+/// `pair_cap`; a detail of no more than `pair_cap` stays whole.
+///
+/// The live part keeps at least `live_min_turns` turns and is frozen down to
+/// that once it holds more than `live_max_turns` (or more than a quarter of
+/// `pair_cap`). A cut keeps a background task's launch live until its
+/// notification lands, unless that leaves more than `live_cap()` turns live.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Policy {
     pub limits: Limits,
     pub tail_min_turns: usize,
     pub tail_max_turns: usize,
+    pub live_min_turns: usize,
+    pub live_max_turns: usize,
 }
 
 impl Policy {
@@ -97,7 +118,18 @@ impl Policy {
             limits,
             tail_min_turns: 400,
             tail_max_turns: 1000,
+            live_min_turns: 24,
+            live_max_turns: 96,
         }
+    }
+
+    fn live_cap(&self) -> usize {
+        self.live_max_turns.saturating_mul(8)
+    }
+
+    /// Live turns this large are frozen whatever their count.
+    fn live_bytes_cap(&self) -> usize {
+        self.limits.pair_cap / 4
     }
 }
 
@@ -110,6 +142,9 @@ pub(crate) struct SubagentParse {
     pub(crate) started_at: Option<DateTime<Utc>>,
     /// First-to-last-timestamped-record span (`None` without a real interval).
     pub(crate) duration_ms: Option<u64>,
+    /// Only the spend is left: `calls` and `timeline` went once every card
+    /// that read them had them (see [`SubagentMemo::slim`]).
+    slim: bool,
 }
 
 impl SubagentParse {
@@ -150,15 +185,25 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl SubagentMemo {
-    /// The file's stamp now (`None`: it does not exist) and its parse. Reads
-    /// the file only when the remembered stamp no longer matches.
+    /// The file's stamp now (`None`: it does not exist) and its whole parse,
+    /// for an Agent card. Reads the file only when the remembered stamp no
+    /// longer matches, or only the spend was kept.
     pub(crate) fn read(&self, path: &Path) -> (Option<FileStamp>, Option<Arc<SubagentParse>>) {
+        self.read_as(path, true)
+    }
+
+    /// [`Self::read`] for the spend alone, which a slim entry has.
+    fn read_spend(&self, path: &Path) -> (Option<FileStamp>, Option<Arc<SubagentParse>>) {
+        self.read_as(path, false)
+    }
+
+    fn read_as(&self, path: &Path, whole: bool) -> (Option<FileStamp>, Option<Arc<SubagentParse>>) {
         let Some(stamp) = FileStamp::of(path) else {
             lock(&self.entries).remove(path);
             return (None, None);
         };
         if let Some((known, parsed)) = lock(&self.entries).get(path) {
-            if known.same_as(&stamp) {
+            if known.same_as(&stamp) && !(whole && parsed.slim) {
                 return (Some(stamp), Some(parsed.clone()));
             }
         }
@@ -170,6 +215,7 @@ impl SubagentMemo {
             usage,
             started_at,
             duration_ms,
+            slim: false,
         });
         // Remember only a read the file did not change under. Either way the
         // caller records the stamp from BEFORE the read, so a write that raced
@@ -178,6 +224,24 @@ impl SubagentMemo {
             lock(&self.entries).insert(path.to_path_buf(), (stamp, parsed.clone()));
         }
         (Some(stamp), Some(parsed))
+    }
+
+    /// Keep only the spend of every entry: the cards that read the tool calls
+    /// and timelines have their own copies, and the attribution reads the
+    /// spend alone. A card read later reads its file again.
+    fn slim(&self) {
+        for (_, parsed) in lock(&self.entries).values_mut() {
+            if !parsed.slim {
+                *parsed = Arc::new(SubagentParse {
+                    calls: Vec::new(),
+                    timeline: Vec::new(),
+                    usage: parsed.usage.clone(),
+                    started_at: parsed.started_at,
+                    duration_ms: parsed.duration_ms,
+                    slim: true,
+                });
+            }
+        }
     }
 
     /// Forget files that are no longer referenced.
@@ -242,7 +306,8 @@ fn fed_reads_unchanged(reads: &[Stamp], listing_now: &[Stamp]) -> bool {
 
 /// What it takes to parse only the bytes appended since.
 struct Resume {
-    /// The accumulator after the last complete line (`consumed` bytes).
+    /// The accumulator after the last complete line (`consumed` bytes); the
+    /// messages before `split.base` are tombstones.
     acc: ClaudeRecordAccumulator,
     /// Offset just past the last newline fed into `acc`.
     consumed: u64,
@@ -258,8 +323,10 @@ struct Resume {
     watermark: u64,
     /// When the transcript was last seen changing (or its mtime then).
     last_change: SystemTime,
-    /// Heap size of `acc`, measured whenever `rebuild` keeps it.
+    /// Heap size of `acc`, measured whenever it is kept.
     acc_bytes: usize,
+    /// Where the frozen turns end and what an append must not reach.
+    split: Split,
 }
 
 impl Resume {
@@ -273,17 +340,17 @@ impl Resume {
                 .iter()
                 .map(|(_, s)| s.capacity() + 32)
                 .sum::<usize>()
+            + self.split.bytes()
     }
 }
 
-/// The finished detail as cached: whole, or only its tail with every earlier
-/// turn reduced to a stub (see the module docs).
+/// The detail as served. Turns before `complete_from` are stubs: their blocks
+/// are in the state's `cold` store.
 struct View {
     detail: Arc<ConversationDetail>,
-    /// Turns before this index are stubs.
     complete_from: usize,
     /// For each turn the sub-agent attribution changed: its usage before the
-    /// change. Kept for whole views only.
+    /// change.
     attribution_undo: Vec<(usize, Option<TurnUsage>)>,
     bytes: usize,
 }
@@ -301,7 +368,10 @@ struct ClaudeCacheState {
     context_window_used_tokens: Option<u64>,
     context_window_max_tokens: Option<u64>,
     memo: Arc<SubagentMemo>,
+    /// Always set on a kept state.
     view: Option<View>,
+    /// The blocks of the view's turns before `complete_from`.
+    cold: cold::Cold,
     resume: Option<Resume>,
     /// The prompt `rewind.json` named as dropped when the transcript was last
     /// parsed whole. claude-agent-acp writes the marker the moment it rewinds,
@@ -314,6 +384,7 @@ struct ClaudeCacheState {
 impl ClaudeCacheState {
     fn bytes(&self) -> usize {
         self.view.as_ref().map_or(0, |v| v.bytes)
+            + self.cold.bytes()
             + self.resume.as_ref().map_or(0, Resume::bytes)
             + self.memo.bytes()
             + (self.listing.len() + self.fed_reads.len()) * 160
@@ -322,23 +393,36 @@ impl ClaudeCacheState {
     }
 }
 
-/// Heap size of an accumulator: its messages, and the maps that grow with the
-/// transcript.
-fn accumulator_bytes(acc: &ClaudeRecordAccumulator) -> usize {
-    use detail_cache::{message_bytes, string_bytes, string_set_bytes, vec_bytes};
-    let map_entry = std::mem::size_of::<String>() + std::mem::size_of::<usize>() + 1;
+/// Heap size of an accumulator: its live messages in full, the frozen
+/// tombstones by their size, and the record-level sets by their count (each
+/// key is a uuid or an API message id; walking them on every append would
+/// touch the whole state).
+fn accumulator_bytes(acc: &ClaudeRecordAccumulator, live_from: usize) -> usize {
+    use detail_cache::{message_bytes, vec_bytes};
+    /// One id's heap block, allocator overhead included.
+    const KEY: usize = 56;
+    let set = |capacity: usize, len: usize| {
+        capacity * (std::mem::size_of::<String>() + std::mem::size_of::<usize>() + 1) + len * KEY
+    };
     vec_bytes(&acc.messages)
-        + acc.messages.iter().map(message_bytes).sum::<usize>()
-        + acc.usage_owner_by_message_id.capacity() * map_entry
         + acc
-            .usage_owner_by_message_id
-            .keys()
-            .map(string_bytes)
-            .sum::<usize>()
-        + string_set_bytes(&acc.seen_record_uuids)
+            .messages
+            .get(live_from..)
+            .map_or(0, |live| live.iter().map(message_bytes).sum::<usize>())
+        + set(
+            acc.usage_owner_by_message_id.capacity(),
+            acc.usage_owner_by_message_id.len(),
+        )
+        + set(
+            acc.seen_record_uuids.capacity(),
+            acc.seen_record_uuids.len(),
+        )
+        + set(
+            acc.queued_prompt_ids.capacity(),
+            acc.queued_prompt_ids.len(),
+        )
+        + set(acc.child_parents.capacity(), acc.child_parents.len())
         + vec_bytes(&acc.turn_starts)
-        + string_set_bytes(&acc.queued_prompt_ids)
-        + string_set_bytes(&acc.child_parents)
         + (acc.background_acks.len() + acc.background_notifications.len()) * 160
         + acc.subagent_reads.len() * 160
         + acc
@@ -361,12 +445,12 @@ fn is_hot(mtime: Option<SystemTime>, now: SystemTime) -> bool {
 pub(super) enum Route {
     /// From the cached detail.
     Hit,
-    /// Built from the kept parser state, the transcript unchanged (a tail
-    /// view could not serve it, a sub-agent file moved, or it went dormant).
+    /// From the cached detail, the older content decompressed for it; the
+    /// transcript unchanged.
     Rebuild,
     /// The sub-agent spend redone on the cached detail.
     Reattribute,
-    /// Only the appended bytes parsed.
+    /// Only the appended bytes parsed, and only the live turns built.
     Append,
     /// The whole transcript parsed.
     Full,
@@ -374,9 +458,65 @@ pub(super) enum Route {
     Uncached,
 }
 
+impl Route {
+    fn label(self) -> &'static str {
+        match self {
+            Route::Hit => "hit",
+            Route::Rebuild => "decompress",
+            Route::Reattribute => "reattribute",
+            Route::Append => "append",
+            Route::Full => "full",
+            Route::Uncached => "uncached",
+        }
+    }
+}
+
+/// Why a transcript was parsed whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Why {
+    /// Not cached: first read, evicted, or not kept.
+    NotCached,
+    /// The rewind marker changed.
+    Rewind,
+    /// Read for another conversation id.
+    Rebind,
+    /// A sub-agent file an Agent card was read from changed.
+    SubagentCard,
+    /// The parser state was not kept (dormant and large, or too large).
+    NoState,
+    /// The file is not the old one grown at its end.
+    Rewritten,
+    /// The appended lines may bring a rewind.
+    MayRewind,
+    /// The append reached across the frozen turns.
+    Guard(Guard),
+    /// The older content could not be decompressed.
+    ColdStore,
+}
+
+impl Why {
+    fn label(self) -> &'static str {
+        match self {
+            Why::NotCached => "not cached",
+            Why::Rewind => "rewind marker",
+            Why::Rebind => "other conversation id",
+            Why::SubagentCard => "sub-agent card changed",
+            Why::NoState => "no parser state",
+            Why::Rewritten => "rewritten",
+            Why::MayRewind => "append may rewind",
+            Why::Guard(guard) => guard.label(),
+            Why::ColdStore => "compressed turns unreadable",
+        }
+    }
+}
+
 pub(super) struct Served {
     pub detail: Arc<ConversationDetail>,
     pub route: Route,
+    /// Transcript bytes this read parsed.
+    pub parsed_bytes: u64,
+    /// Why it was parsed whole (`Full` only).
+    pub why: Option<Why>,
 }
 
 /// The detail for the Claude transcript at `path`, from the process-wide
@@ -388,48 +528,63 @@ pub(super) fn cached_detail(
 ) -> Result<Arc<ConversationDetail>, ParseError> {
     let started = Instant::now();
     let cache = DetailCache::global();
-    if !cache.enabled() {
-        return parse_uncached(path, conversation_id);
+    let (served, entry_bytes) = if !cache.enabled() {
+        (parse_uncached(path, conversation_id)?, 0)
+    } else {
+        let policy = Policy::new(cache.limits());
+        let now = SystemTime::now();
+        let run = |slot: &mut Option<CachedValue>| {
+            let served = refresh(slot, path, conversation_id, need.content_from, now, policy);
+            served.map(|s| (s, slot.as_ref().map_or(0, |v| v.bytes)))
+        };
+        match need.cache {
+            CacheUse::Fill => cache.with_slot(AgentType::ClaudeCode, path, run)?,
+            CacheUse::IfPresent => {
+                match cache.with_slot_if_present(AgentType::ClaudeCode, path, run) {
+                    Some(served) => served?,
+                    None => (parse_uncached(path, conversation_id)?, 0),
+                }
+            }
+        }
+    };
+    let elapsed = started.elapsed();
+    let route = served.route.label();
+    detail_cache::note_read(route, served.parsed_bytes, elapsed, path);
+    let elapsed_ms = elapsed.as_millis() as u64;
+    if elapsed >= SLOW_READ {
+        tracing::info!(
+            path = %path.display(),
+            route,
+            why = served.why.map_or("", Why::label),
+            parsed_kb = served.parsed_bytes / 1024,
+            elapsed_ms,
+            turns = served.detail.turns.len(),
+            entry_kb = entry_bytes / 1024,
+            cache_kb = cache.total_bytes() / 1024,
+            "[transcript_cache] slow read: {route} in {elapsed_ms} ms"
+        );
+    } else {
+        tracing::debug!(
+            path = %path.display(),
+            route,
+            why = served.why.map_or("", Why::label),
+            parsed_kb = served.parsed_bytes / 1024,
+            elapsed_ms,
+            turns = served.detail.turns.len(),
+            entry_kb = entry_bytes / 1024,
+            cache_kb = cache.total_bytes() / 1024,
+            "[transcript_cache] served"
+        );
     }
-    let policy = Policy::new(cache.limits());
-    let now = SystemTime::now();
-    let run = |slot: &mut Option<CachedValue>| {
-        let served = refresh(slot, path, conversation_id, need.content_from, now, policy);
-        served.map(|s| (s, slot.as_ref().map_or(0, |v| v.bytes)))
-    };
-    let (served, entry_bytes) = match need.cache {
-        CacheUse::Fill => cache.with_slot(AgentType::ClaudeCode, path, run)?,
-        CacheUse::IfPresent => match cache.with_slot_if_present(AgentType::ClaudeCode, path, run) {
-            Some(served) => served?,
-            None => (
-                Served {
-                    detail: parse_uncached(path, conversation_id)?,
-                    route: Route::Uncached,
-                },
-                0,
-            ),
-        },
-    };
-    tracing::debug!(
-        path = %path.display(),
-        route = ?served.route,
-        elapsed_ms = started.elapsed().as_millis() as u64,
-        turns = served.detail.turns.len(),
-        entry_kb = entry_bytes / 1024,
-        cache_kb = cache.total_bytes() / 1024,
-        "[transcript_cache] served"
-    );
     Ok(served.detail)
 }
 
 /// A whole parse that keeps nothing.
-fn parse_uncached(
-    path: &Path,
-    conversation_id: &str,
-) -> Result<Arc<ConversationDetail>, ParseError> {
+fn parse_uncached(path: &Path, conversation_id: &str) -> Result<Served, ParseError> {
     let listing = subagent_listing(path);
     let parsed = read_whole(path, Arc::default(), false)?;
-    let (detail, _) = build(
+    let parsed_bytes = parsed.watermark;
+    let detail = build_plain(
         parsed.acc,
         &parsed.partial,
         conversation_id,
@@ -437,7 +592,12 @@ fn parse_uncached(
         &listing,
         &parsed.memo,
     );
-    Ok(Arc::new(detail))
+    Ok(Served {
+        detail: Arc::new(detail),
+        route: Route::Uncached,
+        parsed_bytes,
+        why: None,
+    })
 }
 
 /// Bring `slot` up to date with the files on disk and serve the request.
@@ -469,7 +629,7 @@ pub(super) fn refresh(
         policy,
     };
     let (served, state) = serve(previous, &ctx, stamp_now, listing_now)?;
-    if let Some(state) = state.filter(|s| s.view.is_some() || s.resume.is_some()) {
+    if let Some(state) = state.and_then(|s| settle_size(s, &ctx)) {
         *slot = Some(CachedValue {
             bytes: state.bytes(),
             value: Box::new(state),
@@ -493,115 +653,110 @@ fn serve(
     stamp_now: FileStamp,
     listing_now: Vec<Stamp>,
 ) -> Result<(Served, Option<ClaudeCacheState>), ParseError> {
-    let Some(mut state) = previous else {
-        return full(None, false, ctx, &listing_now);
+    let Some(mut state) = previous.filter(|s| s.view.is_some()) else {
+        return full(None, false, Why::NotCached, ctx, &listing_now);
     };
     // A rewind marker written or removed since the last whole parse changes
     // what the transcript shows without changing a byte of it. A rewind is
     // the session in use, so it is parsed whole as one seen changing.
     if crate::parsers::claude_rewind::pending_rewind_drop(ctx.path) != state.rewind_drop {
-        return full(Some(state), true, ctx, &listing_now);
+        return full(Some(state), true, Why::Rewind, ctx, &listing_now);
     }
-    let reusable = state.conversation_id == ctx.conversation_id
-        && fed_reads_unchanged(&state.fed_reads, &listing_now);
-    if !reusable {
-        let changed = !state.stamp.same_as(&stamp_now);
-        return full(Some(state), changed, ctx, &listing_now);
+    let changed = !state.stamp.same_as(&stamp_now);
+    if state.conversation_id != ctx.conversation_id {
+        return full(Some(state), changed, Why::Rebind, ctx, &listing_now);
+    }
+    if !fed_reads_unchanged(&state.fed_reads, &listing_now) {
+        return full(Some(state), changed, Why::SubagentCard, ctx, &listing_now);
     }
 
-    if state.stamp.same_as(&stamp_now) {
-        let cold = state
-            .resume
-            .as_ref()
-            .is_some_and(|r| !is_hot(Some(r.last_change), ctx.now));
-        let listing_same = same_listing(&state.listing, &listing_now);
-        if let Some(view) = state.view.as_ref() {
-            let whole = view.complete_from == 0;
-            if listing_same && (whole || !cold) {
-                let detail = view.detail.clone();
-                if (ctx.content_from)(&detail.turns) >= view.complete_from {
-                    if cold {
-                        // Nobody has written to it for a while: give up the
-                        // state it would need to resume.
-                        state.resume = None;
-                    }
-                    return Ok((
-                        Served {
-                            detail,
-                            route: Route::Hit,
-                        },
-                        Some(state),
-                    ));
+    if !changed {
+        let mut route = Route::Hit;
+        if !same_listing(&state.listing, &listing_now) {
+            reattribute(&mut state, listing_now);
+            route = Route::Reattribute;
+        }
+        // Nobody has written to it for a while: a large parser state goes.
+        if state.resume.as_ref().is_some_and(|r| {
+            !is_hot(Some(r.last_change), ctx.now) && r.bytes() > ctx.policy.limits.pair_cap
+        }) {
+            state.resume = None;
+        }
+        return match view_for(&state, ctx) {
+            Some((detail, decompressed)) => {
+                if decompressed && route == Route::Hit {
+                    route = Route::Rebuild;
                 }
-                // A tail view, and the caller reads further back: a whole
-                // detail from the parser state, not kept.
-                let resume = state
-                    .resume
-                    .as_ref()
-                    .expect("a tail view always comes with its parser state");
-                let (detail, _) = build(
-                    resume.acc.clone(),
-                    &resume.partial,
-                    ctx.conversation_id,
-                    resume.watermark,
-                    &state.listing,
-                    &state.memo,
-                );
-                return Ok((
-                    Served {
-                        detail: Arc::new(detail),
-                        route: Route::Rebuild,
-                    },
-                    Some(state),
-                ));
-            }
-            if whole && !listing_same {
-                reattribute(&mut state, listing_now);
-                if cold {
-                    state.resume = None;
-                }
-                let detail = state.view.as_ref().expect("kept").detail.clone();
-                return Ok((
+                Ok((
                     Served {
                         detail,
-                        route: Route::Reattribute,
+                        route,
+                        parsed_bytes: 0,
+                        why: None,
                     },
                     Some(state),
-                ));
+                ))
             }
-        }
-        // A tail view whose sub-agents moved or that went dormant: rebuild
-        // from the parser state (whole, and kept whole, once dormant).
-        if let Some(resume) = state.resume.take() {
-            state.view = None;
-            let detail = rebuild(&mut state, resume, !cold, ctx, listing_now);
-            return Ok((
-                Served {
-                    detail,
-                    route: Route::Rebuild,
-                },
-                Some(state),
-            ));
-        }
-        return full(Some(state), false, ctx, &listing_now);
+            None => {
+                let listing = state.listing.clone();
+                full(Some(state), false, Why::ColdStore, ctx, &listing)
+            }
+        };
     }
 
     // The transcript changed.
-    if let Some(resume) = state.resume.take() {
-        if let Some(resume) = append(&state, resume, ctx.path, &stamp_now, ctx.now)? {
+    let Some(resume) = state.resume.take() else {
+        return full(Some(state), true, Why::NoState, ctx, &listing_now);
+    };
+    match append(&state, resume, ctx.path, &stamp_now, ctx.now)? {
+        Appended::Fed { resume, read } => {
+            if let Err(guard) = advance(&mut state, *resume, ctx, &listing_now) {
+                return full(Some(state), true, Why::Guard(guard), ctx, &listing_now);
+            }
             state.stamp = stamp_now;
-            state.view = None;
-            let detail = rebuild(&mut state, resume, true, ctx, listing_now);
-            return Ok((
-                Served {
-                    detail,
-                    route: Route::Append,
-                },
-                Some(state),
-            ));
+            match view_for(&state, ctx) {
+                Some((detail, _)) => Ok((
+                    Served {
+                        detail,
+                        route: Route::Append,
+                        parsed_bytes: read,
+                        why: None,
+                    },
+                    Some(state),
+                )),
+                None => full(Some(state), true, Why::ColdStore, ctx, &listing_now),
+            }
+        }
+        Appended::Whole(why) => full(Some(state), true, why, ctx, &listing_now),
+    }
+}
+
+/// What the caller reads from the kept view: the view itself when it holds
+/// the content asked for, else a copy with the older blocks decompressed
+/// (`true`). `None` when they could not be.
+fn view_for(state: &ClaudeCacheState, ctx: &Ctx<'_>) -> Option<(Arc<ConversationDetail>, bool)> {
+    let view = state.view.as_ref()?;
+    let from = (ctx.content_from)(&view.detail.turns);
+    if from >= view.complete_from {
+        return Some((view.detail.clone(), false));
+    }
+    let mut detail = (*view.detail).clone();
+    match state.cold.fill(&mut detail.turns, from, view.complete_from) {
+        Ok(()) => Some((Arc::new(detail), true)),
+        Err(e) => {
+            tracing::warn!(
+                path = %ctx.path.display(),
+                "[transcript_cache] could not decompress older turns ({e}); parsing whole"
+            );
+            None
         }
     }
-    full(Some(state), true, ctx, &listing_now)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Why each whole parse on this thread happened, for the tests.
+    static FULL_PARSES: std::cell::RefCell<Vec<Why>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Parse the transcript whole, keeping the sub-agent memo of `previous`. A
@@ -610,63 +765,241 @@ fn serve(
 fn full(
     previous: Option<ClaudeCacheState>,
     changed_while_cached: bool,
+    why: Why,
     ctx: &Ctx<'_>,
     listing: &[Stamp],
 ) -> Result<(Served, Option<ClaudeCacheState>), ParseError> {
+    #[cfg(test)]
+    FULL_PARSES.with(|w| w.borrow_mut().push(why));
     let memo = previous.map(|s| s.memo).unwrap_or_default();
     let parsed = read_whole(ctx.path, memo, true)?;
+    let parsed_bytes = parsed.watermark;
     let hot = changed_while_cached || parsed.stamp.is_some_and(|s| is_hot(s.mtime, ctx.now));
-    let Some(stamp) = parsed.stamp else {
+    let Whole {
+        stamp,
+        mut acc,
+        memo,
+        consumed,
+        head,
+        spots,
+        tail,
+        partial,
+        watermark,
+    } = parsed;
+    let Some(stamp) = stamp else {
         // Gone while it was read: nothing to validate a cached copy against.
-        let (detail, _) = build(
-            parsed.acc,
-            &parsed.partial,
+        let detail = build_plain(
+            acc,
+            &partial,
             ctx.conversation_id,
-            parsed.watermark,
+            watermark,
             listing,
-            &parsed.memo,
+            &memo,
         );
         return Ok((
             Served {
                 detail: Arc::new(detail),
                 route: Route::Full,
+                parsed_bytes,
+                why: Some(why),
             },
             None,
         ));
     };
+    let rewind_drop = acc.rewind_drop.clone();
+    let policy = ctx.policy;
+
+    // Where to freeze the transcript, when it is kept for appends: past all
+    // but the last turns of a long one, or of one with large turns.
+    let cut = hot
+        .then(|| {
+            let only_beyond = if watermark as usize > policy.live_bytes_cap() {
+                0
+            } else {
+                policy.live_max_turns
+            };
+            split::next_cut(
+                &acc,
+                &Split::default(),
+                policy.live_min_turns,
+                policy.live_cap(),
+                only_beyond,
+            )
+        })
+        .flatten();
+
+    // Build the whole detail. Kept for appends, the parser state gives the
+    // messages before the cut to the build (tombstones stay behind) and lends
+    // it copies of the rest; otherwise the build consumes it.
+    let feed_partial = split::feeds_something(&partial);
+    let (mut build, kept) = if hot {
+        let base = cut.map_or(0, |c| c.base);
+        (acc.stage_b_copy(0, base, feed_partial), Some(acc))
+    } else {
+        (acc, None)
+    };
+    if feed_partial {
+        feed_transcript_bytes(&mut build, &partial);
+    }
+    let mut fed_reads = kept
+        .as_ref()
+        .map(|a| a.subagent_reads.clone())
+        .unwrap_or_default();
+    fed_reads.append(&mut build.subagent_reads);
+    let (
+        Assembled {
+            mut detail,
+            context_window_used_tokens,
+            context_window_max_tokens,
+        },
+        report,
+    ) = assemble_detail_with(
+        build,
+        ctx.conversation_id,
+        watermark,
+        AssembleOpts {
+            observe: cut.is_some(),
+            ..AssembleOpts::default()
+        },
+    );
+    sanitize_detail(&mut detail);
+
+    let mut resume = kept.map(|acc| Resume {
+        acc,
+        consumed,
+        head,
+        spots,
+        tail,
+        partial,
+        watermark,
+        last_change: stamp.mtime.unwrap_or(ctx.now),
+        acc_bytes: 0,
+        split: Split::default(),
+    });
+    let refused = match (cut, resume.as_mut()) {
+        (Some(cut), Some(r)) => freeze_at(r, cut, &detail.turns, &report.relocated_from, ctx).err(),
+        _ => None,
+    };
+    if let Some(guard) = refused {
+        // The parser state already gave the messages before the cut away.
+        tracing::info!(
+            path = %ctx.path.display(),
+            guard = guard.label(),
+            "[transcript_cache] could not freeze the start of the transcript; its next append is parsed whole"
+        );
+        resume = None;
+    }
+    if let Some(r) = resume.as_mut() {
+        r.acc_bytes = accumulator_bytes(&r.acc, r.split.base);
+    }
+
+    let attribution_undo = attribute(&mut detail.turns, listing, &memo);
+    finish_session_stats(
+        &mut detail,
+        context_window_used_tokens,
+        context_window_max_tokens,
+    );
     let mut state = ClaudeCacheState {
         conversation_id: ctx.conversation_id.to_string(),
         stamp,
-        listing: Vec::new(),
-        fed_reads: Vec::new(),
-        context_window_used_tokens: None,
-        context_window_max_tokens: None,
-        memo: parsed.memo,
+        listing: listing.to_vec(),
+        fed_reads,
+        context_window_used_tokens,
+        context_window_max_tokens,
+        memo,
         view: None,
-        resume: None,
-        rewind_drop: parsed.acc.rewind_drop.clone(),
+        cold: cold::Cold::default(),
+        resume,
+        rewind_drop,
     };
-    let consumed = parsed.consumed;
-    let resume = Resume {
-        // Measured once it is known to be kept (`rebuild`).
-        acc_bytes: 0,
-        acc: parsed.acc,
-        consumed,
-        head: parsed.head,
-        spots: parsed.spots,
-        tail: parsed.tail,
-        partial: parsed.partial,
-        watermark: parsed.watermark,
-        last_change: stamp.mtime.unwrap_or(ctx.now),
-    };
-    let detail = rebuild(&mut state, resume, hot, ctx, listing.to_vec());
+    let detail = keep_view(&mut state, detail, attribution_undo, ctx);
+    tidy_memo(&state);
     Ok((
         Served {
             detail,
             route: Route::Full,
+            parsed_bytes,
+            why: Some(why),
         },
         Some(state),
     ))
+}
+
+/// Keep `detail` as the state's view — whole when small, else with the
+/// blocks of the turns before its tail compressed — and return what the
+/// caller reads.
+fn keep_view(
+    state: &mut ClaudeCacheState,
+    mut detail: ConversationDetail,
+    attribution_undo: Vec<(usize, Option<TurnUsage>)>,
+    ctx: &Ctx<'_>,
+) -> Arc<ConversationDetail> {
+    let policy = &ctx.policy;
+    let frozen = state
+        .resume
+        .as_ref()
+        .map_or(detail.turns.len(), |r| r.split.frozen_turns);
+    let mut from = if detail_cache::detail_bytes(&detail) <= policy.limits.pair_cap {
+        0
+    } else {
+        tail_view_start(&detail.turns, policy).min(frozen)
+    };
+    if from > 0 {
+        if let Err(e) = state.cold.push(&detail.turns[..from]) {
+            tracing::warn!(
+                path = %ctx.path.display(),
+                "[transcript_cache] could not compress older turns ({e}); keeping them whole"
+            );
+            from = 0;
+        }
+    }
+    let (view, out) = if from == 0 {
+        let detail = Arc::new(detail);
+        (detail.clone(), detail)
+    } else if (ctx.content_from)(&detail.turns) >= from {
+        // The caller reads only the tail: stub the rest in place and share
+        // the one result.
+        for turn in &mut detail.turns[..from] {
+            stub(turn);
+        }
+        let detail = Arc::new(detail);
+        (detail.clone(), detail)
+    } else {
+        (Arc::new(stub_copy(&detail, from)), Arc::new(detail))
+    };
+    state.view = Some(View {
+        bytes: detail_cache::detail_bytes(&view),
+        detail: view,
+        complete_from: from,
+        attribution_undo,
+    });
+    out
+}
+
+/// Hold the state to the per-entry cap: without its parser state if need be,
+/// not at all if even that is too much.
+fn settle_size(mut state: ClaudeCacheState, ctx: &Ctx<'_>) -> Option<ClaudeCacheState> {
+    let cap = ctx.policy.limits.entry_cap;
+    if state.bytes() <= cap {
+        return Some(state);
+    }
+    if let Some(resume) = state.resume.take() {
+        tracing::info!(
+            path = %ctx.path.display(),
+            state_mb = resume.bytes() / (1024 * 1024),
+            "[transcript_cache] too large to keep its parser state; appends will be parsed whole"
+        );
+        if state.bytes() <= cap {
+            return Some(state);
+        }
+    }
+    tracing::info!(
+        path = %ctx.path.display(),
+        entry_mb = state.bytes() / (1024 * 1024),
+        cap_mb = cap / (1024 * 1024),
+        "[transcript_cache] too large to cache; parsed whole on every request"
+    );
+    None
 }
 
 /// A whole read of the transcript, fed up to its last complete line.
@@ -739,26 +1072,34 @@ fn spot_offsets(consumed: u64) -> impl Iterator<Item = u64> {
     (0..n).map(move |i| start + step * i)
 }
 
-/// Parse only the bytes appended since `resume` was taken, if the file is
-/// provably the old one grown at its end. `None`: it is not, parse it whole.
+/// What an attempt to read only the appended bytes came to.
+enum Appended {
+    /// They were fed into the kept parser state; `read` bytes were read.
+    Fed { resume: Box<Resume>, read: u64 },
+    /// The transcript has to be parsed whole.
+    Whole(Why),
+}
+
+/// Feed only the bytes appended since `resume` was taken into its parser
+/// state, if the file is provably the old one grown at its end.
 fn append(
     state: &ClaudeCacheState,
     mut resume: Resume,
     path: &Path,
     stamp_now: &FileStamp,
     now: SystemTime,
-) -> Result<Option<Resume>, ParseError> {
+) -> Result<Appended, ParseError> {
     if stamp_now.len < resume.consumed {
-        return Ok(None);
+        return Ok(Appended::Whole(Why::Rewritten));
     }
     if let (Some(then), Some(ino_now)) = (state.stamp.ino, stamp_now.ino) {
         if then != ino_now {
-            return Ok(None);
+            return Ok(Appended::Whole(Why::Rewritten));
         }
     }
     if let (Some(then), Some(mtime_now)) = (state.stamp.mtime, stamp_now.mtime) {
         if mtime_now < then {
-            return Ok(None);
+            return Ok(Appended::Whole(Why::Rewritten));
         }
     }
 
@@ -766,14 +1107,14 @@ fn append(
     // The head must still be the same bytes…
     let mut head = vec![0u8; resume.head.len()];
     if file.read_exact(&mut head).is_err() || head != resume.head {
-        return Ok(None);
+        return Ok(Appended::Whole(Why::Rewritten));
     }
     // …and the samples in between…
     let mut spot = vec![0u8; SPOT_LEN];
     for (at, bytes) in &resume.spots {
         file.seek(SeekFrom::Start(*at))?;
         if file.read_exact(&mut spot).is_err() || spot != *bytes {
-            return Ok(None);
+            return Ok(Appended::Whole(Why::Rewritten));
         }
     }
     // …and so must the tail of what was parsed; everything after it is new.
@@ -782,13 +1123,19 @@ fn append(
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
     if buf.len() < resume.tail.len() || buf[..resume.tail.len()] != resume.tail[..] {
-        return Ok(None);
+        return Ok(Appended::Whole(Why::Rewritten));
     }
+    let read = (buf.len() - resume.tail.len()) as u64;
     let new_bytes = &buf[resume.tail.len()..];
     let (complete, partial) = split_at_last_newline(new_bytes);
+    // A line weighing its usage against a frozen message's: only a whole
+    // parse can take it away from that message.
+    if split::reaches_frozen_usage(&resume.acc, resume.split.base, complete) {
+        return Ok(Appended::Whole(Why::Guard(Guard::UsageOwner)));
+    }
     // A rewind can hide lines already fed; only a whole parse leaves them out.
     if resume.acc.append_may_rewind(complete) {
-        return Ok(None);
+        return Ok(Appended::Whole(Why::MayRewind));
     }
 
     if !complete.is_empty() {
@@ -807,140 +1154,239 @@ fn append(
     resume.partial = partial.to_vec();
     resume.watermark = tail_start + buf.len() as u64;
     resume.last_change = now;
-    Ok(Some(resume))
+    Ok(Appended::Fed {
+        resume: Box::new(resume),
+        read,
+    })
 }
 
-/// Build the detail from `resume` (from a copy of it when `keep_resume`),
-/// cache what the size policy allows, and return the detail for the caller.
-fn rebuild(
+/// Build the live turns again after an append, move the cut forward when the
+/// live part grew, and put the result into the view. Leaves the state as it
+/// was when the append reaches across the frozen turns.
+fn advance(
     state: &mut ClaudeCacheState,
-    resume: Resume,
-    keep_resume: bool,
+    mut resume: Resume,
     ctx: &Ctx<'_>,
-    listing: Vec<Stamp>,
-) -> Arc<ConversationDetail> {
-    let (detail, built, resume) = if keep_resume {
-        // Keep the copy and build from the original: a copy's strings are
-        // allocated to size, the parser's grew as they were filled, so the
-        // state that stays in memory is the smaller of the two.
-        let mut resume = resume;
-        let copy = resume.acc.clone();
-        let fed = std::mem::replace(&mut resume.acc, copy);
-        resume.acc_bytes = accumulator_bytes(&resume.acc);
-        let (detail, built) = build(
-            fed,
-            &resume.partial,
-            ctx.conversation_id,
-            resume.watermark,
-            &listing,
-            &state.memo,
-        );
-        (detail, built, Some(resume))
-    } else {
-        let Resume {
-            acc,
-            partial,
-            watermark,
-            ..
-        } = resume;
-        let (detail, built) = build(
-            acc,
-            &partial,
-            ctx.conversation_id,
-            watermark,
-            &listing,
-            &state.memo,
-        );
-        (detail, built, None)
+    listing: &[Stamp],
+) -> Result<(), Guard> {
+    let live = split::run_live(
+        &mut resume.acc,
+        resume.split.base,
+        resume.split.id_offset,
+        resume.split.relocated,
+        &resume.partial,
+        ctx.conversation_id,
+        resume.watermark,
+    );
+    resume.split.check(
+        &resume.acc,
+        &live.detail.turns,
+        !live.relocated_from.is_empty(),
+    )?;
+    // The frozen part as the view holds it, before the cut moves.
+    let frozen_turns = resume.split.frozen_turns;
+    let frozen_count = resume.split.message_count;
+    let frozen_context = resume.split.context_used;
+    freeze_more(&mut resume, &live, ctx);
+    state.fed_reads = resume.acc.subagent_reads.clone();
+    state.fed_reads.extend(live.partial_reads.iter().cloned());
+    resume.acc_bytes = accumulator_bytes(&resume.acc, resume.split.base);
+    let frozen_now = resume.split.frozen_turns;
+    state.resume = Some(resume);
+    splice(
+        state,
+        live,
+        frozen_turns,
+        frozen_count,
+        frozen_context,
+        listing,
+    );
+    compress(state, frozen_now, &ctx.policy);
+    tidy_memo(state);
+    Ok(())
+}
+
+/// Move the cut forward once the live part holds more than the policy keeps
+/// live, if a cut can be proven to leave the turns as they are.
+fn freeze_more(resume: &mut Resume, live: &split::LiveRun, ctx: &Ctx<'_>) {
+    let policy = ctx.policy;
+    let large = detail_cache::detail_bytes(&live.detail) > policy.live_bytes_cap();
+    if live.detail.turns.len() <= policy.live_max_turns && !large {
+        return;
+    }
+    let only_beyond = if large { 0 } else { policy.live_max_turns };
+    let Some(cut) = split::next_cut(
+        &resume.acc,
+        &resume.split,
+        policy.live_min_turns,
+        policy.live_cap(),
+        only_beyond,
+    ) else {
+        return;
     };
-    state.listing = listing;
-    keep(state, detail, built, resume, ctx)
+    if let Err(guard) = freeze_at(resume, cut, &live.detail.turns, &live.relocated_from, ctx) {
+        tracing::debug!(
+            path = %ctx.path.display(),
+            guard = guard.label(),
+            "[transcript_cache] the cut stays where it is"
+        );
+    }
 }
 
-/// Decide what to keep of a freshly built detail (see the module docs) and
-/// return what the caller reads.
-fn keep(
-    state: &mut ClaudeCacheState,
-    detail: ConversationDetail,
-    built: Built,
-    resume: Option<Resume>,
+/// Freeze the turns of the messages before `cut`, given `turns`: the turns
+/// built from the current cut on (the live turns, or a whole parse's), and
+/// the turns their build moved a tool result out of. Only once the turns
+/// after `cut`, built on their own, are shown to be exactly those turns.
+fn freeze_at(
+    resume: &mut Resume,
+    cut: split::Cut,
+    turns: &[MessageTurn],
+    relocated_from: &[usize],
     ctx: &Ctx<'_>,
-) -> Arc<ConversationDetail> {
-    state.fed_reads = built.fed_reads;
-    state.context_window_used_tokens = built.context_window_used_tokens;
-    state.context_window_max_tokens = built.context_window_max_tokens;
+) -> Result<(), Guard> {
+    let at = turns
+        .iter()
+        .position(|t| split::turn_number(&t.id).is_none_or(|n| n >= cut.id_offset))
+        .unwrap_or(turns.len());
+    let segment_relocated = relocated_from.iter().any(|n| *n < cut.id_offset);
+    let mut next = resume
+        .split
+        .extended(&resume.acc, &cut, &turns[..at], segment_relocated);
+    let rerun = split::run_live(
+        &mut resume.acc,
+        cut.base,
+        cut.id_offset,
+        next.relocated,
+        &resume.partial,
+        ctx.conversation_id,
+        resume.watermark,
+    );
+    // What reaches across the cut shows up here (or would on a later append).
+    next.check(
+        &resume.acc,
+        &rerun.detail.turns,
+        !rerun.relocated_from.is_empty(),
+    )?;
+    // Nothing does, so the turns must be the same: a difference is something
+    // reaching across that the checks miss, which later appends would get
+    // wrong without anything comparing them.
+    if !same_turns(&rerun.detail.turns, &turns[at..]) {
+        if cfg!(test) {
+            panic!(
+                "the turns after a cut differ built on their own:\n  alone: {}\n  whole: {}",
+                serde_json::to_string(&rerun.detail.turns).unwrap_or_default(),
+                serde_json::to_string(&turns[at..]).unwrap_or_default()
+            );
+        }
+        tracing::warn!(
+            path = %ctx.path.display(),
+            "[transcript_cache] the turns after a cut differ when built on their own; not freezing there"
+        );
+        return Err(Guard::Mismatch);
+    }
+    split::tombstone(&mut resume.acc.messages, resume.split.base, cut.base);
+    resume.split = next;
+    Ok(())
+}
+
+/// Turns compared as a client reads them.
+fn same_turns(a: &[MessageTurn], b: &[MessageTurn]) -> bool {
+    a.len() == b.len()
+        && serde_json::to_value(a)
+            .ok()
+            .is_some_and(|a| serde_json::to_value(b).ok().is_some_and(|b| a == b))
+}
+
+/// Put freshly built live turns behind the frozen ones in the view, and redo
+/// what is computed over all turns: the turn count, the context window, the
+/// sub-agent spend and the session totals.
+fn splice(
+    state: &mut ClaudeCacheState,
+    live: split::LiveRun,
+    frozen_turns: usize,
+    frozen_count: u32,
+    frozen_context: Option<u64>,
+    listing: &[Stamp],
+) {
+    let split::LiveRun {
+        detail: live_detail,
+        context_used,
+        context_max,
+        ..
+    } = live;
+    let ConversationDetail {
+        mut summary,
+        turns: live_turns,
+        transcript_watermark,
+        ..
+    } = live_detail;
+    summary.message_count += frozen_count;
+    state.context_window_used_tokens = context_used.or(frozen_context);
+    state.context_window_max_tokens = context_max;
+    let Some(view) = state.view.as_mut() else {
+        return;
+    };
+    // Copy-on-write: a reader still holding the previous detail keeps it.
+    let detail = Arc::make_mut(&mut view.detail);
+    // The frozen turns' usage without the last attribution; the live turns
+    // are replaced.
+    for (idx, previous) in view.attribution_undo.drain(..) {
+        if idx < frozen_turns {
+            if let Some(turn) = detail.turns.get_mut(idx) {
+                turn.usage = previous;
+            }
+        }
+    }
+    detail.turns.truncate(frozen_turns);
+    detail.turns.extend(live_turns);
+    detail.summary = summary;
+    detail.transcript_watermark = transcript_watermark;
+    view.attribution_undo = attribute(&mut detail.turns, listing, &state.memo);
+    finish_session_stats(
+        detail,
+        state.context_window_used_tokens,
+        state.context_window_max_tokens,
+    );
+    view.bytes = detail_cache::detail_bytes(detail);
+    state.listing = listing.to_vec();
+}
+
+/// Compress the blocks of the frozen turns before the view's tail, once the
+/// view is no longer small.
+fn compress(state: &mut ClaudeCacheState, frozen_turns: usize, policy: &Policy) {
+    let Some(view) = state.view.as_mut() else {
+        return;
+    };
+    if view.bytes <= policy.limits.pair_cap {
+        return;
+    }
+    let to = tail_view_start(&view.detail.turns, policy).min(frozen_turns);
+    if to <= view.complete_from || state.cold.end() != view.complete_from {
+        return;
+    }
+    if let Err(e) = state.cold.push(&view.detail.turns[view.complete_from..to]) {
+        tracing::warn!("[transcript_cache] could not compress older turns ({e}); keeping them");
+        return;
+    }
+    let detail = Arc::make_mut(&mut view.detail);
+    for turn in &mut detail.turns[view.complete_from..to] {
+        stub(turn);
+    }
+    view.complete_from = to;
+    view.bytes = detail_cache::detail_bytes(detail);
+}
+
+/// Keep the memo to the sub-agent files still referenced, and of those only
+/// the spend.
+fn tidy_memo(state: &ClaudeCacheState) {
     let (listing, fed_reads) = (&state.listing, &state.fed_reads);
     state
         .memo
         .retain(|p| listing.iter().any(|(q, _)| q == p) || fed_reads.iter().any(|(q, _)| q == p));
-    let limits = ctx.policy.limits;
-    let detail_bytes = detail_cache::detail_bytes(&detail);
-
-    if let Some(resume) = resume {
-        let resume_bytes = resume.bytes();
-        if detail_bytes + resume_bytes <= limits.pair_cap.min(limits.entry_cap) {
-            let detail = Arc::new(detail);
-            state.view = Some(View {
-                detail: detail.clone(),
-                complete_from: 0,
-                attribution_undo: built.attribution_undo,
-                bytes: detail_bytes,
-            });
-            state.resume = Some(resume);
-            return detail;
-        }
-        let from = tail_view_start(&detail.turns, &ctx.policy);
-        let view_bytes = tail_view_bytes(&detail, from);
-        if from > 0 && view_bytes + resume_bytes <= limits.entry_cap {
-            let (view, out) = if (ctx.content_from)(&detail.turns) >= from {
-                // The caller reads only the tail: stub the rest in place and
-                // share the one result.
-                let mut detail = detail;
-                stub_before(&mut detail.turns, from);
-                let detail = Arc::new(detail);
-                (detail.clone(), detail)
-            } else {
-                (Arc::new(tail_copy(&detail, from)), Arc::new(detail))
-            };
-            state.view = Some(View {
-                bytes: detail_cache::detail_bytes(&view),
-                detail: view,
-                complete_from: from,
-                attribution_undo: Vec::new(),
-            });
-            state.resume = Some(resume);
-            return out;
-        }
-        tracing::info!(
-            path = %ctx.path.display(),
-            detail_mb = detail_bytes / (1024 * 1024),
-            state_mb = resume_bytes / (1024 * 1024),
-            "[transcript_cache] too large to keep its parser state; appends will be parsed whole"
-        );
-    }
-
-    state.resume = None;
-    let detail = Arc::new(detail);
-    if detail_bytes <= limits.entry_cap {
-        state.view = Some(View {
-            detail: detail.clone(),
-            complete_from: 0,
-            attribution_undo: built.attribution_undo,
-            bytes: detail_bytes,
-        });
-    } else {
-        state.view = None;
-        tracing::info!(
-            path = %ctx.path.display(),
-            detail_mb = detail_bytes / (1024 * 1024),
-            cap_mb = limits.entry_cap / (1024 * 1024),
-            "[transcript_cache] too large to cache; parsed whole on every request"
-        );
-    }
-    detail
+    state.memo.slim();
 }
 
-/// Where a tail view of `turns` starts (0: it would hold them all).
+/// Where the view's tail starts (0: it would hold all of `turns`).
 fn tail_view_start(turns: &[MessageTurn], policy: &Policy) -> usize {
     let byte_cap = policy.limits.pair_cap / 2;
     let n = turns.len();
@@ -972,49 +1418,50 @@ fn tail_view_start(turns: &[MessageTurn], policy: &Policy) -> usize {
     from
 }
 
-/// The heap size `detail` will have once the turns before `from` are stubs.
-fn tail_view_bytes(detail: &ConversationDetail, from: usize) -> usize {
-    let whole = detail_cache::detail_bytes(detail);
-    let dropped: usize = detail.turns[..from]
-        .iter()
-        .map(|t| detail_cache::turn_bytes(t) - detail_cache::string_bytes(&t.id))
-        .sum();
-    whole - dropped
+/// Whether a turn keeps its blocks as a stub: a system turn that only
+/// reports failures, which the turn count reads (`message_turn_count`).
+fn stub_keeps_blocks(turn: &MessageTurn) -> bool {
+    matches!(turn.role, TurnRole::System)
+        && !turn.blocks.is_empty()
+        && turn
+            .blocks
+            .iter()
+            .all(|b| matches!(b, ContentBlock::TurnError { .. }))
 }
 
-/// Reduce the turns before `from` to stubs: id, role and timestamp (and the
-/// other inline fields), no content.
-fn stub_before(turns: &mut [MessageTurn], from: usize) {
-    for turn in &mut turns[..from] {
+/// Reduce a turn to a stub: everything but its blocks.
+fn stub(turn: &mut MessageTurn) {
+    if !stub_keeps_blocks(turn) {
         turn.blocks = Vec::new();
-        turn.model = None;
-        turn.agent_message_id = None;
     }
 }
 
 /// A copy of `detail` with the turns before `from` as stubs.
-fn tail_copy(detail: &ConversationDetail, from: usize) -> ConversationDetail {
+fn stub_copy(detail: &ConversationDetail, from: usize) -> ConversationDetail {
     let turns = detail
         .turns
         .iter()
         .enumerate()
         .map(|(i, t)| {
             if i >= from {
-                t.clone()
-            } else {
-                MessageTurn {
-                    id: t.id.clone(),
-                    role: t.role.clone(),
-                    blocks: Vec::new(),
-                    timestamp: t.timestamp,
-                    usage: t.usage.clone(),
-                    duration_ms: t.duration_ms,
-                    model: None,
-                    completed_at: t.completed_at,
-                    agent_message_id: None,
-                    spoken: false,
-                    rewind_block: None,
-                }
+                return t.clone();
+            }
+            MessageTurn {
+                id: t.id.clone(),
+                role: t.role.clone(),
+                blocks: if stub_keeps_blocks(t) {
+                    t.blocks.clone()
+                } else {
+                    Vec::new()
+                },
+                timestamp: t.timestamp,
+                usage: t.usage.clone(),
+                duration_ms: t.duration_ms,
+                model: t.model.clone(),
+                completed_at: t.completed_at,
+                agent_message_id: t.agent_message_id.clone(),
+                spoken: t.spoken,
+                rewind_block: t.rewind_block,
             }
         })
         .collect();
@@ -1026,56 +1473,53 @@ fn tail_copy(detail: &ConversationDetail, from: usize) -> ConversationDetail {
     }
 }
 
-/// What [`build`] learned besides the detail.
-struct Built {
-    fed_reads: Vec<Stamp>,
-    attribution_undo: Vec<(usize, Option<TurnUsage>)>,
-    context_window_used_tokens: Option<u64>,
-    context_window_max_tokens: Option<u64>,
+/// Reduce the turns before `from` to what every reader of a stub may rely on:
+/// id, role and timestamp (and the other inline fields), no content. What
+/// the tests compare a served detail with a fresh one through.
+#[cfg(test)]
+fn stub_before(turns: &mut [MessageTurn], from: usize) {
+    for turn in &mut turns[..from] {
+        turn.blocks = Vec::new();
+        turn.model = None;
+        turn.agent_message_id = None;
+    }
 }
 
-/// Stage B on a fed accumulator (a copy when the original is kept): the
-/// trailing unterminated line, the detail, the route-frame pass, the sub-agent
-/// attribution and the session totals.
+/// A whole build that keeps nothing: the trailing unterminated line, Stage B,
+/// the route-frame pass, the sub-agent spend and the session totals.
 ///
 /// The route-frame pass runs BEFORE the attribution here (a fresh parse runs
 /// it after, in `RouteSanitized`) so the recorded attribution indices stay
 /// valid. The result is the same: the pass only removes user turns, which never
 /// carry usage or a duration, and the attribution only picks among assistant
 /// turns, whose order and timestamps the pass does not touch.
-fn build(
+fn build_plain(
     mut acc: ClaudeRecordAccumulator,
     partial: &[u8],
     conversation_id: &str,
     watermark: u64,
     listing: &[Stamp],
     memo: &SubagentMemo,
-) -> (ConversationDetail, Built) {
+) -> ConversationDetail {
     if !partial.is_empty() {
         feed_transcript_bytes(&mut acc, partial);
     }
-    let fed_reads = std::mem::take(&mut acc.subagent_reads);
-    let Assembled {
-        mut detail,
-        context_window_used_tokens,
-        context_window_max_tokens,
-    } = assemble_detail(acc, conversation_id, watermark);
+    let (
+        Assembled {
+            mut detail,
+            context_window_used_tokens,
+            context_window_max_tokens,
+        },
+        _,
+    ) = assemble_detail_with(acc, conversation_id, watermark, AssembleOpts::default());
     sanitize_detail(&mut detail);
-    let attribution_undo = attribute(&mut detail.turns, listing, memo);
+    attribute(&mut detail.turns, listing, memo);
     finish_session_stats(
         &mut detail,
         context_window_used_tokens,
         context_window_max_tokens,
     );
-    (
-        detail,
-        Built {
-            fed_reads,
-            attribution_undo,
-            context_window_used_tokens,
-            context_window_max_tokens,
-        },
-    )
+    detail
 }
 
 /// Fold every listed sub-agent transcript's spend into `turns`, the same way
@@ -1088,7 +1532,7 @@ fn attribute(
 ) -> Vec<(usize, Option<TurnUsage>)> {
     let mut undo: Vec<(usize, Option<TurnUsage>)> = Vec::new();
     for (path, _) in listing {
-        let (_, parsed) = memo.read(path);
+        let (_, parsed) = memo.read_spend(path);
         let Some(parsed) = parsed else { continue };
         if let Some((idx, previous)) =
             fold_subagent_spend(turns, parsed.usage.clone(), parsed.started_at)
@@ -1101,9 +1545,9 @@ fn attribute(
     undo
 }
 
-/// Only sub-agent files changed: take the old attribution out of the whole
-/// cached detail, put the new one in, and recount the session totals. The
-/// transcript itself is not read.
+/// Only sub-agent files changed: take the old attribution out of the cached
+/// detail, put the new one in, and recount the session totals. The transcript
+/// itself is not read. Stubs keep their usage, so any view will do.
 fn reattribute(state: &mut ClaudeCacheState, listing_now: Vec<Stamp>) {
     let Some(view) = state.view.as_mut() else {
         return;
@@ -1121,11 +1565,8 @@ fn reattribute(state: &mut ClaudeCacheState, listing_now: Vec<Stamp>) {
         state.context_window_used_tokens,
         state.context_window_max_tokens,
     );
-    let fed_reads = &state.fed_reads;
-    state.memo.retain(|p| {
-        listing_now.iter().any(|(q, _)| q == p) || fed_reads.iter().any(|(q, _)| q == p)
-    });
     state.listing = listing_now;
+    tidy_memo(state);
 }
 
 /// `(complete lines, trailing unterminated line)`. The split is at the last

@@ -339,6 +339,8 @@ fn a_growing_thread_is_read_from_where_the_last_read_stopped() {
         },
         tail_min_turns: 400,
         tail_max_turns: 1000,
+        live_min_turns: 24,
+        live_max_turns: 96,
     };
     fn everything(_: &[MessageTurn]) -> usize {
         0
