@@ -192,6 +192,34 @@ fn a_move_leaves_room_on_the_target_s_disk() {
         refusal(check_free_space(11, Some(FREE_SPACE_MARGIN_BYTES + 10))),
         TransferRefusal::BundleTooLarge
     );
+    // What the target says it takes: no more than one bundle may unpack to
+    // there, and room on its disk.
+    let answer = |max_bundle_bytes: u64, free_bytes: Option<u64>| ImportProbeResponse {
+        version: BUNDLE_VERSION,
+        instance_id: None,
+        instance_name: None,
+        home: "/Users/box".into(),
+        target_folder: Some("/Users/box/Work/demo".into()),
+        folder_state: FolderState::Missing,
+        folder_writable: true,
+        refusal: None,
+        existing_conversation_id: None,
+        history_exists: false,
+        replace_allowed: true,
+        max_bundle_bytes,
+        free_bytes,
+    };
+    assert!(check_target_room(4096, &answer(4096, None)).is_ok());
+    let too_large = check_target_room(4097, &answer(4096, None)).unwrap_err();
+    assert_eq!(refusal_of(&too_large), Some(TransferRefusal::BundleTooLarge));
+    assert!(too_large.detail.as_deref().is_some_and(|d| d.contains("4096")));
+    assert_eq!(
+        refusal(check_target_room(
+            11,
+            &answer(4096, Some(FREE_SPACE_MARGIN_BYTES + 10))
+        )),
+        TransferRefusal::BundleTooLarge
+    );
     #[cfg(unix)]
     {
         let (_tmp, root) = real_tempdir();

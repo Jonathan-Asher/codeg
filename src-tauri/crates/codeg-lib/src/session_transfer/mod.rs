@@ -70,6 +70,21 @@ pub fn check_free_space(needed: u64, free: Option<u64>) -> Result<(), AppCommand
     }
 }
 
+/// Refuse a move of `needed` bytes the target said it cannot take: more than
+/// its disk has room for, or more than one bundle may unpack to there. The
+/// target holds a bundle to the same limits, so this only says so before
+/// anything is sent.
+pub fn check_target_room(needed: u64, probe: &ImportProbeResponse) -> Result<(), AppCommandError> {
+    check_free_space(needed, probe.free_bytes)?;
+    if probe.max_bundle_bytes > 0 && needed > probe.max_bundle_bytes {
+        return Err(TransferRefusal::BundleTooLarge.error_with(Some(format!(
+            "{needed} bytes to send, {} bytes at most there",
+            probe.max_bundle_bytes
+        ))));
+    }
+    Ok(())
+}
+
 /// The agents whose history a move carries.
 pub fn is_supported_agent(agent: AgentType) -> bool {
     matches!(

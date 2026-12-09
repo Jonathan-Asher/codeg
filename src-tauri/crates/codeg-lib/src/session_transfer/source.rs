@@ -746,8 +746,10 @@ pub async fn plan_transfer(
     plan.total_bytes = plan.history_bytes + plan.folder.as_ref().map_or(0, |scan| scan.bytes);
     plan.needs_confirm = plan.total_bytes > CONFIRM_THRESHOLD_BYTES;
     if plan.refusal.is_none() {
-        let free = plan.target.as_ref().and_then(|answer| answer.free_bytes);
-        plan.refusal = super::check_free_space(plan.total_bytes, free).err();
+        // (No answer means a refusal is set already.)
+        if let Some(answer) = &plan.target {
+            plan.refusal = super::check_target_room(plan.total_bytes, answer).err();
+        }
     }
     Ok(plan)
 }
@@ -1053,9 +1055,9 @@ pub async fn run_transfer(
     } else {
         None
     };
-    super::check_free_space(
+    super::check_target_room(
         history.bytes() + folder_scan.as_ref().map_or(0, |scan| scan.bytes),
-        answer.free_bytes,
+        &answer,
     )?;
     let manifest = build_manifest(
         env,
