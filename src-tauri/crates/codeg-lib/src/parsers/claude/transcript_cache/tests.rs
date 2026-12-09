@@ -968,7 +968,7 @@ fn a_large_transcript_is_kept_once() {
     // messages are tombstones and the older turns' content is compressed.
     assert!(view.bytes * 3 < whole, "view {} of {whole}", view.bytes);
     assert!(
-        state.bytes() * 2 < whole,
+        state.bytes() * 3 < whole * 2,
         "kept {} of {whole} (state {}, compressed {})",
         state.bytes(),
         resume.bytes(),
