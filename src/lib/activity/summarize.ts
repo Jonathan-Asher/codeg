@@ -93,7 +93,17 @@ function flatten(steps: ActivityStep[]): ActivityStep[] {
   return out
 }
 
-export function summarizeActivity(steps: ActivityStep[]): ActivitySummary {
+/**
+ * `recovered`: failures a wider span already counts as put right. A run of a
+ * reply (see `CompletedTurnContent`) is summarized on its own, yet a call it
+ * failed may have been redone in a later run; the reply's own summary knows,
+ * and hands its `recoveredKeys` here so the run's header does not call that
+ * failure unrecovered.
+ */
+export function summarizeActivity(
+  steps: ActivityStep[],
+  recovered?: ReadonlySet<string>
+): ActivitySummary {
   const all = flatten(steps)
   const counts = emptyCounts()
   const readPaths = new Set<string>()
@@ -208,7 +218,10 @@ export function summarizeActivity(steps: ActivityStep[]): ActivitySummary {
   for (const failure of failures) {
     const laterSuccess =
       failure.signature !== null ? successes.get(failure.signature) : undefined
-    if (laterSuccess !== undefined && laterSuccess > failure.index) {
+    if (
+      recovered?.has(failure.key) ||
+      (laterSuccess !== undefined && laterSuccess > failure.index)
+    ) {
       recoveredKeys.add(failure.key)
     } else if (firstUnrecoveredKey === null) {
       firstUnrecoveredKey = failure.key

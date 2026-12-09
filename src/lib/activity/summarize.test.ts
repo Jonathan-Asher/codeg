@@ -126,6 +126,17 @@ describe("summarizeActivity", () => {
     expect(summary.recoveredKeys.has(first.key)).toBe(true)
   })
 
+  it("takes a failure a wider span recovered as recovered", () => {
+    // One run of a reply, summed up alone: the redo is in a later run.
+    const build = tool("Bash", { command: "pnpm build" }, failed)
+    const lint = tool("Bash", { command: "pnpm lint" }, failed)
+    const summary = summarizeActivity([build, lint], new Set([build.key]))
+    expect(summary.failed).toBe(2)
+    expect(summary.unrecovered).toBe(1)
+    expect(summary.recoveredKeys.has(build.key)).toBe(true)
+    expect(summary.firstUnrecoveredKey).toBe(lint.key)
+  })
+
   it("does not count a success before the failure, or a different command", () => {
     const failing = tool("Bash", { command: "pnpm test" }, failed)
     const summary = summarizeActivity([

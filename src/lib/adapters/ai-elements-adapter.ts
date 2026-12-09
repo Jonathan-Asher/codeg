@@ -2138,8 +2138,10 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
  * not a wrap-up, and lifting it would reorder the reply.
  *
  * Two consumers: `groupGoalRuns` lifts `trailing` out of a settled capsule, and
- * the completed-turn collapse keeps `trailing` visible while folding `body`
- * behind the "Worked for …" trigger.
+ * the completed-turn fold keeps `trailing` visible as the closing answer. A
+ * settled reply's fold then cuts `body` again at each note that is more than
+ * a status line, so those stay in view in their place too (see
+ * `splitAssistantTurnParts`); a goal capsule's mid-run notes stay inside it.
  */
 export function splitTrailingAnswerParts(items: AdaptedContentPart[]): {
   body: AdaptedContentPart[]

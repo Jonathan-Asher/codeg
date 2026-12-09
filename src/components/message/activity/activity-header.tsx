@@ -44,6 +44,10 @@ const CATEGORY_KEY = {
  *
  * An unrecovered failure is red and, when `onJumpToFailure` is given, a button
  * that opens the turn at that step.
+ *
+ * A settled reply with notes between its runs of work draws one capsule per
+ * run, in place (`CompletedTurnContent`): each sums up and folds its own run,
+ * and the first, where the reply's header stands, carries the reply's time.
  */
 export const ActivityHeader = memo(function ActivityHeader({
   ref,
@@ -53,6 +57,7 @@ export const ActivityHeader = memo(function ActivityHeader({
   elapsed,
   toggle,
   onJumpToFailure,
+  motionKey = "header",
 }: {
   /** The capsule, for the turn to bring back into view as it folds. */
   ref?: Ref<HTMLDivElement>
@@ -63,6 +68,9 @@ export const ActivityHeader = memo(function ActivityHeader({
   /** Folding the turn away, when it can fold. */
   toggle?: { open: boolean; onToggle: () => void; controls?: string }
   onJumpToFailure?: () => void
+  /** What the capsule is to `ReplyMotion`: the reply's own header, or the
+   *  chip of one of its later runs (`header:<run>`). */
+  motionKey?: string
 }) {
   const t = useTranslations("Folder.chat.activity")
   const separator = t("header.separator")
@@ -135,7 +143,7 @@ export const ActivityHeader = memo(function ActivityHeader({
       ref={ref}
       // The same capsule in every shape of the reply, the pending one's too
       // (`ReplyMotion`).
-      data-motion-key="header"
+      data-motion-key={motionKey}
       // `activity-capsule`: filled like the user's message bubble, over a
       // workspace background image too — translucent there, with its ring —
       // and a step deeper in the same colour when pointed at (globals.css).
