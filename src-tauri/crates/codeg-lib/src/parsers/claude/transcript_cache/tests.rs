@@ -1366,6 +1366,11 @@ fn frozen_transcripts_truncated_rewritten_or_replaced_are_parsed_whole() {
         }
         whole_parses();
         session.append(&joined(&gen.records(2)));
+        // The replacement's mtime was set two seconds ahead; the append's
+        // write set it back to now. Move it past the replacement's, as a
+        // real append would be.
+        session.bump_mtime();
+        session.bump_mtime();
         let route = session.check(&format!("seed {seed} grown after replacement"));
         assert_incremental(policy, route, "grown after replacement");
     }
@@ -1694,9 +1699,11 @@ fn memory_estimate_counts_the_detail_and_the_resume_state() {
     let resume_bytes = state.resume.as_ref().unwrap().acc_bytes;
     assert!(detail_bytes > 0 && resume_bytes > 0);
     assert_eq!(session.slot.as_ref().unwrap().bytes, state.bytes());
-    // The kept accumulator holds the same messages the detail was built from.
+    // The kept accumulator holds the same messages the detail was built from,
+    // and the record-id sets, counted at a real uuid's size (the generator's
+    // ids are shorter).
     let ratio = resume_bytes as f64 / detail_bytes as f64;
-    assert!((0.5..2.0).contains(&ratio), "ratio {ratio}");
+    assert!((0.5..3.0).contains(&ratio), "ratio {ratio}");
     // At least the text it holds.
     assert!(detail_bytes as u64 > bytes.len() as u64 / 20);
 }
