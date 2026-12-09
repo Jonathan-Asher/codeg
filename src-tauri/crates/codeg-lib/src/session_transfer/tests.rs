@@ -1401,6 +1401,8 @@ fn a_failed_commit_puts_everything_back() {
 
     // With the way clear it goes through, and a rollback still undoes it.
     // (The failed attempt took the staged folder back out of place.)
+    // (`a_conversation_that_cannot_be_registered_leaves_no_row_or_file`
+    // covers a failure after the files are in place.)
     fs::remove_file(env.claude_config_dir.join("projects")).unwrap();
     fs::create_dir_all(staging.join("folder")).unwrap();
     fs::write(staging.join("folder/README.md"), "x").unwrap();
@@ -1409,6 +1411,66 @@ fn a_failed_commit_puts_everything_back() {
     committed.rollback();
     assert!(!resolved.root.exists());
     assert!(!env.claude_config_dir.join("projects").exists());
+}
+
+#[tokio::test]
+async fn a_conversation_that_cannot_be_registered_leaves_no_row_or_file() {
+    use sea_orm::{ConnectionTrait, EntityTrait};
+    let (_tmp, root) = real_tempdir();
+    let db = fresh_in_memory_db().await;
+    let env = target_env(&root);
+    let (files, project) = claude_source(&root);
+    let folder = root.join("src-folder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("README.md"), "hello").unwrap();
+    let m = manifest(
+        AgentType::ClaudeCode,
+        SID,
+        claude_paths(&project),
+        FolderSpec {
+            home_relative: Some("Work/demo".into()),
+            absolute: None,
+        },
+        &files,
+        true,
+    );
+    // The conversation row cannot be written: the files are in place by then.
+    db.conn
+        .execute_unprepared(
+            "CREATE TRIGGER refuse_conversations BEFORE INSERT ON conversation \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal(import(&db, &env, bundle_bytes(&m, &files, Some(&folder))).await),
+        TransferRefusal::TransferFailed
+    );
+    assert!(
+        crate::db::entities::folder::Entity::find()
+            .all(&db.conn)
+            .await
+            .unwrap()
+            .is_empty(),
+        "no folder row is left behind"
+    );
+    assert_eq!(
+        fs::read_dir(&env.home).unwrap().count(),
+        0,
+        "the folder and the history are taken back"
+    );
+    let staging = env.data_dir.join("session-imports");
+    assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+
+    // Once the conversation can be written, the same bundle goes through.
+    db.conn
+        .execute_unprepared("DROP TRIGGER refuse_conversations")
+        .await
+        .unwrap();
+    let result = import(&db, &env, bundle_bytes(&m, &files, Some(&folder)))
+        .await
+        .expect("imported");
+    assert!(result.folder_copied);
 }
 
 // ─── Collecting on the source ────────────────────────────────────────────

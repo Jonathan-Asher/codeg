@@ -38,6 +38,12 @@ pub async fn get_value(conn: &DatabaseConnection, key: &str) -> Result<Option<St
 
 /// Remove `key`; a key that is not there is not an error.
 pub async fn delete_value(conn: &DatabaseConnection, key: &str) -> Result<(), DbError> {
+    delete_value_conn(conn, key).await
+}
+
+/// Generic-over-connection variant of [`delete_value`], for a removal that
+/// belongs to a caller's transaction.
+pub async fn delete_value_conn<C: ConnectionTrait>(conn: &C, key: &str) -> Result<(), DbError> {
     app_metadata::Entity::delete_many()
         .filter(app_metadata::Column::Key.eq(key))
         .exec(conn)

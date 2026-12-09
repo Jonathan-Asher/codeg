@@ -1018,15 +1018,20 @@ fn parse_status(raw: &str) -> conversation::ConversationStatus {
 
 /// Write the conversation row (a new one, or the copy being replaced) and
 /// its tags. Returns `(conversation id, folder id)`.
+///
+/// The folder and conversation rows are one transaction: when the
+/// conversation cannot be written, no folder row is left (or reopened)
+/// beside the files the import puts back.
 async fn register(
     db: &AppDatabase,
     manifest: &BundleManifest,
     resolved: &Resolved,
     existing_id: Option<i32>,
 ) -> Result<(i32, i32), crate::db::error::DbError> {
-    use sea_orm::EntityTrait;
+    use sea_orm::{EntityTrait, TransactionTrait};
     let conn = &db.conn;
-    let folder = folder_service::add_folder(conn, &resolved.root.to_string_lossy()).await?;
+    let txn = conn.begin().await?;
+    let folder = folder_service::add_folder_in(&txn, &resolved.root.to_string_lossy()).await?;
     let origin_cwd =
         (resolved.cwd != resolved.root).then(|| resolved.real_cwd.to_string_lossy().to_string());
     let meta = &manifest.conversation;
@@ -1034,7 +1039,7 @@ async fn register(
     let id = match existing_id {
         Some(id) => {
             let row = conversation::Entity::find_by_id(id)
-                .one(conn)
+                .one(&txn)
                 .await?
                 .ok_or_else(|| {
                     crate::db::error::DbError::Validation(format!("conversation {id} is gone"))
@@ -1051,9 +1056,9 @@ async fn register(
             active.updated_at = Set(meta.updated_at);
             active.turn_state = Set(None);
             active.moved_from_cwd = Set(None);
-            active.update(conn).await?;
+            active.update(&txn).await?;
             // It moved away from here once; now it is back.
-            record::clear_moved_to(conn, id).await?;
+            record::clear_moved_to(&txn, id).await?;
             id
         }
         None => {
@@ -1100,9 +1105,10 @@ async fn register(
                 source: Set(None),
                 continued_from_id: Set(None),
             };
-            row.insert(conn).await?.id
+            row.insert(&txn).await?.id
         }
     };
+    txn.commit().await?;
     apply_tags(conn, id, folder.id, &meta.tags).await;
     Ok((id, folder.id))
 }

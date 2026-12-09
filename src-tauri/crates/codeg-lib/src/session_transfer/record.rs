@@ -3,7 +3,7 @@
 //! conversation view's banner.
 
 use chrono::{DateTime, Utc};
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 
 use crate::db::error::DbError;
@@ -85,12 +85,13 @@ pub async fn save_moved_from(
     save(conn, MOVED_FROM_PREFIX, conversation_id, record).await
 }
 
-/// The session is back (a move returned it here): it went nowhere.
-pub async fn clear_moved_to(
-    conn: &DatabaseConnection,
+/// The session is back (a move returned it here): it went nowhere. Takes
+/// any connection, so it can be part of the import's transaction.
+pub async fn clear_moved_to<C: ConnectionTrait>(
+    conn: &C,
     conversation_id: i32,
 ) -> Result<(), DbError> {
-    app_metadata_service::delete_value(conn, &key(MOVED_TO_PREFIX, conversation_id)).await
+    app_metadata_service::delete_value_conn(conn, &key(MOVED_TO_PREFIX, conversation_id)).await
 }
 
 /// Both records of one conversation (each absent when it never moved that
