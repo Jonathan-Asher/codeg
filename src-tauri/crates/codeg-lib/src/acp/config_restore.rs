@@ -339,17 +339,17 @@ mod tests {
             0,
         )
         .unwrap();
-        let kept = reconcile(&[restore.clone()], &[model_option("sonnet")], false, 0);
+        let kept = reconcile(std::slice::from_ref(&restore), &[model_option("sonnet")], false, 0);
         assert_eq!(kept, vec![restore.clone()]);
         assert!(reconcile(
-            &[restore.clone()],
+            std::slice::from_ref(&restore),
             &[model_option("claude-fable-5-2")],
             false,
             0
         )
         .is_empty());
         // An option the list leaves out keeps its restore.
-        assert_eq!(reconcile(&[restore.clone()], &[], false, 0), vec![restore]);
+        assert_eq!(reconcile(std::slice::from_ref(&restore), &[], false, 0), vec![restore.clone()]);
     }
 
     #[test]
@@ -363,13 +363,19 @@ mod tests {
         )
         .unwrap();
         // Before any turn: the agent applying its settings default.
-        let moved = reconcile(&[restore.clone()], &[model_option("sonnet")], false, 2);
+        let moved = reconcile(std::slice::from_ref(&restore), &[model_option("sonnet")], false, 2);
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0].actual_value, "sonnet");
         assert_eq!(moved[0].actual, "Sonnet 5.5");
         assert_eq!(moved[0].wanted_value, "claude-fable-5-2");
         // In a turn, or after one: the user's `/model`.
-        assert!(reconcile(&[restore.clone()], &[model_option("sonnet")], true, 2).is_empty());
+        assert!(reconcile(
+            std::slice::from_ref(&restore),
+            &[model_option("sonnet")],
+            true,
+            2
+        )
+        .is_empty());
         assert!(reconcile(&[restore], &[model_option("sonnet")], false, 3).is_empty());
     }
 
