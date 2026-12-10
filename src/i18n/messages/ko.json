@@ -5473,6 +5473,15 @@
         "dismiss": "닫기",
         "applied": "새 설정이 적용되었습니다"
       },
+      "configRestore": {
+        "model": "다시 연결한 뒤 {wanted}(으)로 되돌리지 못해, 이 세션은 당분간 {actual}을(를) 사용합니다.",
+        "option": "다시 연결한 뒤 {option}을(를) {wanted}(으)로 되돌리지 못해, 이 세션은 당분간 {actual}을(를) 사용합니다.",
+        "tryAgain": "다시 시도",
+        "trying": "다시 시도하는 중…",
+        "keep": "{actual} 유지",
+        "stillFailing": "아직 {wanted}(으)로 전환하지 못했습니다. 잠시 후 다시 시도하세요.",
+        "unavailable": "이 세션은 더 이상 연결되어 있지 않습니다."
+      },
       "sessionBusy": {
         "codex": "ChatGPT 앱(또는 다른 Codex 클라이언트)에서 열려 있음: 그쪽에서 닫으세요. 세션이 비는 대로 codeg가 연결합니다.",
         "other": "다른 {agent} 클라이언트에서 열려 있음: 그쪽에서 닫으세요. 세션이 비는 대로 codeg가 연결합니다.",

@@ -597,6 +597,14 @@ pub enum AcpEvent {
         requested_value: String,
         actual_value: String,
     },
+    /// The session's pending config restores changed (see
+    /// [`ConfigRestoreInfo`] and `acp::config_restore`): one was recorded,
+    /// retried, given up on, kept as it is, or ended because the session moved
+    /// off the value it stood in for. The whole list every time.
+    ///
+    /// Carried into `SessionState` and its snapshot, so a client that attaches
+    /// later (another window, the phone) shows the same notice.
+    ConfigRestoreChanged { restores: Vec<ConfigRestoreInfo> },
     /// Initial selector payloads (modes/config options) have been emitted
     SelectorsReady,
     /// Prompt capabilities for this connection
@@ -1888,6 +1896,37 @@ pub struct SessionConfigBooleanInfo {
 pub enum SessionConfigKindInfo {
     Select(SessionConfigSelectInfo),
     Boolean(SessionConfigBooleanInfo),
+}
+
+/// A config value the conversation chose that codeg could not put back when it
+/// (re)attached the session, for a reason that may pass — the agent could not
+/// reach its API to confirm the model, a timeout (see `acp::config_restore`).
+/// Until it is restored, kept, or replaced by another pick, the session runs
+/// `actual_value` while the conversation's stored selection keeps
+/// `wanted_value`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigRestoreInfo {
+    pub config_id: String,
+    /// The option's display name.
+    pub option_name: String,
+    /// The conversation's choice: the raw value id, and its display label as
+    /// the option lists it.
+    pub wanted_value: String,
+    pub wanted: String,
+    /// What the session runs meanwhile: the raw value id, and its label.
+    pub actual_value: String,
+    pub actual: String,
+    /// codeg is still retrying on its own. Clients hold the notice back while
+    /// this is set: a retry that lands should leave nothing behind.
+    pub retrying: bool,
+    /// The agent's last refusal, in its own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// `SessionState::turns_completed` when this was recorded: a later change
+    /// of the option is the user's (a `/model` typed in chat), an earlier one
+    /// the agent's own settling. Backend-internal.
+    #[serde(skip)]
+    pub since_turn: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

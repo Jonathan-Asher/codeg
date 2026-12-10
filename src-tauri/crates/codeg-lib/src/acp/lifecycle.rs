@@ -3629,6 +3629,7 @@ async fn connection_worker_loop(
             AcpEvent::SessionModes { .. }
                 | AcpEvent::ModeChanged { .. }
                 | AcpEvent::SessionConfigOptions { .. }
+                | AcpEvent::ConfigRestoreChanged { .. }
                 | AcpEvent::SelectorsReady
                 | AcpEvent::ComposerModeChanged { .. }
                 | AcpEvent::ConversationLinked { .. }

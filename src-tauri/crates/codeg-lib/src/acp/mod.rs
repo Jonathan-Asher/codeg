@@ -27,6 +27,7 @@ pub mod codex_runtime;
 pub mod codex_threads;
 pub mod command_code;
 pub mod computer_tools;
+pub(crate) mod config_restore;
 pub mod connection;
 pub mod continuation;
 pub mod cursor_acp_retry_compat;

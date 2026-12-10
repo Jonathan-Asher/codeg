@@ -398,6 +398,25 @@ describe("denormalizeSnapshot — config staleness", () => {
   })
 })
 
+describe("denormalizeSnapshot — config restores", () => {
+  it("carries the pending restores into the patch, none when absent", () => {
+    const restore = {
+      config_id: "model",
+      option_name: "Model",
+      wanted_value: "claude-fable-5-2",
+      wanted: "Fable 5.2",
+      actual_value: "sonnet",
+      actual: "Sonnet 5.5",
+      retrying: false,
+    }
+    expect(
+      denormalizeSnapshot(baseSnapshot({ config_restores: [restore] }))
+        .configRestores
+    ).toEqual([restore])
+    expect(denormalizeSnapshot(baseSnapshot()).configRestores).toEqual([])
+  })
+})
+
 describe("denormalizeSnapshot — last stop reason", () => {
   it("carries how the last turn ended into the patch", () => {
     const patch = denormalizeSnapshot(

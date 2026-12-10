@@ -121,6 +121,8 @@ import {
 import { useAdvertisedGoalActions } from "@/hooks/use-goal-actions"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import { SessionConfigStaleBanner } from "@/components/chat/session-config-stale-banner"
+import { ConfigRestoreNotice } from "@/components/chat/config-restore-notice"
+import { shownConfigRestores } from "@/lib/config-restore"
 import { SessionInterruptedBanner } from "@/components/chat/session-interrupted-banner"
 import { EmptyTurnBanner } from "@/components/chat/empty-turn-banner"
 import { LimitPausedBanner } from "@/components/conversations/limit-pause"
@@ -3939,6 +3941,22 @@ const ConversationTabView = memo(function ConversationTabView({
       />
     ) : null
 
+  // The session runs another model (or effort, or mode) than the conversation
+  // chose: the backend could not switch it back after reconnecting and has
+  // stopped retrying on its own (see `lib/config-restore`).
+  const shownRestores = connIsForOtherAgent
+    ? []
+    : shownConfigRestores(conn.configRestores, connectionConfigOptions)
+  const configRestoreNotice =
+    shownRestores.length > 0 && conn.connectionId ? (
+      <ConfigRestoreNotice
+        connectionId={conn.connectionId}
+        agentType={selectedAgent}
+        restores={shownRestores}
+        configOptions={connectionConfigOptions}
+      />
+    ) : null
+
   // The last turn stopped on the account's usage limit: say when the session
   // continues by itself, with Cancel auto-continue and Continue now (see
   // `lib/limit-continue`). Hidden once a turn streams — the continuation, or
@@ -4690,6 +4708,7 @@ const ConversationTabView = memo(function ConversationTabView({
             outsideWriterBanner ??
             limitPausedBanner ??
             interruptedBanner ??
+            configRestoreNotice ??
             emptyTurnBanner)
       }
       feedbackList={

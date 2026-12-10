@@ -5473,6 +5473,15 @@
         "dismiss": "忽略",
         "applied": "新配置已应用"
       },
+      "configRestore": {
+        "model": "重新连接后未能切换回 {wanted}，当前会话暂时使用 {actual}。",
+        "option": "重新连接后未能将{option}恢复为 {wanted}，当前会话暂时使用 {actual}。",
+        "tryAgain": "重试",
+        "trying": "正在重试…",
+        "keep": "保留 {actual}",
+        "stillFailing": "仍未能切换到 {wanted}，请稍后再试。",
+        "unavailable": "当前会话已断开连接。"
+      },
       "sessionBusy": {
         "codex": "正在 ChatGPT 应用（或其他 Codex 客户端）中打开：请在那边关闭。会话一空出来 codeg 就会连接。",
         "other": "正在另一个 {agent} 客户端中打开：请在那边关闭。会话一空出来 codeg 就会连接。",

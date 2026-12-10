@@ -19,6 +19,7 @@ import type {
   AgentType,
   AttachPhase,
   AvailableCommandInfo,
+  ConfigRestoreInfo,
   ConfigStaleKind,
   ConnectionStatus,
   PendingPlanApprovalState,
@@ -51,6 +52,7 @@ const EMPTY_STEERED_MESSAGE_IDS: string[] = []
 // Stable empty reference: a new [] on every render would break the memo below
 // for every connection that has no async tasks — i.e. almost all of them.
 const EMPTY_ASYNC_TASKS: AsyncTaskRecord[] = []
+const EMPTY_CONFIG_RESTORES: ConfigRestoreInfo[] = []
 const EMPTY_DELEGATED_CHILDREN: string[] = []
 const EMPTY_BACKGROUND_TASKS: readonly BackgroundOutstandingTask[] = []
 
@@ -163,6 +165,9 @@ export interface UseConnectionReturn {
   configStaleKind: ConfigStaleKind | null
   /** Client-local: the user dismissed the stale banner for the current drift. */
   configStaleDismissed: boolean
+  /** Config values the conversation chose that the backend could not put
+   *  back when it reconnected (see `ConfigRestoreInfo`). */
+  configRestores: ConfigRestoreInfo[]
   /** True for a delegation-spawned child connection (broker-owned). The stale
    *  banner hides for these — the user can't restart a broker-owned process. */
   isDelegationChild: boolean
@@ -432,6 +437,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const configStale = connection?.configStale ?? false
   const configStaleKind = connection?.configStaleKind ?? null
   const configStaleDismissed = connection?.configStaleDismissed ?? false
+  const configRestores = connection?.configRestores ?? EMPTY_CONFIG_RESTORES
   const isDelegationChild = connection?.isDelegationChild ?? false
   const backgroundOutstanding = connection?.backgroundOutstanding ?? 0
   const awaitingBackground =
@@ -600,6 +606,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       configStale,
       configStaleKind,
       configStaleDismissed,
+      configRestores,
       isDelegationChild,
       backgroundOutstanding,
       awaitingBackground,
@@ -667,6 +674,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       configStale,
       configStaleKind,
       configStaleDismissed,
+      configRestores,
       isDelegationChild,
       backgroundOutstanding,
       awaitingBackground,

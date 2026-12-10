@@ -57,6 +57,11 @@ fn applied_mode(s: &SessionState) -> Option<String> {
 
 /// What the row stores for this state.
 ///
+/// An option whose saved value the last attach could not put back for a
+/// reason that may pass keeps that value, not the one the session runs
+/// meanwhile (see `acp::config_restore`): an outage while reconnecting must
+/// not become the conversation's choice.
+///
 /// Values pinned through the environment are left out: the agent refuses to
 /// change them, so they are not the conversation's choice to remember. So is
 /// Grok's permission mode until the conversation picks one: until then it is
@@ -69,6 +74,7 @@ pub(crate) fn selection_snapshot(s: &SessionState) -> ConversationSelection {
         .as_deref()
         .map(crate::acp::connection::current_config_option_values)
         .unwrap_or_default();
+    crate::acp::config_restore::overlay_wanted_values(&mut config_values, &s.config_restores);
     config_values.retain(|id, _| !s.env_pinned_config_option_ids.contains(id));
     if s.agent_type == crate::models::AgentType::Grok && !s.grok_permission_picked {
         config_values.remove(crate::acp::grok_permission::GROK_PERMISSION_OPTION_ID);
@@ -91,7 +97,9 @@ pub(crate) fn selection_snapshot(s: &SessionState) -> ConversationSelection {
 }
 
 /// The model selector's option id and the model it holds (see
-/// `connection::current_model_id_from_opts`), for the row's `model`.
+/// `connection::current_model_id_from_opts`), for the row's `model` — the
+/// conversation's own model while a restore of it is pending, as the
+/// selection itself records (see [`selection_snapshot`]).
 fn model_selector(s: &SessionState) -> Option<(String, String)> {
     let opts = s.config_options.as_deref()?;
     let id = opts
@@ -99,6 +107,10 @@ fn model_selector(s: &SessionState) -> Option<(String, String)> {
         .find(|o| o.category.as_deref() == Some("model"))?
         .id
         .clone();
+    if let Some(restore) = s.config_restores.iter().find(|r| r.config_id == id) {
+        let wanted = restore.wanted_value.clone();
+        return Some((id, wanted));
+    }
     Some((
         id,
         crate::acp::connection::current_model_id_from_opts(opts)?,
@@ -617,6 +629,97 @@ mod tests {
             .is_err());
         assert!(p.bind("A", &a, &em, id, None).await.is_err());
         assert!(!p.owns(id, "A").await);
+    }
+
+    /// A model the attach could not put back (see `acp::config_restore`) stays
+    /// the conversation's choice while the session runs another, until it is
+    /// kept or the user picks one; a pick the user makes is stored as ever.
+    #[tokio::test]
+    async fn a_pending_config_restore_keeps_the_stored_choice() {
+        use crate::acp::types::{
+            ConfigRestoreInfo, SessionConfigKindInfo, SessionConfigOptionInfo,
+            SessionConfigSelectInfo, SessionConfigSelectOptionInfo,
+        };
+        let model = |current: &str| SessionConfigOptionInfo {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: Some("model".into()),
+            kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
+                current_value: current.into(),
+                options: ["sonnet", "opus", "claude-fable-5-2"]
+                    .into_iter()
+                    .map(|value| SessionConfigSelectOptionInfo {
+                        value: value.into(),
+                        name: value.into(),
+                        description: None,
+                        reasoning_efforts: None,
+                    })
+                    .collect(),
+                groups: Vec::new(),
+            }),
+            recommended_value: None,
+        };
+        let stored_model = |db: &crate::db::AppDatabase, id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                conversation_service::get_selector_state(&conn, id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .config_values
+                    .get("model")
+                    .cloned()
+            }
+        };
+        let db = fresh_in_memory_db().await;
+        let id = row(&db).await;
+        let p = SelectionPersister::default();
+        p.install_db(db.conn.clone());
+        let a = ready_state("A", "a");
+        a.write().await.apply_event(&AcpEvent::SessionConfigOptions {
+            config_options: vec![model("claude-fable-5-2")],
+        });
+        p.bind("A", &a, &emitter(), id, None).await.unwrap();
+        assert_eq!(stored_model(&db, id).await.as_deref(), Some("claude-fable-5-2"));
+
+        // The agent runs Sonnet; putting Fable back failed for a while.
+        a.write().await.apply_event(&AcpEvent::ConfigRestoreChanged {
+            restores: vec![ConfigRestoreInfo {
+                config_id: "model".into(),
+                option_name: "Model".into(),
+                wanted_value: "claude-fable-5-2".into(),
+                wanted: "Fable 5.2".into(),
+                actual_value: "sonnet".into(),
+                actual: "Sonnet 5.5".into(),
+                retrying: true,
+                error: None,
+                since_turn: 0,
+            }],
+        });
+        a.write().await.apply_event(&AcpEvent::SessionConfigOptions {
+            config_options: vec![model("sonnet")],
+        });
+        p.persist("A", &a, None).await;
+        assert_eq!(
+            stored_model(&db, id).await.as_deref(),
+            Some("claude-fable-5-2"),
+            "the agent's fallback is not the conversation's choice"
+        );
+
+        // Keep: the session's model becomes the choice.
+        a.write().await.apply_event(&AcpEvent::ConfigRestoreChanged {
+            restores: Vec::new(),
+        });
+        p.persist("A", &a, None).await;
+        assert_eq!(stored_model(&db, id).await.as_deref(), Some("sonnet"));
+
+        // A pick the user makes is stored as ever.
+        a.write().await.apply_event(&AcpEvent::SessionConfigOptions {
+            config_options: vec![model("opus")],
+        });
+        p.persist("A", &a, None).await;
+        assert_eq!(stored_model(&db, id).await.as_deref(), Some("opus"));
     }
 
     /// Google Antigravity's Bypass permissions is recorded as the

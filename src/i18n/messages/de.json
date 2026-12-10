@@ -5473,6 +5473,15 @@
         "dismiss": "Schließen",
         "applied": "Neue Konfiguration angewendet"
       },
+      "configRestore": {
+        "model": "Nach dem erneuten Verbinden konnte nicht zurück zu {wanted} gewechselt werden, daher läuft diese Sitzung vorerst mit {actual}.",
+        "option": "Nach dem erneuten Verbinden konnte {option} nicht auf {wanted} zurückgesetzt werden, daher verwendet diese Sitzung vorerst {actual}.",
+        "tryAgain": "Erneut versuchen",
+        "trying": "Wird versucht…",
+        "keep": "{actual} behalten",
+        "stillFailing": "Wechsel zu {wanted} weiterhin nicht möglich. Versuche es gleich noch einmal.",
+        "unavailable": "Diese Sitzung ist nicht mehr verbunden."
+      },
       "sessionBusy": {
         "codex": "In der ChatGPT-App (oder einem anderen Codex-Client) geöffnet: Schließe sie dort. codeg verbindet sich, sobald sie frei ist.",
         "other": "In einem anderen {agent}-Client geöffnet: Schließe sie dort. codeg verbindet sich, sobald sie frei ist.",

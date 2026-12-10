@@ -640,6 +640,24 @@ export async function acpSetConfigOption(
   })
 }
 
+/**
+ * Settle a session's pending config restore (see `ConfigRestoreInfo`): try the
+ * conversation's value again (`keep: false`), or keep the value the session
+ * runs as the conversation's choice. Resolves to whether nothing is pending
+ * for the option any more.
+ */
+export async function acpResolveConfigRestore(
+  connectionId: string,
+  configId: string,
+  keep: boolean
+): Promise<boolean> {
+  return getTransport().call("acp_resolve_config_restore", {
+    connectionId,
+    configId,
+    keep,
+  })
+}
+
 /** Pause or clear the session's active Codex goal (codex-acp #293). The backend
  *  sources the sessionId from the live session, so only the connection + action
  *  are needed here. */

@@ -13351,6 +13351,22 @@ pub async fn acp_set_config_option(
         .await
 }
 
+/// Settle a session's pending config restore (see `acp::config_restore`): try
+/// the conversation's value again (`keep: false`), or keep what the session
+/// runs. Resolves to whether nothing is pending for the option any more.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_resolve_config_restore(
+    connection_id: String,
+    config_id: String,
+    keep: bool,
+    manager: State<'_, ConnectionManager>,
+) -> Result<bool, AcpError> {
+    manager
+        .resolve_config_restore(&connection_id, config_id, keep)
+        .await
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_goal_control(

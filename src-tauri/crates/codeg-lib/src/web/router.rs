@@ -1852,6 +1852,10 @@ pub fn build_router_with_srn(
             post(handlers::acp::acp_set_config_option),
         )
         .route(
+            "/acp_resolve_config_restore",
+            post(handlers::acp::acp_resolve_config_restore),
+        )
+        .route(
             "/acp_set_composer_mode",
             post(handlers::acp::acp_set_composer_mode),
         )
