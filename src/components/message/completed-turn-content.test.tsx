@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import { EMPTY_TOOL_APPROVALS } from "@/lib/activity/approval"
-import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import {
+  liftAutoModeBlocks,
+  type AdaptedContentPart,
+} from "@/lib/adapters/ai-elements-adapter"
 import { ActivityLiveProvider } from "./activity/activity-live-context"
 import {
   CompletedTurnContent,
@@ -67,6 +70,59 @@ const queryToggle = () =>
 /** Every fold control in a reply cut into runs: one chip per run. */
 const toggles = () =>
   screen.queryAllByRole("button", { name: /^(Activity|Working)$/ })
+
+describe("an auto mode block in a settled reply", () => {
+  const DENIAL =
+    "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]. If you have other tasks that don't depend on this action, continue working on those."
+  const blockedParts = (): AdaptedContentPart[] =>
+    liftAutoModeBlocks([
+      {
+        type: "tool-call",
+        toolCallId: "call-blocked",
+        toolName: "Write",
+        input: '{"file_path":"/tmp/orch/notes.txt","content":"x"}',
+        state: "output-error",
+        output: DENIAL,
+        errorText: DENIAL,
+      },
+      {
+        type: "tool-call",
+        toolCallId: "call-after",
+        toolName: "Read",
+        input: '{"file_path":"src/app.tsx"}',
+        state: "output-available",
+        output: "source",
+      },
+      { type: "text", text: "Done with the other tasks." },
+    ])
+
+  it("cuts the folded work at the notice, which stays an answer", () => {
+    const split = splitAssistantTurnParts(blockedParts(), { keepNotes: true })
+    expect(split.progress.map((part) => part.type)).toEqual([
+      "tool-call",
+      "tool-call",
+    ])
+    expect(split.answer.map((part) => part.type)).toEqual([
+      "auto-mode-block",
+      "text",
+    ])
+  })
+
+  it("shows the notice with the folds shut", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={blockedParts()}
+        durationMs={4_000}
+        completed
+      />
+    )
+    const notice = screen.getByTestId("auto-mode-block")
+    expect(notice).toHaveTextContent(
+      "Auto mode blocked: Write /tmp/orch/notes.txt"
+    )
+    expect(notice).toHaveTextContent("[Destructive or Unwanted Actions]")
+  })
+})
 
 describe("splitAssistantTurnParts", () => {
   it("keeps only the trailing final response outside progress", () => {

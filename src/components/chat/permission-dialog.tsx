@@ -4,6 +4,7 @@ import { useId, useMemo, useRef, type KeyboardEvent } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import {
   ShieldAlert,
+  ShieldX,
   Terminal,
   ListTodo,
   Compass,
@@ -28,6 +29,11 @@ import {
   type PermissionOptionChange,
 } from "@/lib/permission-request"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
+import {
+  AUTO_MODE_BLOCK_OPTION_IDS,
+  parseAutoModeBlockRequest,
+  type AutoModeBlockRule,
+} from "@/lib/auto-mode-block"
 import {
   useCardArrivalFocus,
   useCardKeyGuard,
@@ -119,6 +125,36 @@ export function isClaudePlanApproval(
   return options.some((opt) => opt.option_id.startsWith("exit-plan-"))
 }
 
+/** The longest command an "Always allow" label quotes. */
+const MAX_RULE_COMMAND_CHARS = 80
+
+function clipRuleCommand(command: string): string {
+  const line = command.replace(/\s+/g, " ").trim()
+  return line.length <= MAX_RULE_COMMAND_CHARS
+    ? line
+    : `${line.slice(0, MAX_RULE_COMMAND_CHARS - 1)}…`
+}
+
+type PermissionDialogT = ReturnType<
+  typeof useTranslations<"Folder.chat.permissionDialog">
+>
+
+/** What an auto mode block's "Always allow" covers, in the reader's words. */
+function autoModeRuleText(rule: AutoModeBlockRule, t: PermissionDialogT) {
+  switch (rule.kind) {
+    case "fileEdits":
+      return t("autoModeRuleFileEdits", { dir: rule.dir })
+    case "command":
+      return t("autoModeRuleCommand", {
+        command: clipRuleCommand(rule.command),
+      })
+    case "webHost":
+      return t("autoModeRuleWebHost", { host: rule.host })
+    case "mcpTool":
+      return t("autoModeRuleMcpTool", { tool: rule.toolName })
+  }
+}
+
 export function PermissionDialog({
   permission,
   onRespond,
@@ -135,12 +171,46 @@ export function PermissionDialog({
     () => parsePermissionToolCall(permission?.tool_call),
     [permission?.tool_call]
   )
-  // Both the grant list and the buttons below read this, so the two never
-  // disagree about what an option is called.
-  const options = useMemo(
-    () => vocabulary.permissionOptions(permission?.options ?? []),
-    [permission?.options, vocabulary]
+  // Claude Code's auto mode classifier blocked the call, and the adapter asks
+  // whether to let it through (see `@/lib/auto-mode-block`).
+  const autoModeBlock = useMemo(
+    () => parseAutoModeBlockRequest(permission?.tool_call),
+    [permission?.tool_call]
   )
+  const autoModeRule = autoModeBlock?.rule
+    ? autoModeRuleText(autoModeBlock.rule, t)
+    : null
+  // Both the grant list and the buttons below read this, so the two never
+  // disagree about what an option is called. An auto mode block's options get
+  // their names in the reader's language: the adapter's are English.
+  const options = useMemo(() => {
+    const named = vocabulary.permissionOptions(permission?.options ?? [])
+    if (!autoModeBlock) return named
+    return named.map((opt) => {
+      switch (opt.option_id) {
+        case AUTO_MODE_BLOCK_OPTION_IDS.keepBlocked:
+          return { ...opt, name: t("autoModeKeepBlocked") }
+        case AUTO_MODE_BLOCK_OPTION_IDS.allowOnce:
+          return { ...opt, name: t("autoModeAllowOnce") }
+        case AUTO_MODE_BLOCK_OPTION_IDS.allowAlways:
+          return autoModeRule
+            ? { ...opt, name: t("autoModeAllowAlways", { rule: autoModeRule }) }
+            : opt
+        case AUTO_MODE_BLOCK_OPTION_IDS.allowProject:
+          return autoModeRule && autoModeBlock.project
+            ? {
+                ...opt,
+                name: t("autoModeAllowProject", {
+                  rule: autoModeRule,
+                  file: autoModeBlock.project.file,
+                }),
+              }
+            : opt
+        default:
+          return opt
+      }
+    })
+  }, [permission?.options, vocabulary, autoModeBlock, autoModeRule, t])
   // What each option would actually grant, keyed by option id. Empty for every
   // agent that ships no option-level `_meta.permission` — which, on the pinned
   // adapter versions, is ALL of them: codex dropped `changes[]` in 1.7.0 and
@@ -299,7 +369,14 @@ export function PermissionDialog({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-1.5 text-sm font-medium">
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
+            {autoModeBlock ? (
+              <ShieldX
+                className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+                data-testid="auto-mode-block-icon"
+              />
+            ) : (
+              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
+            )}
             {/* Prefer the human-readable description (claude-agent-acp
                 0.63–0.72 `_meta.claudeCode.title`, else `_meta.permission.title`
                 — codex ≥1.7.0 and claude ≥0.73.0, whose permission tool calls
@@ -328,8 +405,10 @@ export function PermissionDialog({
             dir={detectTextDirection(parsed.reason)}
             className="text-xs text-muted-foreground"
           >
-            {parsed.reason ??
-              (networkHost ? t("networkQuestion") : t("subtitle"))}
+            {autoModeBlock
+              ? t("autoModeBlockedSubtitle", { reason: autoModeBlock.reason })
+              : (parsed.reason ??
+                (networkHost ? t("networkQuestion") : t("subtitle")))}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -347,9 +426,11 @@ export function PermissionDialog({
             variant="outline"
             className={cn("text-3xs", CHAT_TEXT_BADGE_CLASS)}
           >
-            {networkHost
-              ? t("kindNetwork")
-              : formatKindLabel(parsed.normalizedKind, t("kindFallbackTool"))}
+            {autoModeBlock
+              ? t("kindAutoModeBlock")
+              : networkHost
+                ? t("kindNetwork")
+                : formatKindLabel(parsed.normalizedKind, t("kindFallbackTool"))}
           </Badge>
         </div>
       </div>
@@ -362,6 +443,33 @@ export function PermissionDialog({
           chosenHeight === null && "max-h-[min(36vh,18rem)]"
         )}
       >
+        {/* What each answer to an auto mode block does: the buttons alone
+            cannot say that "Allow once" means a retry, or how long "Always
+            allow" lasts. */}
+        {autoModeBlock && (
+          <ul
+            data-testid="auto-mode-block-explainer"
+            className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-xs text-foreground/90"
+          >
+            <li>{t("autoModeExplainKeep")}</li>
+            <li>{t("autoModeExplainOnce")}</li>
+            {autoModeRule && (
+              <li>{t("autoModeExplainAlways", { rule: autoModeRule })}</li>
+            )}
+            {autoModeRule && autoModeBlock.project && (
+              <li data-testid="auto-mode-block-project">
+                {t("autoModeExplainProject", { rule: autoModeRule })}{" "}
+                <span className="font-mono break-all" dir="ltr">
+                  {autoModeBlock.project.file}
+                </span>{" "}
+                <span className="font-mono break-all" dir="ltr">
+                  ({autoModeBlock.project.rule})
+                </span>
+              </li>
+            )}
+          </ul>
+        )}
+
         {networkHost && (
           <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/20 p-2 text-xs">
             <GlobeLock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />

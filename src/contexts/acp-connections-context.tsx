@@ -174,6 +174,7 @@ import {
   notificationActionLabels,
   pendingNotificationFor,
 } from "@/lib/notification-actions"
+import { parseAutoModeBlockRequest } from "@/lib/auto-mode-block"
 import {
   notificationTargetFor,
   sessionNotificationPayload,
@@ -6913,9 +6914,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               // No redacted variant: the body is a fixed localized string
               // plus the agent's name, and names nothing of the user's. (The
               // session title does; `sessionNotificationPayload` redacts it.)
+              // An auto mode block says so: the user needs to know the
+              // classifier stopped something, not that a routine prompt waits.
+              const ask = parseAutoModeBlockRequest(e.tool_call)
+                ? tChat("permissionDialog.autoModeBlockedNotification")
+                : tChat("permissionDialog.subtitle")
               void notifyDesktop("permission_request", {
                 ...sessionNotification(contextKey, {
-                  body: `${agentLabel}: ${tChat("permissionDialog.subtitle")}`,
+                  body: `${agentLabel}: ${ask}`,
                 }),
                 // Allow / Deny (or a plan's Approve) on the notification.
                 pending: pendingNotificationFor(

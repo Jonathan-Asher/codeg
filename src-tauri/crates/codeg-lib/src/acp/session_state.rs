@@ -4079,6 +4079,46 @@ mod tests {
     }
 
     #[test]
+    fn an_auto_mode_block_card_needs_the_user_like_any_permission() {
+        // claude-agent-acp's codeg fork asks about an auto mode block with an
+        // ordinary permission request. It must mark the session as needing
+        // the user (sidebar, tab, tray, iPhone) and keep its record in the
+        // snapshot until it is answered.
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::PermissionRequest {
+            request_id: "p-block".into(),
+            tool_call: serde_json::json!({
+                "toolCallId": "toolu_blocked",
+                "title": "Write /tmp/notes/plan.txt",
+                "_meta": { "permission": {
+                    "version": 1,
+                    "title": "Auto mode blocked: Write /tmp/notes/plan.txt",
+                    "autoModeBlock": {
+                        "version": 1,
+                        "toolName": "Write",
+                        "reason": "[Destructive or Unwanted Actions]"
+                    }
+                } }
+            }),
+            options: vec![],
+            queued: 0,
+        });
+        assert_eq!(s.attention_kind(), Some(AttentionKind::Permission));
+        let pending = s.pending_permission.as_ref().expect("card on record");
+        assert_eq!(pending.tool_call_id, "toolu_blocked");
+        assert_eq!(
+            pending.tool_call["_meta"]["permission"]["autoModeBlock"]["reason"],
+            serde_json::json!("[Destructive or Unwanted Actions]")
+        );
+        s.apply_event(&AcpEvent::PermissionResolved {
+            request_id: "p-block".into(),
+            option_id: None,
+            origin: None,
+        });
+        assert_eq!(s.attention_kind(), None);
+    }
+
+    #[test]
     fn attention_prefers_permission_then_question_then_plan() {
         let mut s = fresh_state();
         s.apply_event(&plan_request("a-1"));

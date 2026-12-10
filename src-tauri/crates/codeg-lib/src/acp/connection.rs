@@ -10741,6 +10741,24 @@ async fn run_connection(
                 async move |req: RequestPermissionRequest,
                             responder: Responder<RequestPermissionResponse>,
                             cx: ConnectionTo<Agent>| {
+                    // Claude Code's auto mode classifier refused this call and
+                    // the adapter asks the user about it (see
+                    // `is_auto_mode_block_request`): only a person answers it,
+                    // so none of the automatic answers below may.
+                    if is_auto_mode_block_request(&req) {
+                        handle_permission_request(
+                            &cx,
+                            &state_inner,
+                            &emitter_inner,
+                            &perms,
+                            &perm_cwd,
+                            agent_type,
+                            req,
+                            responder,
+                        )
+                        .await;
+                        return Ok(());
+                    }
                     // An approval gating codeg's OWN ask tool is a dialog asking
                     // permission to show a dialog; allow it so the user sees only
                     // the interactive question card (see
@@ -24185,6 +24203,34 @@ fn codex_plan_review_meta(
 /// only `claudeCode` (nothing at all since 0.73.0). An existing
 /// `_meta.permission` is therefore never
 /// overwritten: the insert is skipped if the key is already present.
+/// The key of the record that claude-agent-acp's codeg fork (0.115.0-codeg.3+)
+/// adds to a permission request's presentation record
+/// (`_meta.jetbrains.air.permission`) when Claude Code's auto mode classifier
+/// blocked a call and the adapter asks the user about it instead of letting
+/// the block pass silently: `{version: 1, toolName, reason, rule?,
+/// project?}`. The request is an ordinary `session/request_permission`
+/// (options "Keep blocked", "Allow once" and, when there is a narrow rule,
+/// "Always allow … in this session" and "… in this project", which the
+/// adapter saves to the project's `.claude/settings.local.json`), so the
+/// card, the attention marks and the notification are the ones of any
+/// permission; the record lets them say what happened.
+pub(crate) const AUTO_MODE_BLOCK_KEY: &str = "autoModeBlock";
+
+/// Whether a permission request asks about an auto mode block (see
+/// [`AUTO_MODE_BLOCK_KEY`]). Only `version: 1` is read: a reshaped record is
+/// one this build does not understand.
+fn is_auto_mode_block_request(req: &RequestPermissionRequest) -> bool {
+    is_auto_mode_block_meta(req.meta.as_ref())
+}
+
+fn is_auto_mode_block_meta(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> bool {
+    crate::acp::air_contract::permission_record(meta)
+        .and_then(|record| record.get(AUTO_MODE_BLOCK_KEY))
+        .and_then(|block| block.get("version"))
+        .and_then(serde_json::Value::as_i64)
+        == Some(1)
+}
+
 fn hoist_request_permission_meta(
     tool_call: &mut serde_json::Value,
     request_meta: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -37860,6 +37906,67 @@ mod tests {
         );
         // Untouched otherwise — the standard fields stay the authority.
         assert_eq!(tool_call["title"], serde_json::json!("Run command"));
+    }
+
+    #[test]
+    fn hoist_request_permission_meta_carries_the_auto_mode_block_record_onto_the_card() {
+        // claude-agent-acp's codeg fork asks about an auto mode block with an
+        // AIR request whose presentation record names the block. The card,
+        // the snapshot and the iPhone read it off the tool call.
+        let mut tool_call = serde_json::json!({
+            "toolCallId": "toolu_blocked",
+            "title": "Write /tmp/notes/plan.txt",
+            "rawInput": { "file_path": "/tmp/notes/plan.txt", "content": "x" }
+        });
+        let request_meta = meta_map(serde_json::json!({
+            "jetbrains": { "air": { "permission": {
+                "version": 1,
+                "title": "Auto mode blocked: Write /tmp/notes/plan.txt",
+                "description": "The Claude Code auto mode classifier blocked this call.",
+                "defaultToNo": true,
+                "autoModeBlock": {
+                    "version": 1,
+                    "toolName": "Write",
+                    "reason": "[Destructive or Unwanted Actions]",
+                    "rule": { "kind": "fileEdits", "dir": "/tmp/notes",
+                              "label": "file edits in /tmp/notes", "scope": "session" }
+                }
+            } } }
+        }));
+        hoist_request_permission_meta(&mut tool_call, Some(&request_meta));
+        assert_eq!(
+            tool_call["_meta"]["permission"]["autoModeBlock"]["reason"],
+            serde_json::json!("[Destructive or Unwanted Actions]")
+        );
+        assert_eq!(
+            tool_call["_meta"]["permission"]["title"],
+            serde_json::json!("Auto mode blocked: Write /tmp/notes/plan.txt")
+        );
+    }
+
+    #[test]
+    fn an_auto_mode_block_request_is_recognized_by_its_record() {
+        let block = serde_json::json!({
+            "version": 1, "toolName": "Bash", "reason": "[Unauthorized Access]"
+        });
+        // The AIR home (claude-agent-acp 0.82.0+) and the legacy key.
+        assert!(is_auto_mode_block_meta(Some(&meta_map(serde_json::json!({
+            "jetbrains": { "air": { "permission": { "version": 1, "autoModeBlock": block } } }
+        })))));
+        assert!(is_auto_mode_block_meta(Some(&meta_map(serde_json::json!({
+            "permission": { "version": 1, "autoModeBlock": block }
+        })))));
+        // An ordinary permission request, a reshaped record, or none at all.
+        assert!(!is_auto_mode_block_meta(None));
+        assert!(!is_auto_mode_block_meta(Some(&meta_map(serde_json::json!({
+            "jetbrains": { "air": { "permission": { "version": 1, "title": "Write a.txt" } } }
+        })))));
+        assert!(!is_auto_mode_block_meta(Some(&meta_map(serde_json::json!({
+            "jetbrains": { "air": { "permission": { "autoModeBlock": { "version": 2 } } } }
+        })))));
+        assert!(!is_auto_mode_block_meta(Some(&meta_map(serde_json::json!({
+            "jetbrains": { "air": { "permission": { "autoModeBlock": true } } }
+        })))));
     }
 
     #[test]

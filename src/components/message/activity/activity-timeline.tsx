@@ -99,7 +99,9 @@ function estimateItemHeight(
           ? step.part.text
           : step.part.type === "proposed-plan"
             ? step.part.markdown
-            : step.part.message
+            : step.part.type === "auto-mode-block"
+              ? `${step.part.toolName} ${step.part.target ?? ""}\n${step.part.reason}`
+              : step.part.message
       // text-sm: 1.25rem lines, glyphs about 0.45rem wide (CJK twice that),
       // in the column past the rail.
       const perLine = Math.max(1, (width - 2 * rem) / (0.45 * rem))
