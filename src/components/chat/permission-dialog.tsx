@@ -196,6 +196,16 @@ export function PermissionDialog({
           return autoModeRule
             ? { ...opt, name: t("autoModeAllowAlways", { rule: autoModeRule }) }
             : opt
+        case AUTO_MODE_BLOCK_OPTION_IDS.allowProject:
+          return autoModeRule && autoModeBlock.project
+            ? {
+                ...opt,
+                name: t("autoModeAllowProject", {
+                  rule: autoModeRule,
+                  file: autoModeBlock.project.file,
+                }),
+              }
+            : opt
         default:
           return opt
       }
@@ -445,6 +455,17 @@ export function PermissionDialog({
             <li>{t("autoModeExplainOnce")}</li>
             {autoModeRule && (
               <li>{t("autoModeExplainAlways", { rule: autoModeRule })}</li>
+            )}
+            {autoModeRule && autoModeBlock.project && (
+              <li data-testid="auto-mode-block-project">
+                {t("autoModeExplainProject", { rule: autoModeRule })}{" "}
+                <span className="font-mono break-all" dir="ltr">
+                  {autoModeBlock.project.file}
+                </span>{" "}
+                <span className="font-mono break-all" dir="ltr">
+                  ({autoModeBlock.project.rule})
+                </span>
+              </li>
             )}
           </ul>
         )}

@@ -224,7 +224,42 @@ describe("parseAutoModeBlockRequest", () => {
       toolName: "Bash",
       reason: "[Unauthorized Access]",
       rule: { kind: "command", command: "git push" },
+      project: null,
     })
+  })
+
+  it("reads the project option, only together with a rule", () => {
+    const project = {
+      file: "/repo/.claude/settings.local.json",
+      rule: "Bash(git push)",
+    }
+    expect(
+      parseAutoModeBlockRequest(
+        toolCallWith({
+          version: 1,
+          toolName: "Bash",
+          reason: "[X]",
+          rule: { kind: "command", command: "git push" },
+          project,
+        })
+      )?.project
+    ).toEqual(project)
+    expect(
+      parseAutoModeBlockRequest(
+        toolCallWith({ version: 1, toolName: "Bash", reason: "[X]", project })
+      )?.project
+    ).toBeNull()
+    expect(
+      parseAutoModeBlockRequest(
+        toolCallWith({
+          version: 1,
+          toolName: "Bash",
+          reason: "[X]",
+          rule: { kind: "command", command: "git push" },
+          project: { file: "/repo/.claude/settings.local.json" },
+        })
+      )?.project
+    ).toBeNull()
   })
 
   it("is null for any other request or a reshaped record", () => {

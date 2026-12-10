@@ -24207,11 +24207,13 @@ fn codex_plan_review_meta(
 /// adds to a permission request's presentation record
 /// (`_meta.jetbrains.air.permission`) when Claude Code's auto mode classifier
 /// blocked a call and the adapter asks the user about it instead of letting
-/// the block pass silently: `{version: 1, toolName, reason, rule?}`. The
-/// request is an ordinary `session/request_permission` (options "Keep
-/// blocked", "Allow once" and, when there is a narrow rule, "Always allow …
-/// in this session"), so the card, the attention marks and the notification
-/// are the ones of any permission; the record lets them say what happened.
+/// the block pass silently: `{version: 1, toolName, reason, rule?,
+/// project?}`. The request is an ordinary `session/request_permission`
+/// (options "Keep blocked", "Allow once" and, when there is a narrow rule,
+/// "Always allow … in this session" and "… in this project", which the
+/// adapter saves to the project's `.claude/settings.local.json`), so the
+/// card, the attention marks and the notification are the ones of any
+/// permission; the record lets them say what happened.
 pub(crate) const AUTO_MODE_BLOCK_KEY: &str = "autoModeBlock";
 
 /// Whether a permission request asks about an auto mode block (see

@@ -253,7 +253,7 @@ describe("PermissionDialog", () => {
         "Allow once: Claude is told it may retry, and this exact action then runs once, without the classifier."
       )
       expect(explainer).toHaveTextContent(
-        "Always allow: until this session closes, the classifier is skipped for file edits in /tmp/notes. No settings file changes."
+        "Always allow in this session: until this session closes, the classifier is skipped for file edits in /tmp/notes. No settings file changes."
       )
       expect(
         screen.getByRole("button", {
@@ -300,6 +300,48 @@ describe("PermissionDialog", () => {
           name: "Always allow the command git push origin main in this session",
         })
       ).toBeInTheDocument()
+    })
+
+    it("offers the project scope, saying where the rule is saved", () => {
+      const onRespond = vi.fn()
+      const permission = blockPermission({
+        kind: "fileEdits",
+        dir: "/tmp/notes",
+        label: "file edits in /tmp/notes",
+        scope: "session",
+      })
+      const meta = (permission.tool_call as Record<string, any>)._meta
+      meta.permission.autoModeBlock.project = {
+        file: "/repo/.claude/settings.local.json",
+        rule: "Edit(//tmp/notes/**)",
+      }
+      permission.options.push({
+        option_id: "auto-mode-allow-project",
+        name: "Always allow file edits in /tmp/notes in this project (saved to /repo/.claude/settings.local.json)",
+        kind: "allow_always",
+      })
+      renderWithIntl(
+        <PermissionDialog
+          permission={permission}
+          onRespond={onRespond}
+          agentType="claude_code"
+        />
+      )
+      const line = screen.getByTestId("auto-mode-block-project")
+      expect(line).toHaveTextContent(
+        "Always allow in this project: the same, and the rule is saved to this project's local settings, so new sessions here skip the classifier for file edits in /tmp/notes too. File:"
+      )
+      expect(line).toHaveTextContent("/repo/.claude/settings.local.json")
+      expect(line).toHaveTextContent("(Edit(//tmp/notes/**))")
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Always allow file edits in /tmp/notes in this project (saved to /repo/.claude/settings.local.json)",
+        })
+      )
+      expect(onRespond).toHaveBeenCalledWith(
+        "req-block",
+        "auto-mode-allow-project"
+      )
     })
 
     it("leaves an ordinary permission request as it was", () => {

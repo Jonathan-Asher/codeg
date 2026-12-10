@@ -160,6 +160,12 @@ export interface AutoModeBlockRequest {
   reason: string
   /** The narrow rule "Always allow" adds for the session, when offered. */
   rule: AutoModeBlockRule | null
+  /**
+   * Where "Always allow in this project" saves the same rule, when offered:
+   * the project's `.claude/settings.local.json` and the Claude Code
+   * permission rule it adds to `permissions.allow`.
+   */
+  project: { file: string; rule: string } | null
 }
 
 /** The option ids of the request (claude-agent-acp `auto-mode-block.ts`). */
@@ -167,7 +173,16 @@ export const AUTO_MODE_BLOCK_OPTION_IDS = {
   keepBlocked: "auto-mode-keep-blocked",
   allowOnce: "auto-mode-allow-once",
   allowAlways: "auto-mode-allow-always",
+  allowProject: "auto-mode-allow-project",
 } as const
+
+/** The record's project option, or `null`: both fields must be there. */
+function parseProject(value: unknown): AutoModeBlockRequest["project"] {
+  const project = asRecord(value)
+  const file = typeof project?.file === "string" ? project.file.trim() : ""
+  const rule = typeof project?.rule === "string" ? project.rule.trim() : ""
+  return file && rule ? { file, rule } : null
+}
 
 function parseRule(value: unknown): AutoModeBlockRule | null {
   const rule = asRecord(value)
@@ -213,5 +228,12 @@ export function parseAutoModeBlockRequest(
   const toolName =
     typeof block.toolName === "string" ? block.toolName.trim() : ""
   if (!reason || !toolName) return null
-  return { toolName, reason, rule: parseRule(block.rule) }
+  const rule = parseRule(block.rule)
+  return {
+    toolName,
+    reason,
+    rule,
+    // The project option widens nothing: it saves the session rule.
+    project: rule ? parseProject(block.project) : null,
+  }
 }
