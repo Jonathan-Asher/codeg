@@ -269,6 +269,7 @@ function collectSteps(
         return
       case "proposed-plan":
       case "turn-error":
+      case "auto-mode-block":
         steps.push(note(`note:${anchor}:${index}`, part))
         return
       case "reasoning": {

@@ -23,6 +23,7 @@ import { isBackgroundTaskToolCall } from "@/lib/background-task"
 import { isContextCompactionMeta } from "@/lib/context-compaction"
 import { readKimiMcpOAuth } from "@/lib/kimi-mcp-oauth"
 import { isUnsettledToolCall } from "@/lib/tool-call-lifecycle"
+import { autoModeBlockReason, autoModeBlockTarget } from "@/lib/auto-mode-block"
 import { feedbackCheckHasContent } from "@/lib/feedback-check"
 import {
   extractPlanMarkdown,
@@ -202,6 +203,23 @@ export function hookFeedbackFromMeta(
   }
 }
 
+/**
+ * A tool call that Claude Code's auto mode classifier blocked, as a notice
+ * that stays in view: right after the call, in place, and never folded into
+ * the turn's activity (see `liftAutoModeBlocks`). The call itself still folds
+ * with the rest of the work.
+ */
+export type AdaptedAutoModeBlockPart = {
+  type: "auto-mode-block"
+  /** The blocked call. */
+  toolCallId: string
+  toolName: string
+  /** What it was aimed at: the command, the file, the URL… when known. */
+  target: string | null
+  /** The classifier's reason, e.g. "[Destructive or Unwanted Actions]". */
+  reason: string
+}
+
 export type AdaptedContentPart =
   | { type: "text"; text: string }
   | AdaptedToolCallPart
@@ -246,6 +264,7 @@ export type AdaptedContentPart =
    * one muted line closing the round, never as a reply.
    */
   | { type: "turn-error"; message: string }
+  | AdaptedAutoModeBlockPart
 
 export interface UserResourceDisplay {
   name: string
@@ -2115,6 +2134,8 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
     case "proposed-plan":
     case "generated-image":
     case "turn-error":
+    // What the user has to know about the work, not the work itself.
+    case "auto-mode-block":
       return true
     case "reasoning":
     case "tool-call":
@@ -2129,6 +2150,38 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
     case "hook-feedback":
       return false
   }
+}
+
+/**
+ * Add an `auto-mode-block` notice right after each tool call that Claude
+ * Code's auto mode classifier blocked (`autoModeBlockReason`), so the block
+ * reads in the thread where it happened instead of only as a failed call
+ * folded into the turn's activity. Returns `parts` itself when nothing was
+ * blocked.
+ */
+export function liftAutoModeBlocks(
+  parts: AdaptedContentPart[]
+): AdaptedContentPart[] {
+  let out: AdaptedContentPart[] | null = null
+  parts.forEach((part, index) => {
+    const reason =
+      part.type === "tool-call" && part.state === "output-error"
+        ? autoModeBlockReason(part)
+        : null
+    if (part.type === "tool-call" && reason) {
+      out ??= parts.slice(0, index)
+      out.push(part, {
+        type: "auto-mode-block",
+        toolCallId: part.toolCallId,
+        toolName: part.toolName,
+        target: autoModeBlockTarget(part.input),
+        reason,
+      })
+    } else {
+      out?.push(part)
+    }
+  })
+  return out ?? parts
 }
 
 /**
@@ -2797,7 +2850,9 @@ export function adaptMessageTurn(
             groupConsecutiveDelegationStatus(
               dropEmptyInFlightToolCalls(
                 dropHiddenFeedbackChecks(
-                  dropPlanTextDuplicatedByReviewCard(adaptedContent)
+                  liftAutoModeBlocks(
+                    dropPlanTextDuplicatedByReviewCard(adaptedContent)
+                  )
                 )
               )
             )

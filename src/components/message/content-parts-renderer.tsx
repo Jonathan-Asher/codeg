@@ -38,6 +38,7 @@ import { PlainTextWithBadges } from "./plain-text-with-badges"
 import { PlanMarkdownCard } from "./plan-mode-card"
 import { ProviderErrorNotice } from "./provider-error-notice"
 import { TurnErrorPart } from "./turn-error-part"
+import { AutoModeBlockPart } from "./auto-mode-block-part"
 import { detectProviderError } from "@/lib/provider-errors"
 
 /**
@@ -332,6 +333,8 @@ function renderPart(
       return (
         <TurnErrorPart key={`turn-error-${keyId}`} message={part.message} />
       )
+    case "auto-mode-block":
+      return <AutoModeBlockPart key={`auto-mode-block-${keyId}`} part={part} />
     // A Stop hook that sent the agent back to work: the completed-turn fold
     // cuts the reply at it (`splitAssistantTurnParts`) and draws it between
     // the stretches; anywhere else it is drawn in place.

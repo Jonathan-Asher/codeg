@@ -101,6 +101,8 @@ function staysInView(part: AdaptedContentPart): boolean {
       return !isStatusLine(part.text)
     case "proposed-plan":
     case "turn-error":
+    // A call auto mode blocked: the user has to see it, whatever came after.
+    case "auto-mode-block":
       return true
     default:
       return false

@@ -174,6 +174,154 @@ describe("PermissionDialog", () => {
     expect(onRespond).toHaveBeenCalledWith("req-plan", "exit-plan-bypass")
   })
 
+  describe("an auto mode block (claude-agent-acp codeg fork)", () => {
+    const blockPermission = (
+      rule: Record<string, unknown> | null
+    ): PendingPermission => ({
+      request_id: "req-block",
+      tool_call: {
+        toolCallId: "toolu_blocked",
+        title: "Write /tmp/notes/plan.txt",
+        rawInput: { file_path: "/tmp/notes/plan.txt", content: "notes" },
+        _meta: {
+          permission: {
+            version: 1,
+            title: "Auto mode blocked: Write /tmp/notes/plan.txt",
+            description:
+              "The Claude Code auto mode classifier blocked this call. Reason: [Destructive or Unwanted Actions].",
+            defaultToNo: true,
+            autoModeBlock: {
+              version: 1,
+              toolName: "Write",
+              reason: "[Destructive or Unwanted Actions]",
+              ...(rule ? { rule } : {}),
+            },
+          },
+        },
+      },
+      options: [
+        {
+          option_id: "auto-mode-keep-blocked",
+          name: "Keep blocked",
+          kind: "reject_once",
+        },
+        {
+          option_id: "auto-mode-allow-once",
+          name: "Allow once",
+          kind: "allow_once",
+        },
+        ...(rule
+          ? [
+              {
+                option_id: "auto-mode-allow-always",
+                name: "Always allow file edits in /tmp/notes in this session",
+                kind: "allow_always",
+              },
+            ]
+          : []),
+      ],
+    })
+
+    it("says what was blocked and why, and what each answer does", () => {
+      renderWithIntl(
+        <PermissionDialog
+          permission={blockPermission({
+            kind: "fileEdits",
+            dir: "/tmp/notes",
+            label: "file edits in /tmp/notes",
+            scope: "session",
+          })}
+          onRespond={() => {}}
+          agentType="claude_code"
+        />
+      )
+      expect(
+        screen.getByText("Auto mode blocked: Write /tmp/notes/plan.txt")
+      ).toBeInTheDocument()
+      expect(
+        screen.getByText(
+          "The Claude Code auto mode classifier blocked this action. Reason: [Destructive or Unwanted Actions]"
+        )
+      ).toBeInTheDocument()
+      expect(screen.getByTestId("auto-mode-block-icon")).toBeInTheDocument()
+      expect(screen.getByText("auto mode")).toBeInTheDocument()
+      const explainer = screen.getByTestId("auto-mode-block-explainer")
+      expect(explainer).toHaveTextContent(
+        "Keep blocked: the action stays denied, and Claude carries on without it."
+      )
+      expect(explainer).toHaveTextContent(
+        "Allow once: Claude is told it may retry, and this exact action then runs once, without the classifier."
+      )
+      expect(explainer).toHaveTextContent(
+        "Always allow: until this session closes, the classifier is skipped for file edits in /tmp/notes. No settings file changes."
+      )
+      expect(
+        screen.getByRole("button", {
+          name: "Always allow file edits in /tmp/notes in this session",
+        })
+      ).toBeInTheDocument()
+    })
+
+    it("keeps the decline emphasised and answers with the adapter's option ids", () => {
+      const onRespond = vi.fn()
+      renderWithIntl(
+        <PermissionDialog
+          permission={blockPermission(null)}
+          onRespond={onRespond}
+          agentType="claude_code"
+        />
+      )
+      expect(isEmphasised("Keep blocked")).toBe(true)
+      expect(isEmphasised("Allow once")).toBe(false)
+      // No rule offered: no Always allow, in the buttons or the explanation.
+      expect(screen.queryByText(/Always allow/)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Allow once" }))
+      expect(onRespond).toHaveBeenCalledWith(
+        "req-block",
+        "auto-mode-allow-once"
+      )
+    })
+
+    it("names the rule from its record, in the reader's language", () => {
+      renderWithIntl(
+        <PermissionDialog
+          permission={blockPermission({
+            kind: "command",
+            command: "git push origin main",
+            label: "the command `git push origin main`",
+            scope: "session",
+          })}
+          onRespond={() => {}}
+          agentType="claude_code"
+        />
+      )
+      expect(
+        screen.getByRole("button", {
+          name: "Always allow the command git push origin main in this session",
+        })
+      ).toBeInTheDocument()
+    })
+
+    it("leaves an ordinary permission request as it was", () => {
+      renderWithIntl(
+        <PermissionDialog
+          permission={{
+            request_id: "req-plain",
+            tool_call: { title: "ls", kind: "execute" },
+            options: baseOptions,
+          }}
+          onRespond={() => {}}
+        />
+      )
+      expect(
+        screen.queryByTestId("auto-mode-block-explainer")
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByTestId("auto-mode-block-icon")
+      ).not.toBeInTheDocument()
+    })
+  })
+
   it("returns nothing when permission is null", () => {
     const { container } = renderWithIntl(
       <PermissionDialog permission={null} onRespond={() => {}} />
