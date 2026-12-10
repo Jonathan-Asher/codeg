@@ -84,23 +84,62 @@ const TONE_STEPS: Record<Exclude<SoundToneId, "none">, ToneStep[]> = {
 // ── Audio context ──
 //
 // Autoplay policy: a page may only open audio output from inside a user
-// gesture. That splits every caller in two, and the split is what the code
-// below is organised around:
+// gesture — but only the first time. Once a gesture has started a context,
+// codeg's webview lets that same context `resume()` later without one;
+// read-aloud's natural voice relies on the same rule (`bindAudioUnlock` in
+// `read-aloud/player.ts` unlocks on the first click, parks the context, and
+// replies read automatically resume it later).
 //
-//   - `previewTone` runs INSIDE a gesture (the Settings buttons). It may wait
-//     on `resume()`, because the surrounding click is exactly what allows the
-//     context to start.
-//   - `playEventSound` never does. It must refuse to schedule while output is
-//     closed: a blocked `resume()` does not fail fast, it stays pending until
-//     the user's next click — and `currentTime` is frozen meanwhile, so
-//     anything scheduled would fire *then*, minutes late and attached to an
-//     unrelated action.
+// Between cues the context is parked (suspended). A running context plays
+// silence non-stop, and on macOS that silent stream pins the output device
+// to a tiny IO buffer: the speakers crackle, coreaudiod stays busy and the
+// machine can't idle-sleep. So output is open only while a cue plays, plus a
+// short grace period that lets back-to-back cues share one start.
+//
+// That splits callers by whether output has ever been unlocked:
+//
+//   - Before the first unlock, an event cue is dropped and the gesture
+//     listeners armed. A blocked `resume()` does not fail fast, it stays
+//     pending until the user's next click — and `currentTime` is frozen
+//     meanwhile, so anything scheduled would fire *then*, minutes late and
+//     attached to an unrelated action. `previewTone` is the exception: it
+//     runs INSIDE a gesture (the Settings buttons), which is exactly what
+//     allows the context to start.
+//   - After it, a cue resumes the parked context and plays once it runs. A
+//     cue whose output doesn't start within `CUE_START_TIMEOUT_MS` is dropped,
+//     never queued.
 
 type AudioContextCtor = new () => AudioContext
+
+/**
+ * Output stays open this long after the last note ends, so back-to-back cues
+ * share one start instead of thrashing the device.
+ */
+const PARK_GRACE_MS = 1500
+
+/**
+ * How long a cue waits for parked output to start. A chime later than this no
+ * longer reads as belonging to its event, so it is dropped instead.
+ */
+const CUE_START_TIMEOUT_MS = 1000
 
 let context: AudioContext | null = null
 /** Detach handle while gesture listeners are armed; null when they are not. */
 let unlockDetach: (() => void) | null = null
+/** A gesture has opened this context's output, so it may resume without one. */
+let unlocked = false
+/** We suspended the context (or asked to) and have not resumed it since. */
+let parked = false
+/** The suspend still in flight, so a resume can wait for it to land first. */
+let parking: Promise<void> | null = null
+let parkTimer: ReturnType<typeof setTimeout> | null = null
+/** A cue waiting for parked output to start. One at a time: first one wins. */
+let pendingCue: {
+  prepared: PreparedTone
+  timer: ReturnType<typeof setTimeout>
+} | null = null
+/** Wall-clock time by which every scheduled note should have ended. */
+let notesEndAt = 0
 
 function audioContextCtor(): AudioContextCtor | null {
   if (typeof window === "undefined") return null
@@ -115,33 +154,115 @@ function getAudioContext(): AudioContext | null {
   if (context) return context
   const Ctor = audioContextCtor()
   if (!Ctor) return null
+  let ctx: AudioContext
   try {
-    context = new Ctor()
+    ctx = new Ctor()
   } catch {
     return null
   }
-  watchOutputState(context)
-  return context
+  context = ctx
+  watchOutputState(ctx)
+  // A permissive engine (or construction inside a gesture) starts it running
+  // straight away. Whoever asked for it schedules a cue next; if not, it is
+  // parked after the grace period like any idle output.
+  if (ctx.state === "running") {
+    unlocked = true
+    scheduleParking()
+  }
+  return ctx
 }
 
 /**
- * React to output closing under us — the tab is backgrounded, iOS hands audio
- * to a phone call, the engine suspends an idle context.
+ * Follow the context's output state. Whatever opened it, it never stays open
+ * with nothing to play; whatever closed it, nothing scheduled survives to play
+ * late.
  *
- * Two things must happen the moment that occurs, and neither can wait for the
- * next agent event (that event is precisely the cue we would lose):
- *   - anything still scheduled is cancelled. `currentTime` freezes while
- *     suspended, so a half-played cue would otherwise finish on resume, long
- *     after the turn it belonged to.
- *   - the gesture listeners are re-armed, so returning to the window reopens
- *     output before the next event needs it.
+ * It deliberately does NOT re-arm the gesture listeners when output closes:
+ * most closes are our own parking, and arming then would let the next click
+ * reopen output for nothing. A cue that finds output won't reopen arms them
+ * itself (`onCueStartTimeout`).
  */
 function watchOutputState(ctx: AudioContext): void {
   ctx.addEventListener("statechange", () => {
-    if (ctx.state === "running") return
+    if (ctx !== context) return
+    if (ctx.state === "running") {
+      unlocked = true
+      disarmUnlock()
+      flushPendingCue()
+      if (!pendingCue && scheduledNotes.size === 0) scheduleParking()
+      return
+    }
+    // Parked by us, or closed by the engine (a call, system sleep).
+    // `currentTime` freezes, so a half-played cue would otherwise finish on
+    // resume, long after the turn it belonged to.
     cancelScheduledCues()
-    if (getNotificationSoundPrefs().enabled) armUnlockOnGesture()
   })
+}
+
+/**
+ * Open output, after any park still in flight has landed — a suspend that
+ * completes after the resume would close output under the cue. Resumes
+ * synchronously when nothing is in flight, so a gesture caller stays inside
+ * its gesture.
+ */
+function wake(ctx: AudioContext): Promise<void> {
+  if (parking) {
+    return parking.then(() => {
+      parked = false
+      return ctx.resume()
+    })
+  }
+  parked = false
+  return ctx.resume()
+}
+
+/** Suspend output now. */
+function parkNow(): void {
+  clearParkTimer()
+  const ctx = context
+  if (!ctx || ctx.state === "closed") return
+  if (parked && ctx.state !== "running") return
+  parked = true
+  const done = ctx.suspend().then(
+    () => {},
+    () => {}
+  )
+  parking = done
+  void done.then(() => {
+    if (parking === done) parking = null
+  })
+}
+
+/** Suspend output unless a cue is waiting on it or still playing. */
+function parkIfIdle(): void {
+  if (pendingCue || scheduledNotes.size > 0) return
+  parkNow()
+}
+
+function clearParkTimer(): void {
+  if (parkTimer === null) return
+  clearTimeout(parkTimer)
+  parkTimer = null
+}
+
+/** Park output once it has been idle for `delayMs`; replaces any earlier timer. */
+function scheduleParking(delayMs = PARK_GRACE_MS): void {
+  clearParkTimer()
+  parkTimer = setTimeout(() => {
+    parkTimer = null
+    if (scheduledNotes.size > 0) {
+      // Each note's `onended` normally gets here first. One still listed this
+      // far past its end never sent it: give up on it rather than hold output
+      // open for it forever.
+      const overdueIn = notesEndAt + PARK_GRACE_MS - Date.now()
+      if (overdueIn > 0) {
+        scheduleParking(overdueIn)
+        return
+      }
+      cancelScheduledCues()
+    }
+    parkIfIdle()
+  }, delayMs)
 }
 
 function disarmUnlock(): void {
@@ -150,7 +271,10 @@ function disarmUnlock(): void {
 }
 
 /**
- * Wait for a user gesture and use it to open audio output.
+ * Wait for a user gesture and use it to unlock audio output, then park it
+ * again straight away (unless a cue is waiting on it) — unlocking is all the
+ * gesture was for. Leaving it running here is what used to keep a silent
+ * stream open for the window's lifetime.
  *
  * The listeners are deliberately NOT `{ once: true }` and are removed only
  * once the context reports `running`. A `resume()` that rejects or quietly
@@ -167,14 +291,16 @@ function armUnlockOnGesture(): void {
 
   const onGesture = () => {
     const ctx = getAudioContext()
-    // No Web Audio at all, or already open — nothing left to wait for.
-    if (!ctx || ctx.state === "running") {
+    // No Web Audio at all — nothing left to wait for.
+    if (!ctx) {
       disarmUnlock()
       return
     }
-    void ctx.resume().then(
+    void wake(ctx).then(
       () => {
-        if (ctx.state === "running") disarmUnlock()
+        if (ctx.state !== "running") return
+        disarmUnlock()
+        parkIfIdle()
       },
       () => {}
     )
@@ -191,22 +317,32 @@ function armUnlockOnGesture(): void {
   }
 }
 
+/** Sounds switched off: drop whatever is waiting or playing, park output. */
+function releaseOutput(): void {
+  disarmUnlock()
+  dropPendingCue()
+  cancelScheduledCues()
+  parkNow()
+}
+
 /**
- * Start watching for the gesture that opens audio output, so the user's
+ * Start watching for the gesture that unlocks audio output, so the user's
  * ordinary first click in the workspace unlocks it *before* an agent event
  * needs it. Without this the session's first cue is lost on engines that
  * require a gesture (the Settings preview cannot help — Settings is a separate
  * window, with its own audio context).
  *
  * Re-evaluated whenever the preferences change, so switching sounds on
- * mid-session arms it too. Returns a teardown for the caller's effect.
+ * mid-session arms it too, and switching them off parks output at once (not
+ * closed: the critical-session alert shares this context and keeps its unlock).
+ * Returns a teardown for the caller's effect.
  */
 export function primeNotificationSoundOutput(): () => void {
   const sync = () => {
     if (getNotificationSoundPrefs().enabled) {
-      armUnlockOnGesture()
+      if (!unlocked) armUnlockOnGesture()
     } else {
-      disarmUnlock()
+      releaseOutput()
     }
   }
   sync()
@@ -234,9 +370,9 @@ function prepareTone(tone: SoundToneId, volume: number): PreparedTone | null {
 }
 
 /**
- * Notes scheduled but not yet finished. Tracked only so `cancelScheduledCues`
- * can silence a cue that output closure interrupted; a note that plays out
- * normally retires itself via `onended`.
+ * Notes scheduled but not yet finished. Tracked so output is parked only once
+ * the last one has played out, and so `cancelScheduledCues` can silence a cue
+ * that output closure interrupted.
  */
 const scheduledNotes = new Set<{
   oscillator: OscillatorNode
@@ -258,6 +394,7 @@ function retireNote(note: ScheduledNote): void {
 /** Silence every note still in flight. Idempotent. */
 function cancelScheduledCues(): void {
   for (const note of [...scheduledNotes]) {
+    note.oscillator.onended = null
     try {
       // Disconnecting is what actually guarantees silence — a stop() time on
       // a frozen clock may never be reached.
@@ -273,6 +410,7 @@ function cancelScheduledCues(): void {
 function scheduleTone({ ctx, steps, level }: PreparedTone): boolean {
   try {
     const start = ctx.currentTime
+    let end = 0
     for (const step of steps) {
       const oscillator = ctx.createOscillator()
       const gain = ctx.createGain()
@@ -291,39 +429,88 @@ function scheduleTone({ ctx, steps, level }: PreparedTone): boolean {
       gain.connect(ctx.destination)
       oscillator.start(from)
       oscillator.stop(to + 0.02)
+      end = Math.max(end, step.at + step.duration + 0.02)
 
       const note = { oscillator, gain }
       scheduledNotes.add(note)
-      oscillator.onended = () => retireNote(note)
+      oscillator.onended = () => {
+        retireNote(note)
+        // The last note out starts the grace period that parks output.
+        if (scheduledNotes.size === 0) scheduleParking()
+      }
     }
+    notesEndAt = Math.max(notesEndAt, Date.now() + end * 1000)
+    // Backstop for a note whose `onended` never arrives (see scheduleParking).
+    scheduleParking(end * 1000 + PARK_GRACE_MS)
     return true
   } catch {
+    scheduleParking()
     return false
   }
 }
 
 /**
+ * Play `prepared` now if output is open, else reopen it and play once it runs.
+ * Returns false when the cue is dropped outright.
+ */
+function startCue(prepared: PreparedTone): boolean {
+  const { ctx } = prepared
+  if (ctx.state === "running" && !parked) return scheduleTone(prepared)
+  // A cue already waiting for output wins; two would land as a chord.
+  if (pendingCue) return false
+  pendingCue = {
+    prepared,
+    timer: setTimeout(onCueStartTimeout, CUE_START_TIMEOUT_MS),
+  }
+  void wake(ctx).then(flushPendingCue, () => {})
+  return true
+}
+
+/** Play the waiting cue if its output has started. */
+function flushPendingCue(): void {
+  const cue = pendingCue
+  if (!cue || parked || cue.prepared.ctx.state !== "running") return
+  pendingCue = null
+  clearTimeout(cue.timer)
+  scheduleTone(cue.prepared)
+}
+
+function dropPendingCue(): void {
+  if (!pendingCue) return
+  clearTimeout(pendingCue.timer)
+  pendingCue = null
+}
+
+/**
+ * The waiting cue's output didn't start in time. Drop the cue — a late chime
+ * would belong to nothing — and park again so a resume that lands later can't
+ * leave output open. If output still isn't running, resuming evidently needs a
+ * fresh gesture after all: stop trying from events and let the next click
+ * unlock it (that handler parks it again at once).
+ */
+function onCueStartTimeout(): void {
+  pendingCue = null
+  if (context && context.state !== "running") {
+    unlocked = false
+    armUnlockOnGesture()
+  }
+  parkIfIdle()
+}
+
+/**
  * Play a tone from a user gesture — the Settings preview buttons.
  *
- * Unlike an event cue this may wait on `resume()`: the click that got us here
- * is what allows output to open, so the promise lands within a frame or two.
- * Returns false only when there is nothing to play (no Web Audio, `none`, or
- * zero volume).
+ * Unlike an event cue this may start a context that was never unlocked: the
+ * click that got us here is what allows output to open, so the resume lands
+ * within a frame or two. Returns false only when there is nothing to play (no
+ * Web Audio, `none`, or zero volume).
  */
 export function previewTone(tone: SoundToneId, volume: number): boolean {
   const prepared = prepareTone(tone, volume)
   if (!prepared) return false
-  if (prepared.ctx.state === "running") return scheduleTone(prepared)
-
-  // Freshly created, or suspended by a previous block. Keep listening in case
-  // this gesture doesn't count, and play as soon as output opens.
-  armUnlockOnGesture()
-  void prepared.ctx.resume().then(
-    () => {
-      if (prepared.ctx.state === "running") scheduleTone(prepared)
-    },
-    () => {}
-  )
+  // Keep listening in case the engine doesn't count this gesture.
+  if (!unlocked) armUnlockOnGesture()
+  startCue(prepared)
   return true
 }
 
@@ -404,17 +591,16 @@ export function playEventSound(envelope: EventEnvelope): boolean {
   const prepared = prepareTone(tone, settings.volume)
   if (!prepared) return false
 
-  // Output is still closed (autoplay policy, or the engine suspended us in the
-  // background). Scheduling now would queue a cue against a frozen clock that
-  // fires on the user's next click — long after the turn it belongs to. Wait
-  // for a gesture instead, and report "not played" so no cooldown is spent on
-  // a sound nobody heard.
-  if (prepared.ctx.state !== "running") {
+  // Output has not been unlocked yet (autoplay policy). Resuming now would
+  // leave a cue pending against a frozen clock that fires on the user's next
+  // click — long after the turn it belongs to. Wait for a gesture instead, and
+  // report "not played" so no cooldown is spent on a sound nobody heard.
+  if (!unlocked) {
     armUnlockOnGesture()
     return false
   }
 
-  if (!scheduleTone(prepared)) return false
+  if (!startCue(prepared)) return false
   lastPlayedAt.set(eventId, now)
   lastAnyPlayedAt = now
   return true
@@ -430,20 +616,32 @@ export function playCriticalAlertSound(): boolean {
   if (suppressDepth > 0) return false
   const prepared = prepareTone("alert", getNotificationSoundPrefs().volume)
   if (!prepared) return false
-  if (prepared.ctx.state !== "running") {
+  if (!unlocked) {
     armUnlockOnGesture()
     return false
   }
-  return scheduleTone(prepared)
+  return startCue(prepared)
 }
 
-/** Test seam: drop the cached preferences and the cooldown history. */
+/** Test seam: drop the cached preferences, the cooldown history and output. */
 export function resetNotificationSoundStateForTests(): void {
   resetNotificationSoundPrefsCacheForTests()
   lastPlayedAt.clear()
   lastAnyPlayedAt = 0
   suppressDepth = 0
   disarmUnlock()
+  dropPendingCue()
+  clearParkTimer()
   scheduledNotes.clear()
   context = null
+  unlocked = false
+  parked = false
+  parking = null
+  notesEndAt = 0
 }
+
+/** Test seam: the grace and start-timeout durations the player uses. */
+export const NOTIFICATION_SOUND_TIMINGS_FOR_TESTS = {
+  parkGraceMs: PARK_GRACE_MS,
+  cueStartTimeoutMs: CUE_START_TIMEOUT_MS,
+} as const
