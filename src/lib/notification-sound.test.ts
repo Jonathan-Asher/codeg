@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { EventEnvelope } from "./types"
 import {
+  NOTIFICATION_SOUND_TIMINGS_FOR_TESTS,
+  playCriticalAlertSound,
   playEventSound,
   previewTone,
   primeNotificationSoundOutput,
@@ -42,9 +44,19 @@ class FakeAudioParam {
 let audioState: "running" | "suspended" = "running"
 /** When true, `resume()` rejects and leaves output closed. */
 let resumeRejects = false
+/**
+ * When true, `resume()` neither opens output nor settles until the test calls
+ * `releaseHungResume` — a device that is slow (or refuses) to start.
+ */
+let resumeHangs = false
+let releaseHungResume: (() => void) | null = null
+let resumeCalls = 0
+let suspendCalls = 0
 let contextsCreated = 0
 /** Notes started and not yet stopped — a cue still audible, in other words. */
 let liveOscillators = 0
+/** The same notes, in start order, so a test can let them play out. */
+let liveNotes: Array<{ end(): void }> = []
 let stateListeners: Array<() => void> = []
 
 /** The fake audio clock, frozen — nothing here needs time to advance. */
@@ -64,7 +76,21 @@ class FakeAudioContext {
   }
   createOscillator() {
     let live = false
-    return {
+    const finish = () => {
+      live = false
+      liveOscillators -= 1
+      liveNotes = liveNotes.filter((n) => n !== handle)
+    }
+    // `endNotes` plays a note out: it ends and fires `onended`, as a real
+    // engine does once the scheduled stop time passes.
+    const handle = {
+      end: () => {
+        if (!live) return
+        finish()
+        oscillator.onended?.()
+      },
+    }
+    const oscillator = {
       type: "sine",
       frequency: { value: 0 },
       onended: null as (() => void) | null,
@@ -74,18 +100,20 @@ class FakeAudioContext {
         startedOscillators += 1
         liveOscillators += 1
         live = true
+        liveNotes.push(handle)
       },
       // Mirrors the real contract: `stop(when)` with a future time only
       // *schedules* the end, so the note stays audible until then. A bare
       // `stop()` — what cancellation uses — ends it now. The fake clock never
-      // advances past FAKE_CURRENT_TIME, so a scheduled end never arrives.
+      // advances past FAKE_CURRENT_TIME, so a scheduled end only arrives when
+      // a test calls `endNotes`.
       stop: (when?: number) => {
         if (!live) return
         if (when !== undefined && when > FAKE_CURRENT_TIME) return
-        live = false
-        liveOscillators -= 1
+        finish()
       },
     }
+    return oscillator
   }
   createGain() {
     return {
@@ -95,11 +123,34 @@ class FakeAudioContext {
     }
   }
   resume() {
+    resumeCalls += 1
     if (resumeRejects) return Promise.reject(new Error("blocked"))
+    if (resumeHangs) {
+      return new Promise<void>((resolve) => {
+        releaseHungResume = () => {
+          releaseHungResume = null
+          setOutputState("running")
+          resolve()
+        }
+      })
+    }
     setOutputState("running")
     return Promise.resolve()
   }
+  suspend() {
+    suspendCalls += 1
+    setOutputState("suspended")
+    return Promise.resolve()
+  }
 }
+
+/** Let the first `count` live notes play out (all of them by default). */
+function endNotes(count = Infinity) {
+  for (const note of liveNotes.slice(0, count)) note.end()
+}
+
+const { parkGraceMs: PARK_GRACE_MS, cueStartTimeoutMs: CUE_START_TIMEOUT_MS } =
+  NOTIFICATION_SOUND_TIMINGS_FOR_TESTS
 
 /** Flip the engine's output state and notify, the way a real context does. */
 function setOutputState(next: "running" | "suspended") {
@@ -187,25 +238,33 @@ describe("soundEventIdForEnvelope", () => {
   })
 })
 
-describe("playEventSound", () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date("2026-08-08T10:00:00Z"))
-    localStorage.clear()
-    startedOscillators = 0
-    liveOscillators = 0
-    contextsCreated = 0
-    stateListeners = []
-    audioState = "running"
-    resumeRejects = false
-    installAudioStub()
-    resetNotificationSoundStateForTests()
-  })
+function setUpAudio() {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date("2026-08-08T10:00:00Z"))
+  localStorage.clear()
+  startedOscillators = 0
+  liveOscillators = 0
+  liveNotes = []
+  contextsCreated = 0
+  resumeCalls = 0
+  suspendCalls = 0
+  stateListeners = []
+  audioState = "running"
+  resumeRejects = false
+  resumeHangs = false
+  releaseHungResume = null
+  installAudioStub()
+  resetNotificationSoundStateForTests()
+}
 
-  afterEach(() => {
-    vi.useRealTimers()
-    resetNotificationSoundStateForTests()
-  })
+function tearDownAudio() {
+  vi.useRealTimers()
+  resetNotificationSoundStateForTests()
+}
+
+describe("playEventSound", () => {
+  beforeEach(setUpAudio)
+  afterEach(tearDownAudio)
 
   it("stays silent while the master switch is off", () => {
     saveNotificationSoundPrefs(DEFAULT_NOTIFICATION_SOUND_PREFS)
@@ -299,8 +358,8 @@ describe("playEventSound", () => {
     // No cooldown was spent on the cue nobody heard, so the next event after
     // the unlock rings rather than being swallowed as a "repeat".
     await userGesture()
-    expect(audioState).toBe("running")
     expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
     expect(startedOscillators).toBeGreaterThan(0)
   })
 
@@ -313,9 +372,10 @@ describe("playEventSound", () => {
 
     await userGesture()
     expect(contextsCreated).toBe(1)
-    expect(audioState).toBe("running")
+    expect(resumeCalls).toBe(1)
 
     expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
     expect(startedOscillators).toBeGreaterThan(0)
     teardown()
   })
@@ -334,8 +394,9 @@ describe("playEventSound", () => {
 
     resumeRejects = false
     await userGesture()
-    expect(audioState).toBe("running")
     expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(startedOscillators).toBeGreaterThan(0)
     teardown()
   })
 
@@ -367,20 +428,18 @@ describe("playEventSound", () => {
     expect(liveOscillators).toBe(0)
   })
 
-  it("re-arms the unlock the moment output closes, not at the next event", async () => {
-    // Backgrounding is exactly when the cue matters, so returning to the
-    // window must reopen output on its own — waiting for an event to notice
-    // would spend that event discovering the problem.
+  it("reopens output for the next cue after the engine closed it", async () => {
+    // A call or system sleep takes output away mid-session. The context was
+    // unlocked once, so the next cue resumes it without waiting for a click.
     configure({})
     expect(playEventSound(TURN_COMPLETE)).toBe(true)
 
     setOutputState("suspended")
-    await userGesture()
-    expect(audioState).toBe("running")
-
     vi.advanceTimersByTime(2000)
     startedOscillators = 0
     expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(audioState).toBe("running")
     expect(startedOscillators).toBeGreaterThan(0)
   })
 
@@ -407,5 +466,208 @@ describe("playEventSound", () => {
     })
     vi.advanceTimersByTime(5000)
     expect(playEventSound(TURN_COMPLETE)).toBe(false)
+  })
+})
+
+// ── Parking ──
+// A running context plays silence non-stop, and on macOS that stream pins the
+// speakers to a tiny IO buffer: they crackle, coreaudiod stays busy and the
+// machine can't idle-sleep. Output must be open only while a cue plays.
+
+describe("audio output parking", () => {
+  beforeEach(setUpAudio)
+  afterEach(tearDownAudio)
+
+  /** A workspace window whose output an ordinary first click unlocked. */
+  async function unlockedWorkspace() {
+    audioState = "suspended"
+    configure({})
+    const teardown = primeNotificationSoundOutput()
+    await userGesture()
+    return teardown
+  }
+
+  it("parks output right after the first gesture unlocks it", async () => {
+    const teardown = await unlockedWorkspace()
+
+    expect(resumeCalls).toBe(1)
+    expect(suspendCalls).toBe(1)
+    expect(audioState).toBe("suspended")
+    // Nothing reopens it while there is nothing to play.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(audioState).toBe("suspended")
+    teardown()
+  })
+
+  it("reopens parked output for a cue, plays it, then parks again", async () => {
+    const teardown = await unlockedWorkspace()
+
+    expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    // Reopened without a fresh gesture: the first unlock carries over.
+    expect(resumeCalls).toBe(2)
+    expect(audioState).toBe("running")
+    expect(liveOscillators).toBe(2)
+
+    // Parked a short grace period after the last note ends, not before.
+    endNotes()
+    await vi.advanceTimersByTimeAsync(PARK_GRACE_MS - 1)
+    expect(audioState).toBe("running")
+    await vi.advanceTimersByTimeAsync(1)
+    expect(audioState).toBe("suspended")
+    teardown()
+  })
+
+  it("keeps output open while an overlapping cue still plays", async () => {
+    const teardown = await unlockedWorkspace()
+
+    // `alert`: three pulses over ~0.44 s.
+    expect(playEventSound(PERMISSION)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(liveOscillators).toBe(3)
+
+    // A different event lands while the last pulse still sounds; it shares
+    // the open output instead of starting it again.
+    await vi.advanceTimersByTimeAsync(300)
+    expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    expect(liveOscillators).toBe(5)
+    expect(resumeCalls).toBe(2)
+
+    // The alert finishes first: the chime must not be cut off.
+    endNotes(3)
+    await vi.advanceTimersByTimeAsync(PARK_GRACE_MS)
+    expect(audioState).toBe("running")
+    expect(liveOscillators).toBe(2)
+
+    endNotes()
+    await vi.advanceTimersByTimeAsync(PARK_GRACE_MS)
+    expect(audioState).toBe("suspended")
+    teardown()
+  })
+
+  it("drops a cue whose output won't start in time instead of playing it late", async () => {
+    const teardown = await unlockedWorkspace()
+    resumeHangs = true
+
+    expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(CUE_START_TIMEOUT_MS)
+    expect(startedOscillators).toBe(0)
+
+    // The device finally starts. The stale chime stays dropped, and output
+    // does not stay open for it either.
+    releaseHungResume?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(startedOscillators).toBe(0)
+    await vi.advanceTimersByTimeAsync(PARK_GRACE_MS)
+    expect(audioState).toBe("suspended")
+    teardown()
+  })
+
+  it("asks for a fresh gesture when parked output won't reopen by itself", async () => {
+    const teardown = await unlockedWorkspace()
+    resumeRejects = true
+
+    expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(CUE_START_TIMEOUT_MS)
+    expect(startedOscillators).toBe(0)
+
+    // Until a click unlocks it again, events don't keep poking `resume()`.
+    vi.advanceTimersByTime(2000)
+    const calls = resumeCalls
+    expect(playEventSound(TURN_COMPLETE)).toBe(false)
+    expect(resumeCalls).toBe(calls)
+
+    // The click unlocks and parks it again; the next cue plays.
+    resumeRejects = false
+    await userGesture()
+    expect(audioState).toBe("suspended")
+    expect(playEventSound(PERMISSION)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(startedOscillators).toBeGreaterThan(0)
+    teardown()
+  })
+
+  it("does not re-arm the gesture listeners after parking output itself", async () => {
+    const teardown = await unlockedWorkspace()
+    const addListener = vi.spyOn(window, "addEventListener")
+
+    // Clicks after the unlock leave the parked output alone…
+    await userGesture()
+    await userGesture()
+    expect(resumeCalls).toBe(1)
+    expect(audioState).toBe("suspended")
+
+    // …and so do clicks after a cue played and output was parked again.
+    expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    endNotes()
+    await vi.advanceTimersByTimeAsync(PARK_GRACE_MS)
+    expect(audioState).toBe("suspended")
+    await userGesture()
+    expect(resumeCalls).toBe(2)
+    expect(audioState).toBe("suspended")
+
+    const gestureTypes = ["pointerdown", "keydown", "touchstart"]
+    expect(
+      addListener.mock.calls.filter(([type]) => gestureTypes.includes(type))
+    ).toHaveLength(0)
+    addListener.mockRestore()
+    teardown()
+  })
+
+  it("parks output when sounds are switched off, and keeps it parked", async () => {
+    const teardown = await unlockedWorkspace()
+    expect(playEventSound(TURN_COMPLETE)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(audioState).toBe("running")
+
+    saveNotificationSoundPrefs({
+      ...DEFAULT_NOTIFICATION_SOUND_PREFS,
+      enabled: false,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(audioState).toBe("suspended")
+    expect(liveOscillators).toBe(0)
+
+    // Neither clicks nor time reopen it.
+    const calls = resumeCalls
+    await userGesture()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(resumeCalls).toBe(calls)
+    expect(audioState).toBe("suspended")
+    teardown()
+  })
+
+  it("still sounds a critical alert after event sounds are switched off", async () => {
+    // The critical-session alert shares the context and has its own switch,
+    // which is why switching event sounds off parks output instead of
+    // closing it: the unlock survives.
+    const teardown = await unlockedWorkspace()
+    saveNotificationSoundPrefs({
+      ...DEFAULT_NOTIFICATION_SOUND_PREFS,
+      enabled: false,
+    })
+
+    expect(playCriticalAlertSound()).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(liveOscillators).toBe(3)
+    endNotes()
+    await vi.advanceTimersByTimeAsync(PARK_GRACE_MS)
+    expect(audioState).toBe("suspended")
+    teardown()
+  })
+
+  it("parks output again after a Settings preview plays", async () => {
+    audioState = "suspended"
+    configure({})
+
+    expect(previewTone("ding", 0.6)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(audioState).toBe("running")
+    expect(liveOscillators).toBe(2)
+
+    endNotes()
+    await vi.advanceTimersByTimeAsync(PARK_GRACE_MS)
+    expect(audioState).toBe("suspended")
   })
 })
