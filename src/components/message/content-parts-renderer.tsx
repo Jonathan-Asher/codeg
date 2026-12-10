@@ -39,6 +39,7 @@ import { PlanMarkdownCard } from "./plan-mode-card"
 import { ProviderErrorNotice } from "./provider-error-notice"
 import { TurnErrorPart } from "./turn-error-part"
 import { AutoModeBlockPart } from "./auto-mode-block-part"
+import { findTextId } from "./find-in-chat"
 import { detectProviderError } from "@/lib/provider-errors"
 
 /**
@@ -65,14 +66,25 @@ const TextPart = memo(function TextPart({
   /** The prose the agent is writing right now: its words fade in. */
   live?: boolean
 }) {
+  // Which part of its turn this block draws, for find in chat: the fold, the
+  // timeline and the answer each draw a slice of the turn, so where a block
+  // sits does not say.
+  const findId = useMemo(() => findTextId(text), [text])
   if (isUser) {
     return (
-      <div className="break-words text-sm">
+      <div className="break-words text-sm" data-find-text={findId}>
         <PlainTextWithBadges text={text} />
       </div>
     )
   }
-  return <AssistantText text={text} isStreaming={isStreaming} live={live} />
+  return (
+    <AssistantText
+      text={text}
+      isStreaming={isStreaming}
+      live={live}
+      findId={findId}
+    />
+  )
 })
 
 /**
@@ -87,10 +99,13 @@ function AssistantText({
   text,
   isStreaming,
   live,
+  findId,
 }: {
   text: string
   isStreaming: boolean
   live: boolean
+  /** `data-find-text` for the block that holds all of it. */
+  findId: string
 }) {
   const segments = useMemo(
     () => (hasCodexVisualizeRef(text) ? splitCodexVisualizeRefs(text) : null),
@@ -106,10 +121,17 @@ function AssistantText({
 
   const hasInline = segments?.some((s) => s.kind === "visualize") ?? false
   if (!hasInline && mentions.length === 0) {
-    return <MarkdownText text={text} isStreaming={isStreaming} live={live} />
+    return (
+      <MarkdownText
+        text={text}
+        isStreaming={isStreaming}
+        live={live}
+        findId={findId}
+      />
+    )
   }
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" data-find-text={findId}>
       {hasInline && segments ? (
         segments.map((segment, index) =>
           segment.kind === "visualize" ? (
@@ -180,10 +202,13 @@ function MarkdownText({
   text,
   isStreaming,
   live = false,
+  findId,
 }: {
   text: string
   isStreaming: boolean
   live?: boolean
+  /** `data-find-text` when this block is a whole text part. */
+  findId?: string
 }) {
   const motion = useChatMotion()
   // A reply written in a background tab, or in a window the user is not in,
@@ -198,6 +223,7 @@ function MarkdownText({
     <div
       className='break-words text-sm prose prose-sm dark:prose-invert max-w-none [&_ul]:list-inside [&_ol]:list-inside [&_[data-streamdown="code-block-body"]]:max-h-96 [&_[data-streamdown="code-block-body"]]:overflow-auto'
       data-word-fade={armed ? "" : undefined}
+      data-find-text={findId}
     >
       {/* An assistant reply's own text: the one place a ```spec fence may
           render as a json-render card. */}

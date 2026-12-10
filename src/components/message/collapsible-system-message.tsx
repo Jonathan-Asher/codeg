@@ -49,6 +49,8 @@ export const CollapsibleSystemMessage = memo(function CollapsibleSystemMessage({
         ref={contentRef}
         id={contentId}
         data-testid="collapsible-system-message-content"
+        // Find in chat opens it for a match below the clamp.
+        data-find-clamp={clipped && isOverflowing ? "" : undefined}
         className={cn(
           "px-3 py-2.5 text-sm text-muted-foreground",
           clipped && "max-h-72 overflow-hidden",

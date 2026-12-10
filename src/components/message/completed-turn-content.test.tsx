@@ -705,6 +705,105 @@ describe("a run the reader opened", () => {
   })
 })
 
+describe("find in chat's match in a folded part", () => {
+  // A status line between two calls folds with them: find's match in it is
+  // not drawn until the fold that keeps it opens.
+  const statusTurn = (): AdaptedContentPart[] => [
+    bash("call-print", "orca-slicer --export final.3mf"),
+    { type: "text", text: "Re-slicing the PETG profile now." },
+    bash("call-check", "grep -c TYPE final.gcode"),
+    { type: "text", text: "The print takes 6 h 53 min." },
+  ]
+
+  it("opens the fold that keeps it, once per request", () => {
+    const parts = statusTurn()
+    const request = { part: 1 }
+    const { rerender } = renderWithIntl(
+      <CompletedTurnContent parts={parts} durationMs={9_000} completed />
+    )
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByText("Re-slicing the PETG profile now.")).toBeNull()
+
+    const withRequest = (findReveal: { part: number } | null) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <CompletedTurnContent
+          parts={parts}
+          durationMs={9_000}
+          completed
+          findReveal={findReveal}
+        />
+      </NextIntlClientProvider>
+    )
+    rerender(withRequest(request))
+    expect(toggle()).toHaveAttribute("aria-expanded", "true")
+    expect(
+      screen.getByText("Re-slicing the PETG profile now.")
+    ).toBeInTheDocument()
+
+    // Folded back by hand: the same request does not open it again.
+    fireEvent.click(toggle())
+    rerender(withRequest(request))
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    // The next jump to it does.
+    rerender(withRequest({ part: 1 }))
+    expect(toggle()).toHaveAttribute("aria-expanded", "true")
+  })
+
+  it("leaves the fold alone for a match in the answer", () => {
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={statusTurn()}
+        durationMs={9_000}
+        completed
+        findReveal={{ part: 3 }}
+      />
+    )
+    expect(toggle()).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByText("The print takes 6 h 53 min.")).toBeInTheDocument()
+  })
+
+  it("opens only the run that keeps it in a reply cut into runs", () => {
+    const parts: AdaptedContentPart[] = [
+      bash("call-r1", "ls out"),
+      { type: "text", text: "Two files need the change:\n\n- shell\n- rim" },
+      bash("call-r2", "sed -i s/a/b/ shell.py"),
+      { type: "text", text: "Checking the PETG estimate." },
+      bash("call-r3", "orca-slicer --info"),
+      { type: "text", text: "Both are updated." },
+    ]
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={parts}
+        durationMs={30_000}
+        completed
+        findReveal={{ part: 3 }}
+      />
+    )
+    const chips = toggles()
+    expect(chips.map((c) => c.getAttribute("aria-expanded"))).toEqual([
+      "false",
+      "true",
+    ])
+    expect(screen.getByText("Checking the PETG estimate.")).toBeInTheDocument()
+  })
+
+  it("asks the current round's owner to open it", () => {
+    const onRoundOpenChange = vi.fn()
+    renderWithIntl(
+      <CompletedTurnContent
+        parts={statusTurn()}
+        durationMs={9_000}
+        completed
+        currentRound
+        roundOpen={false}
+        onRoundOpenChange={onRoundOpenChange}
+        findReveal={{ part: 1 }}
+      />
+    )
+    expect(onRoundOpenChange).toHaveBeenCalledWith(true)
+  })
+})
+
 describe("CompletedTurnContent with nothing left to show", () => {
   // A reply that ends on its last tool call has no trailing answer, so
   // collapsing would leave an empty bubble under a lone header.

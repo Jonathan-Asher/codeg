@@ -184,9 +184,13 @@ import { SelectionActionBubble } from "@/components/message/selection-action-bub
 import type { MessageNavEntry } from "@/components/message/conversation-message-nav"
 import type { MessageScrollContextValue } from "@/components/message/message-scroll-context"
 import {
+  collectFindMatches,
   extractFindableText,
   FindInChatBar,
+  NO_FIND_RESULTS,
   useFindHighlights,
+  type FindRevealRequest,
+  type FindScroll,
 } from "@/components/message/find-in-chat"
 import {
   getPendingFindVersion,
@@ -1760,6 +1764,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   readAloudScope,
   previousUserGroup = null,
   checkKey,
+  findReveal = null,
 }: {
   group: ResolvedMessageGroup
   dimmed?: boolean
@@ -1793,6 +1798,8 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   /** The reply's key in the thread: a selection in it is checked as a
    *  sentence of it (10.3). */
   checkKey?: string
+  /** Find in chat's active match is in this turn: the part to draw. */
+  findReveal?: FindRevealRequest | null
 }) {
   // A message the user has just sent rises into the thread. Decided once, as
   // it mounts on its way (`dimmed`): the virtual list bringing a stored one
@@ -1871,6 +1878,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
               roundOpen={roundOpen}
               onRoundOpenChange={onRoundOpenChange}
               foldEpoch={foldEpoch}
+              findReveal={findReveal}
             />
           </MessageContent>
         )}
@@ -1941,6 +1949,34 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
     </div>
   )
 })
+
+/**
+ * A turn whose text the thread does not draw as words, so find leaves it out:
+ * a Retry or Continue marker standing for a user message, a wake divider for
+ * a system note (see `renderThreadItem` and `HistoricalMessageGroup`).
+ */
+function drawsNoFindableText(item: ThreadRenderItem): boolean {
+  if (item.kind !== "turn") return true
+  const { group } = item
+  if (group.role === "user") {
+    return (
+      isRetryNudge(extractFindableText(item)) ||
+      continuationVariant(group) !== null
+    )
+  }
+  if (group.role === "system") return agentWakeFromParts(group.parts) !== null
+  return false
+}
+
+/** The band (rem) the find bar covers at the top of the transcript: a match
+ *  under it is not in view. */
+const FIND_BAR_ROOM_REM = 3.5
+
+function rootFontSize(): number {
+  return (
+    Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  )
+}
 
 /** The owner's message, as it reads (its composer escaping undone). */
 function askedTextOf(group: ResolvedMessageGroup): string | null {
@@ -2517,6 +2553,9 @@ export function MessageListView({
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState("")
   const [findHit, setFindHit] = useState(0)
+  // Bumped by every next / previous: a jump to the match the bar already
+  // points at (the only one) brings it back into view all the same.
+  const [findJump, setFindJump] = useState(0)
 
   // Cross-conversation search → find-in-chat handoff: a ⌘K hit leaves a
   // pending query for its conversation; this transcript takes it once its
@@ -2561,29 +2600,17 @@ export function MessageListView({
     setFindHit(0)
   }
 
-  const findMatches = useMemo(() => {
-    const q = findQuery.trim().toLowerCase()
-    if (!findOpen || q.length === 0) {
-      return [] as { threadIndex: number; key: string; occInRow: number }[]
-    }
-    const out: { threadIndex: number; key: string; occInRow: number }[] = []
-    // Occurrence-level granularity: one row can hold several hits. The cap
-    // keeps a pathological query ("e") over a huge window bounded.
-    const MAX_MATCHES = 500
-    for (let i = 0; i < threadItems.length && out.length < MAX_MATCHES; i++) {
-      const item = threadItems[i]
-      if (item.kind !== "turn") continue
-      const hay = extractFindableText(item).toLowerCase()
-      let pos = hay.indexOf(q)
-      let occInRow = 0
-      while (pos !== -1 && out.length < MAX_MATCHES) {
-        occInRow++
-        out.push({ threadIndex: i, key: item.key, occInRow })
-        pos = hay.indexOf(q, pos + q.length)
-      }
-    }
-    return out
-  }, [findOpen, findQuery, threadItems])
+  // Occurrence-level granularity, part by part: one row can hold several
+  // hits, and each names the text part (the rendered block) it sits in.
+  const { matches: findMatches, rows: findRows } = useMemo(
+    () =>
+      findOpen
+        ? collectFindMatches(threadItems, findQuery, {
+            hidden: drawsNoFindableText,
+          })
+        : NO_FIND_RESULTS,
+    [findOpen, findQuery, threadItems]
+  )
 
   const findMatchCount = findMatches.length
   const activeFindHit =
@@ -2591,13 +2618,27 @@ export function MessageListView({
       ? findMatches[Math.min(findHit, findMatchCount - 1)]
       : null
   const activeFindThreadIndex = activeFindHit?.threadIndex ?? null
-
-  // Find-match keys (rows that hold ≥1 hit) — input for the DOM highlighter.
-  const findMatchKeys = useMemo(() => {
-    const keys = new Set<string>()
-    for (const m of findMatches) keys.add(m.key)
-    return keys
-  }, [findMatches])
+  // One per jump: a new query, next, previous — not a list recomputed as a
+  // reply streams, which leaves the match the bar points at where it is.
+  const findRevealToken = activeFindHit
+    ? [
+        findQuery,
+        findJump,
+        activeFindHit.key,
+        activeFindHit.part,
+        activeFindHit.occ,
+      ].join("\u0000")
+    : null
+  const activeFindPart = activeFindHit?.part ?? -1
+  // What the active row is asked to draw for the jump: a fold it keeps the
+  // matched text in opens (see `CompletedTurnContent`).
+  const findReveal = useMemo<FindRevealRequest | null>(
+    () =>
+      findRevealToken === null || activeFindPart < 0
+        ? null
+        : { part: activeFindPart },
+    [findRevealToken, activeFindPart]
+  )
 
   // Scoped to the active transcript so background tabs never steal the
   // shortcut. Declines inside terminal regions, where ⌘F may belong to the
@@ -2624,14 +2665,27 @@ export function MessageListView({
     return () => document.removeEventListener("keydown", onKeyDown)
   }, [isActive, findOpen])
 
-  // Jump the virtualizer to the current hit; re-runs when the hit moves
-  // (next/prev) or a new query recomputes the match list.
-  useEffect(() => {
-    if (!findOpen || activeFindThreadIndex == null) return
-    scrollApiRef.current?.scrollToIndex(activeFindThreadIndex, {
-      align: "center",
-    })
-  }, [findOpen, activeFindThreadIndex])
+  // How find moves the transcript to its match (`useFindHighlights`): to the
+  // row while the list has not drawn it, then to the match itself.
+  const findScroll = useMemo<FindScroll>(
+    () => ({
+      toRow: () => {
+        if (activeFindThreadIndex == null) return
+        scrollApiRef.current?.scrollToIndex(activeFindThreadIndex, {
+          align: "center",
+        })
+      },
+      center: (rect) => {
+        scrollApiRef.current?.centerRect(rect, {
+          ifHidden: true,
+          // The find bar floats over the top of the transcript.
+          topRoom: FIND_BAR_ROOM_REM * rootFontSize(),
+        })
+      },
+      by: (px) => scrollApiRef.current?.scrollBy(px),
+    }),
+    [activeFindThreadIndex]
+  )
 
   // Lifted scroll handle — shared by find-in-chat above, the Running panel's
   // jump to a card and the message navigator in the Session Details side panel
@@ -2787,6 +2841,7 @@ export function MessageListView({
               ? userTurnHeader(item.group)
               : null
           const isFindHit = findOpen && activeFindHit?.key === item.key
+          const rowFindReveal = isFindHit ? findReveal : null
           // A Retry instruction the chat sent on the user's behalf: shown as a
           // slim marker, not as a second user message (see `lib/retry-nudge`).
           const isRetryMarker =
@@ -3037,6 +3092,7 @@ export function MessageListView({
                   readAloudScope={readAloudScope}
                   previousUserGroup={item.previousUserGroup}
                   checkKey={item.key}
+                  findReveal={rowFindReveal}
                 />
               )}
               {canRetry && (
@@ -3105,6 +3161,7 @@ export function MessageListView({
       forkNamesLiveReplies,
       findOpen,
       activeFindHit?.key,
+      findReveal,
       onRetryTurn,
       onContinueAfterOutputLimit,
       connStatus,
@@ -3304,9 +3361,10 @@ export function MessageListView({
   useFindHighlights(selectionBoxRef, {
     enabled: findOpen,
     query: findQuery,
-    matchKeys: findMatchKeys,
-    activeKey: activeFindHit?.key ?? null,
-    activeOccInRow: activeFindHit?.occInRow ?? 1,
+    rows: findRows,
+    active: activeFindHit,
+    revealToken: findRevealToken,
+    scroll: findScroll,
   })
 
   // The loaded user messages: how many, and where each renders. Cheap — no
@@ -3774,15 +3832,20 @@ export function MessageListView({
               index={activeFindHit ? Math.min(findHit, findMatchCount - 1) : 0}
               onNext={
                 findMatchCount > 0
-                  ? () => setFindHit((h) => (h + 1) % findMatchCount)
+                  ? () => {
+                      setFindHit((h) => (h + 1) % findMatchCount)
+                      setFindJump((n) => n + 1)
+                    }
                   : () => {}
               }
               onPrev={
                 findMatchCount > 0
-                  ? () =>
+                  ? () => {
                       setFindHit(
                         (h) => (h - 1 + findMatchCount) % findMatchCount
                       )
+                      setFindJump((n) => n + 1)
+                    }
                   : () => {}
               }
               onClose={findClose}

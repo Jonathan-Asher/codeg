@@ -34,6 +34,8 @@ export const CollapsibleUserMessage = memo(function CollapsibleUserMessage({
         ref={contentRef}
         id={contentId}
         data-testid="collapsible-user-message-content"
+        // Find in chat opens it for a match below the clamp.
+        data-find-clamp={clipped && isOverflowing ? "" : undefined}
         className={cn(
           "min-w-0",
           clipped && "max-h-60 overflow-hidden",

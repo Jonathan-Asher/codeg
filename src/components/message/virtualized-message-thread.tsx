@@ -339,9 +339,45 @@ function VirtualizedMessageThreadImpl<T>({
     },
     [scrollRef, stopScroll]
   )
+  // By virtua's own scroll, not the port's: a jump to a row still settling
+  // (`scrollToIndex` re-aims as rows above it are measured) is cancelled by
+  // it rather than pulling the view back to the row.
+  const scrollBy = useCallback<MessageScrollContextValue["scrollBy"]>(
+    (px) => {
+      if (px === 0) return
+      if (px < 0) stopScroll()
+      const handle = virtualizerHandleRef.current
+      if (handle) {
+        handle.scrollBy(px)
+      } else if (scrollRef.current) {
+        scrollRef.current.scrollTop += px
+      }
+    },
+    [scrollRef, stopScroll]
+  )
+  const centerRect = useCallback<MessageScrollContextValue["centerRect"]>(
+    (rect, { ifHidden = false, topRoom = 0 } = {}) => {
+      const port = scrollRef.current
+      if (!port) return 0
+      const view = port.getBoundingClientRect()
+      if (
+        ifHidden &&
+        rect.top >= view.top + topRoom &&
+        rect.bottom <= view.bottom
+      ) {
+        return 0
+      }
+      // Mid-view of what shows below the band kept clear.
+      const middle = view.top + topRoom + (view.height - topRoom) / 2
+      const px = Math.round(rect.top + rect.height / 2 - middle)
+      scrollBy(px)
+      return px
+    },
+    [scrollRef, scrollBy]
+  )
   const scrollContextValue = useMemo<MessageScrollContextValue>(
-    () => ({ scrollToIndex, revealFromAbove }),
-    [scrollToIndex, revealFromAbove]
+    () => ({ scrollToIndex, revealFromAbove, centerRect, scrollBy }),
+    [scrollToIndex, revealFromAbove, centerRect, scrollBy]
   )
 
   // Mirror the (stable) scroll handle into the caller-owned ref so a sibling

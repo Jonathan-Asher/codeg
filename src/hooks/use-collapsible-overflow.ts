@@ -6,6 +6,12 @@ import { useEffect, useId, useRef, useState } from "react"
  *  than by identity; past this many the oldest is forgotten. */
 const MAX_REMEMBERED_VALUES = 512
 
+/**
+ * Dispatched on a clamped block (one carrying `data-find-clamp`) to ask it to
+ * show all of itself: find in chat, whose active match is below the clamp.
+ */
+export const FIND_REVEAL_EVENT = "codeg:find-reveal"
+
 const rememberedByIdentity = new WeakMap<object, boolean>()
 const rememberedByValue = new Map<unknown, boolean>()
 
@@ -85,6 +91,16 @@ export function useCollapsibleOverflow<T extends HTMLElement>(
     observer.observe(el)
     return () => observer.disconnect()
   }, [contentKey, expanded])
+
+  // Something inside the clamp has to be seen (see `FIND_REVEAL_EVENT`): open
+  // it, as its own toggle would.
+  useEffect(() => {
+    const el = contentRef.current
+    if (!el || expanded) return
+    const reveal = () => setExpanded(true)
+    el.addEventListener(FIND_REVEAL_EVENT, reveal)
+    return () => el.removeEventListener(FIND_REVEAL_EVENT, reveal)
+  }, [expanded])
 
   return {
     contentRef,

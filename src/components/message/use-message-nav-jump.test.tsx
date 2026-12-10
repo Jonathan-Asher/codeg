@@ -47,7 +47,12 @@ function setup(
 ) {
   const scrollToIndex = vi.fn()
   const scrollApiRef = {
-    current: { scrollToIndex, revealFromAbove: vi.fn() },
+    current: {
+      scrollToIndex,
+      revealFromAbove: vi.fn(),
+      centerRect: vi.fn(),
+      scrollBy: vi.fn(),
+    },
   } as RefObject<MessageScrollContextValue | null>
   const hook = renderHook(
     (props: Props) =>
