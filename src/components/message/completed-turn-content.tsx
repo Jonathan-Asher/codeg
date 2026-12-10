@@ -3,6 +3,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useReducer,
@@ -35,6 +36,7 @@ import { useFoldBack } from "./activity/fold-back"
 import { WorkingMark } from "./activity/rail-icon"
 import type { ActivityFoot } from "./activity/timeline-foot"
 import type { ActivityModel } from "@/lib/activity/types"
+import type { FindRevealRequest } from "./find-in-chat"
 import { HookFeedbackMarker } from "./hook-feedback-marker"
 import { ReplyMotion } from "./reply-motion"
 
@@ -373,6 +375,9 @@ function withinReply(
 
 type RevealRef = RefObject<((stepKey: string) => boolean) | null>
 
+/** Find requests a reply has answered: each once, however often it mounts. */
+const handledFindReveals = new WeakSet<FindRevealRequest>()
+
 export const CompletedTurnContent = memo(function CompletedTurnContent({
   parts,
   durationMs,
@@ -382,6 +387,7 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
   onRoundOpenChange,
   foldEpoch = 0,
   pending = false,
+  findReveal = null,
 }: {
   parts: AdaptedContentPart[]
   durationMs?: number | null
@@ -400,6 +406,8 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
    *  reply will draw them, so it takes over without a jump (see
    *  `ReplyMotion`'s handoff). */
   pending?: boolean
+  /** Find in chat's active match is in this reply: the part to draw. */
+  findReveal?: FindRevealRequest | null
 }) {
   const tElapsed = useTranslations("Folder.chat.liveTurnStats")
   const split = useMemo(
@@ -749,6 +757,44 @@ export const CompletedTurnContent = memo(function CompletedTurnContent({
     foldBack,
     setRunOpen,
   ])
+  // Find in chat's active match is in a part this reply folds away (a status
+  // line between calls folds with them): open the fold that holds it, as its
+  // chip would — so it is the reader's fold choice from then on, which the
+  // next send folds as any — and draw its row where a long timeline draws a
+  // stretch at a time. Once per request (see `FindRevealRequest`): it runs
+  // after every render, reading that render's folds, and the request set
+  // keeps it to one go.
+  useEffect(() => {
+    if (!findReveal || handledFindReveals.has(findReveal)) return
+    handledFindReveals.add(findReveal)
+    const target = parts[findReveal.part]
+    if (!target) return
+    const i = split.segments.findIndex((segment) =>
+      segment.progress.includes(target)
+    )
+    if (i < 0) return
+    if (perRun) {
+      if (runFoldable[i] && !runChoice(i)) setRunOpen(i, true)
+    } else if (!bodyOpen) {
+      handleOpenChange(true)
+    }
+    const model = segmentModels ? segmentModels[i] : activity
+    const note = model?.steps.find(
+      (step) =>
+        step.type === "note" &&
+        (step.part === target ||
+          (step.part.type === "text" &&
+            target.type === "text" &&
+            step.part.text === target.text))
+    )
+    if (!note) return
+    const reveal = segmentModels ? segmentReveals[i] : revealRef
+    // Drawn by the next frame, if the steps were folded.
+    requestAnimationFrame(() => {
+      reveal?.current?.(note.key)
+    })
+  })
+
   // Where each run's answer stood while the reply was written: on the rail,
   // as the note at its place in its stretch (`prose:<index>`), so it glides
   // off the rail into place as the reply settles.

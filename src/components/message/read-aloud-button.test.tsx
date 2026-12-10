@@ -32,7 +32,12 @@ function renderStats(ui: ReactNode) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <MessageScrollProvider
-        value={{ scrollToIndex: vi.fn(), revealFromAbove: vi.fn() }}
+        value={{
+          scrollToIndex: vi.fn(),
+          revealFromAbove: vi.fn(),
+          centerRect: vi.fn(),
+          scrollBy: vi.fn(),
+        }}
       >
         {ui}
       </MessageScrollProvider>

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { extractFindableText } from "./find-in-chat"
+import {
+  collectFindMatches,
+  extractFindableText,
+  findTextId,
+  MAX_FIND_MATCHES,
+} from "./find-in-chat"
 import type { ThreadRenderItem } from "./message-list-view"
 
 function turnItem(
@@ -48,5 +53,70 @@ describe("extractFindableText", () => {
   it("returns empty string for a turn with no text parts", () => {
     const item = turnItem([{ type: "tool-call", toolCallId: "t1" }])
     expect(extractFindableText(item)).toBe("")
+  })
+})
+
+describe("collectFindMatches", () => {
+  it("numbers each part's matches on their own and names the part", () => {
+    const user = turnItem(
+      [{ type: "text", text: "Is PETG ok for petg cups?" }],
+      "user"
+    )
+    const reply = turnItem([
+      { type: "text", text: "Checking the petg profile." },
+      { type: "tool-call", toolCallId: "t1", toolName: "bash", input: "petg" },
+      { type: "text", text: "PETG prints at 240 °C; petg is fine." },
+    ])
+    const { matches, rows } = collectFindMatches([user, reply], " petg ")
+    expect(
+      matches.map(({ threadIndex, part, occ }) => [threadIndex, part, occ])
+    ).toEqual([
+      [0, 0, 1],
+      [0, 0, 2],
+      [1, 0, 1],
+      [1, 2, 1],
+      [1, 2, 2],
+    ])
+    expect(matches[3]!.key).toBe(reply.key)
+    // The tool call's input is not prose: no part, no count.
+    expect(rows.get(reply.key)).toEqual([
+      { part: 0, id: findTextId("Checking the petg profile."), count: 1 },
+      {
+        part: 2,
+        id: findTextId("PETG prints at 240 °C; petg is fine."),
+        count: 2,
+      },
+    ])
+  })
+
+  it("leaves out text the thread draws as something else", () => {
+    const marker = turnItem([{ type: "text", text: "petg retry" }], "user")
+    const failed = turnItem([
+      { type: "text", text: "API Error: 529 Overloaded (petg)" },
+    ])
+    const { matches } = collectFindMatches([marker, failed], "petg", {
+      hidden: (item) => item === marker,
+    })
+    expect(matches).toEqual([])
+  })
+
+  it("stops counting at the cap", () => {
+    const item = turnItem([{ type: "text", text: "e".repeat(600) }])
+    const { matches, rows } = collectFindMatches([item], "e")
+    expect(matches).toHaveLength(MAX_FIND_MATCHES)
+    expect(rows.get(item.key)?.[0]?.count).toBe(MAX_FIND_MATCHES)
+  })
+
+  it("finds nothing for a blank query", () => {
+    const item = turnItem([{ type: "text", text: "anything" }])
+    expect(collectFindMatches([item], "  ").matches).toEqual([])
+  })
+})
+
+describe("findTextId", () => {
+  it("tells texts apart and gives the same text the same id", () => {
+    expect(findTextId("a petg cup")).toBe(findTextId("a petg cup"))
+    expect(findTextId("a petg cup")).not.toBe(findTextId("a PETG cup"))
+    expect(findTextId("")).not.toBe(findTextId(" "))
   })
 })

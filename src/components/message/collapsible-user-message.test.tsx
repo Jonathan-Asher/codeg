@@ -1,9 +1,10 @@
 import { type ReactElement } from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { CollapsibleUserMessage } from "./collapsible-user-message"
+import { FIND_REVEAL_EVENT } from "@/hooks/use-collapsible-overflow"
 import enMessages from "@/i18n/messages/en.json"
 import { mockClampLayout } from "@/test-layout"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
@@ -98,5 +99,21 @@ describe("CollapsibleUserMessage", () => {
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute("aria-expanded", "false")
     expect(toggle).toHaveTextContent("Show more")
+  })
+  it("opens for find in chat's match below the clamp", () => {
+    restoreMetrics = mockClampLayout(600, 240)
+
+    renderWithIntl(<CollapsibleUserMessage parts={TEXT_PART} />)
+
+    const content = screen.getByTestId("collapsible-user-message-content")
+    expect(content).toHaveAttribute("data-find-clamp")
+    act(() => {
+      content.dispatchEvent(new CustomEvent(FIND_REVEAL_EVENT))
+    })
+    expect(content).not.toHaveClass("max-h-60")
+    expect(content).not.toHaveAttribute("data-find-clamp")
+    expect(
+      screen.getByTestId("collapsible-user-message-toggle")
+    ).toHaveAttribute("aria-expanded", "true")
   })
 })

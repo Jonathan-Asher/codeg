@@ -7,6 +7,7 @@ const testState = vi.hoisted(() => ({
   scrollRef: { current: null as HTMLDivElement | null },
   stopScroll: vi.fn(),
   virtuaScrollToIndex: vi.fn(),
+  virtuaScrollBy: vi.fn(),
   // The virtua handle's geometry: where the view is, where each row starts.
   scrollOffset: 0,
   viewportSize: 500,
@@ -47,6 +48,7 @@ vi.mock("virtua", async () => {
       testState.keepMounted = keepMounted
       useImperativeHandle(ref, () => ({
         scrollToIndex: testState.virtuaScrollToIndex,
+        scrollBy: testState.virtuaScrollBy,
         getItemOffset: (index: number) => testState.itemOffset(index),
         findItemIndex: (offset: number) => testState.findItemIndex(offset),
         get scrollOffset() {
@@ -124,6 +126,7 @@ beforeEach(() => {
   testState.scrollRef.current = null
   testState.stopScroll.mockReset()
   testState.virtuaScrollToIndex.mockReset()
+  testState.virtuaScrollBy.mockReset()
   testState.scrollOffset = 0
   testState.viewportSize = 500
   testState.scrollSize = 5_000
@@ -236,6 +239,58 @@ describe("VirtualizedMessageThread revealFromAbove", () => {
     }
     expect(testState.stopScroll).not.toHaveBeenCalled()
     expect(port.scrollTop).toBe(4_000)
+  })
+})
+
+describe("VirtualizedMessageThread centerRect", () => {
+  function renderWithScrollApi() {
+    const scrollApiRef = {
+      current: null,
+    } as RefObject<MessageScrollContextValue | null>
+    render(
+      <VirtualizedMessageThread
+        items={[{ id: "a" }]}
+        getItemKey={(item) => item.id}
+        renderItem={() => null}
+        scrollApiRef={scrollApiRef}
+      />
+    )
+    // The view: 600px tall, from 100px down the window.
+    testState.scrollRef.current!.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 700, height: 600 }) as DOMRect
+    return scrollApiRef.current!
+  }
+  /** A match `top` px down the window, 20px tall. */
+  const match = (top: number) =>
+    ({ top, bottom: top + 20, height: 20 }) as DOMRect
+
+  it("centres a part below the view, by virtua's own scroll", () => {
+    const api = renderWithScrollApi()
+    // Its middle at 1,410; the view's at 400.
+    expect(api.centerRect(match(1_400))).toBe(1_010)
+    expect(testState.virtuaScrollBy).toHaveBeenCalledWith(1_010)
+    expect(testState.stopScroll).not.toHaveBeenCalled()
+  })
+
+  it("lets go of the stream it was following to centre a part above the view", () => {
+    const api = renderWithScrollApi()
+    expect(api.centerRect(match(-300))).toBe(-690)
+    expect(testState.stopScroll).toHaveBeenCalledTimes(1)
+    expect(testState.stopScroll.mock.invocationCallOrder[0]).toBeLessThan(
+      testState.virtuaScrollBy.mock.invocationCallOrder[0]
+    )
+  })
+
+  it("leaves a part in view where it is, unless the band kept clear hides it", () => {
+    const api = renderWithScrollApi()
+    expect(api.centerRect(match(500), { ifHidden: true })).toBe(0)
+    expect(testState.virtuaScrollBy).not.toHaveBeenCalled()
+    // Under the find bar's band: centred in the view below the band.
+    expect(api.centerRect(match(120), { ifHidden: true, topRoom: 56 })).toBe(
+      120 + 10 - (100 + 56 + (600 - 56) / 2)
+    )
+    // Past the bottom of the view.
+    expect(api.centerRect(match(690), { ifHidden: true })).toBe(300)
   })
 })
 
