@@ -20,10 +20,10 @@ use crate::acp::plan_approval::PendingPlanApprovalState;
 use crate::acp::question::PendingQuestionState;
 use crate::acp::types::{
     AcpEvent, AsyncTaskRecord, AttachPhase, AvailableCommandInfo, BackgroundOutstandingTask,
-    ConfigStaleKind, ConnectionStatus, EventEnvelope, GrokModelCatalog, GrokModelSpec,
-    PromptCapabilitiesInfo, PromptInputBlock, RemoteControlInfo, SessionConfigKindInfo,
-    SessionConfigOptionInfo, SessionFailureRecord, SessionModeStateInfo, ToolApprovalInfo,
-    ToolCallImageInfo,
+    ConfigRestoreInfo, ConfigStaleKind, ConnectionStatus, EventEnvelope, GrokModelCatalog,
+    GrokModelSpec, PromptCapabilitiesInfo, PromptInputBlock, RemoteControlInfo,
+    SessionConfigKindInfo, SessionConfigOptionInfo, SessionFailureRecord, SessionModeStateInfo,
+    ToolApprovalInfo, ToolCallImageInfo,
 };
 use crate::models::agent::AgentType;
 use crate::models::message::MessageRole;
@@ -1185,6 +1185,13 @@ pub struct SessionState {
     /// Which settings surface drifted, for the banner's wording. `Some` iff
     /// `config_stale`; reset to `None` when staleness clears.
     pub config_stale_kind: Option<ConfigStaleKind>,
+    /// Config values the conversation chose that the last attach could not
+    /// put back for a reason that may pass (see `acp::config_restore`). The
+    /// conversation's stored selection and a fork keep these values rather
+    /// than what the session runs meanwhile. Written only by
+    /// `AcpEvent::ConfigRestoreChanged`; carried on `to_snapshot()` so a
+    /// client attaching later shows the notice too.
+    pub config_restores: Vec<ConfigRestoreInfo>,
 
     /// Last live ACP session title we actually emitted on this connection.
     /// Used to skip identical `session_info_update.title` repeats (CodeBuddy
@@ -1456,6 +1463,7 @@ impl SessionState {
             last_stop_reason: None,
             config_stale: false,
             config_stale_kind: None,
+            config_restores: Vec::new(),
             last_native_title: None,
             held_wire_title: None,
             wire_title_wake: Arc::new(tokio::sync::Notify::new()),
@@ -1914,6 +1922,9 @@ impl SessionState {
             AcpEvent::SessionConfigStale { stale, kind } => {
                 self.config_stale = *stale;
                 self.config_stale_kind = if *stale { Some(*kind) } else { None };
+            }
+            AcpEvent::ConfigRestoreChanged { restores } => {
+                self.config_restores = restores.clone();
             }
             AcpEvent::PromptCapabilities {
                 prompt_capabilities,
@@ -3457,6 +3468,7 @@ impl SessionState {
             composer_mode_id: self.composer_mode_id.clone(),
             config_stale: self.config_stale,
             config_stale_kind: self.config_stale_kind,
+            config_restores: self.config_restores.clone(),
             last_error: self.last_error.clone(),
             last_stop_reason: self.last_stop_reason.clone(),
             session_failures: self.session_failures.values().cloned().collect(),
@@ -3751,6 +3763,11 @@ pub struct LiveSessionSnapshot {
     /// byte-identical with the pre-feature wire shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_stale_kind: Option<ConfigStaleKind>,
+    /// The session's pending config restores (see
+    /// `SessionState.config_restores`). Omitted when there are none, so the
+    /// common snapshot keeps its pre-feature wire shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_restores: Vec<ConfigRestoreInfo>,
     /// Most recent agent/runtime error for this live connection. Omitted when
     /// no error has occurred so older clients and common snapshots stay small.
     #[serde(default, skip_serializing_if = "Option::is_none")]

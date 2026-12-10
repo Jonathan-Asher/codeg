@@ -5473,6 +5473,15 @@
         "dismiss": "忽略",
         "applied": "已套用新設定"
       },
+      "configRestore": {
+        "model": "重新連線後未能切換回 {wanted}，目前的工作階段暫時使用 {actual}。",
+        "option": "重新連線後未能將{option}恢復為 {wanted}，目前的工作階段暫時使用 {actual}。",
+        "tryAgain": "重試",
+        "trying": "正在重試…",
+        "keep": "保留 {actual}",
+        "stillFailing": "仍無法切換到 {wanted}，請稍後再試。",
+        "unavailable": "目前的工作階段已中斷連線。"
+      },
       "sessionBusy": {
         "codex": "正在 ChatGPT 應用程式（或其他 Codex 用戶端）中開啟：請在那邊關閉。工作階段一空出來 codeg 就會連線。",
         "other": "正在另一個 {agent} 用戶端中開啟：請在那邊關閉。工作階段一空出來 codeg 就會連線。",

@@ -5473,6 +5473,15 @@
         "dismiss": "Dismiss",
         "applied": "New configuration applied"
       },
+      "configRestore": {
+        "model": "Couldn't switch back to {wanted} after reconnecting, so this session is on {actual} for now.",
+        "option": "Couldn't set {option} back to {wanted} after reconnecting, so this session uses {actual} for now.",
+        "tryAgain": "Try again",
+        "trying": "Trying…",
+        "keep": "Keep {actual}",
+        "stillFailing": "Still couldn't switch to {wanted}. Try again in a moment.",
+        "unavailable": "This session is no longer connected."
+      },
       "sessionBusy": {
         "codex": "Open in the ChatGPT app (or another Codex client): close it there. codeg connects as soon as it's free.",
         "other": "Open in another {agent} client: close it there. codeg connects as soon as it's free.",

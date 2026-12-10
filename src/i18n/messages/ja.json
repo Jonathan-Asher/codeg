@@ -5473,6 +5473,15 @@
         "dismiss": "閉じる",
         "applied": "新しい設定を適用しました"
       },
+      "configRestore": {
+        "model": "再接続後に {wanted} へ戻せなかったため、このセッションは現在 {actual} を使用しています。",
+        "option": "再接続後に{option}を {wanted} へ戻せなかったため、このセッションは現在 {actual} を使用しています。",
+        "tryAgain": "再試行",
+        "trying": "再試行中…",
+        "keep": "{actual} のままにする",
+        "stillFailing": "まだ {wanted} に切り替えられません。しばらくしてからもう一度お試しください。",
+        "unavailable": "このセッションは接続されていません。"
+      },
       "sessionBusy": {
         "codex": "ChatGPT アプリ（または別の Codex クライアント）で開かれています：そちらで閉じてください。空き次第 codeg が接続します。",
         "other": "別の {agent} クライアントで開かれています：そちらで閉じてください。空き次第 codeg が接続します。",

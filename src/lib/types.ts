@@ -7420,10 +7420,42 @@ export type AcpEvent =
       stale: boolean
       kind: ConfigStaleKind
     }
+  /**
+   * The session's pending config restores changed (see `ConfigRestoreInfo`).
+   * The whole list each time. Mirrored into `LiveSessionSnapshot`.
+   */
+  | {
+      type: "config_restore_changed"
+      restores: ConfigRestoreInfo[]
+    }
 
 /** Which settings surface drifted (mirror of Rust `ConfigStaleKind`), used to
  *  word the "restart to apply" banner. */
 export type ConfigStaleKind = "agent_config" | "model_provider"
+
+/**
+ * A config value the conversation chose that the backend could not put back
+ * when it reconnected the session, for a reason that may pass (the agent could
+ * not confirm the model with its API, a timeout). The session runs
+ * `actual_value` meanwhile; the conversation keeps `wanted_value` until it is
+ * restored, kept, or replaced by another pick. Mirror of the Rust
+ * `ConfigRestoreInfo`.
+ */
+export interface ConfigRestoreInfo {
+  config_id: string
+  /** The option's display name. */
+  option_name: string
+  /** The conversation's choice: raw value id and display label. */
+  wanted_value: string
+  wanted: string
+  /** What the session runs meanwhile: raw value id and display label. */
+  actual_value: string
+  actual: string
+  /** The backend still retries on its own: no notice yet. */
+  retrying: boolean
+  /** The agent's last refusal, in its own words. */
+  error?: string | null
+}
 
 /** A block of a broadcast user prompt (mirror of Rust `UserMessageBlock`).
  *  Narrower than the persisted `ContentBlock`: only what a viewer needs to
@@ -7886,6 +7918,8 @@ export interface LiveSessionSnapshot {
   config_stale?: boolean
   /** Which settings surface drifted; present only while `config_stale`. */
   config_stale_kind?: ConfigStaleKind | null
+  /** Pending config restores (see `ConfigRestoreInfo`). Absent when none. */
+  config_restores?: ConfigRestoreInfo[]
   /** Latest agent/runtime error recoverable after reconnect. */
   last_error?: SessionLastError | null
   /** How the last completed turn ended (`end_turn`, `max_tokens`, …). Absent

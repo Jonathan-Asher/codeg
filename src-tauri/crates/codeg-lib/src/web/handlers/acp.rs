@@ -688,6 +688,27 @@ pub async fn acp_set_config_option(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpResolveConfigRestoreParams {
+    pub connection_id: String,
+    pub config_id: String,
+    pub keep: bool,
+}
+
+/// See `commands::acp::acp_resolve_config_restore`.
+pub async fn acp_resolve_config_restore(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpResolveConfigRestoreParams>,
+) -> Result<Json<bool>, AppCommandError> {
+    let settled = state
+        .connection_manager
+        .resolve_config_restore(&params.connection_id, params.config_id, params.keep)
+        .await
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(settled))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpGoalControlParams {
     pub connection_id: String,
     pub action: crate::acp::connection::GoalControlAction,

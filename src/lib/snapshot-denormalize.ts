@@ -6,6 +6,7 @@ import type {
   AttachPhase,
   BackgroundOutstandingTask,
   AvailableCommandInfo,
+  ConfigRestoreInfo,
   ConfigStaleKind,
   ConnectionStatus,
   FeedbackItem,
@@ -101,6 +102,9 @@ export interface SnapshotPatch {
    *  that the one-shot `session_config_stale` event won't replay. */
   configStale: boolean
   configStaleKind: ConfigStaleKind | null
+  /** Pending config restores (see `ConfigRestoreInfo`), current state like
+   *  `configStale`: `[]` when the server omitted the field. */
+  configRestores?: ConfigRestoreInfo[]
   /** Launched-but-unresolved background tasks carried by the snapshot, so a
    *  client attaching mid-episode recovers the sweep exemption the one-shot
    *  `background_activity` events won't replay. `0` when the server omitted
@@ -236,6 +240,7 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
     supportsRewind: wire.rewind_supported ?? false,
     configStale: wire.config_stale ?? false,
     configStaleKind: wire.config_stale_kind ?? null,
+    configRestores: wire.config_restores ?? [],
     backgroundOutstanding: wire.background_outstanding ?? 0,
     awaitingBackground: wire.awaiting_background ?? false,
     nativeSteering: wire.native_steering_available ?? false,

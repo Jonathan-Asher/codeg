@@ -83,6 +83,10 @@ use crate::web::event_bridge::{
 #[path = "connection_message_boundaries_tests.rs"]
 mod message_boundary_tests;
 
+#[cfg(test)]
+#[path = "connection_config_restore_tests.rs"]
+mod config_restore_tests;
+
 /// Injected into the agent process only when the user has opted in — see
 /// [`force_command_color_enabled`] for why it is not a default.
 ///
@@ -1317,6 +1321,15 @@ pub enum ConnectionCommand {
     Rewind {
         cursor_id: String,
         reply: tokio::sync::oneshot::Sender<Result<crate::acp::rewind::RewindOutcome, AcpError>>,
+    },
+    /// Settle the pending restore of `config_id` (see `acp::config_restore`):
+    /// try the conversation's value again now, or `keep` what the session runs
+    /// as the conversation's choice. Handled in both loops. The reply says
+    /// whether nothing is pending for the option any more.
+    ResolveConfigRestore {
+        config_id: String,
+        keep: bool,
+        reply: tokio::sync::oneshot::Sender<bool>,
     },
     Disconnect,
 }
@@ -6042,6 +6055,18 @@ async fn emit_config_options(
     config_options: Vec<SessionConfigOption>,
     update: bool,
 ) {
+    emit_config_option_list(state, emitter, config_options, update).await;
+    // Every list the session shows can end or move a pending restore: a retry
+    // that landed, the user's pick, the agent settling its own default.
+    reconcile_config_restores(state, emitter).await;
+}
+
+async fn emit_config_option_list(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    config_options: Vec<SessionConfigOption>,
+    update: bool,
+) {
     // Drop what this launch froze BEFORE mapping, so every producer of this
     // event — establishment, the answer to a set, and the agent's own
     // `config_option_update` push — is filtered by one rule.
@@ -7320,7 +7345,8 @@ async fn set_config_option_for_agent(
     config_id: String,
     value_id: String,
 ) -> Result<SetterOutcome, agent_client_protocol::Error> {
-    match agent_type {
+    let picked = config_id.clone();
+    let outcome = match agent_type {
         AgentType::Grok => {
             set_grok_config_option(cx, session_id, state, emitter, config_id, value_id).await
         }
@@ -7331,7 +7357,12 @@ async fn set_config_option_for_agent(
             set_hermes_config_option(cx, session_id, state, emitter, config_id, value_id).await
         }
         _ => set_session_config_option(cx, session_id, state, emitter, config_id, value_id).await,
-    }
+    }?;
+    // A value someone picked is the conversation's choice from now on, even
+    // the one a pending restore stood in for (see `acp::config_restore`). A
+    // pick the agent refused leaves the restore as it was.
+    drop_config_restore(state, emitter, &picked).await;
+    Ok(outcome)
 }
 
 /// Apply a composer selector change for Kiro. Each synthesized selector goes
@@ -8464,6 +8495,9 @@ async fn apply_and_emit_session_config_options(
     // dedicated branch below, and the empty-preferences early return inside
     // `apply_preferred_session_options`. See `SessionState::asserted_config_values`.
     state.write().await.asserted_config_values.clear();
+    // Likewise the pending restores: this establishment replays the selection
+    // again, and records what it cannot put back itself.
+    replace_config_restores(state, emitter, Vec::new()).await;
     if agent_type == AgentType::Grok {
         let specs = grok_model_specs.cloned().unwrap_or_default();
         let reported_model = session_models
@@ -15389,6 +15423,9 @@ async fn apply_preferred_session_options(
     // `legacy_config_value_equivalent`). The re-assertion ledger is built off
     // this, so a mapped value is defended like any other.
     let mut requested: BTreeMap<String, String> = BTreeMap::new();
+    // Values the agent refused for a reason that may pass (see
+    // `acp::config_restore`): `(config_id, value, the agent's words)`.
+    let mut passing_failures: Vec<(String, String, String)> = Vec::new();
     for (config_id, value_id) in ordered {
         if never_replayed(config_id) {
             tracing::info!(
@@ -15473,11 +15510,46 @@ async fn apply_preferred_session_options(
                 "[ACP] preferred config '{config_id}'='{value_id}' not applied on \
                  connect: the agent does not offer '{config_id}' in this session ({e})"
             ),
-            Err(e) => tracing::error!(
-                "[ACP] failed to apply preferred config '{config_id}'='{value_id}' \
-                 on connect: {e}"
-            ),
+            Err(e) => {
+                tracing::error!(
+                    "[ACP] failed to apply preferred config '{config_id}'='{value_id}' \
+                     on connect: {e}"
+                );
+                if crate::acp::config_restore::failure_is_retryable(&agent_error_text(&e)) {
+                    let words = refusal_words(&e);
+                    passing_failures.push((config_id.clone(), value_id.clone(), words));
+                }
+            }
         }
+    }
+
+    // What could not be put back for a reason that may pass stays the
+    // conversation's choice, and is retried (see `acp::config_restore`).
+    if !passing_failures.is_empty() {
+        let since_turn = state.read().await.turns_completed;
+        let shown = map_session_config_options(&options);
+        let restores: Vec<crate::acp::types::ConfigRestoreInfo> = passing_failures
+            .into_iter()
+            .filter_map(|(config_id, wanted, error)| {
+                crate::acp::config_restore::pending_restore(
+                    &shown,
+                    &config_id,
+                    &wanted,
+                    Some(error),
+                    since_turn,
+                )
+            })
+            .collect();
+        for restore in &restores {
+            tracing::warn!(
+                "[ACP] session={session_id} keeps '{}'='{}' as the conversation's choice while \
+                 it runs '{}'; retrying shortly",
+                restore.config_id,
+                restore.wanted_value,
+                restore.actual_value
+            );
+        }
+        replace_config_restores(state, emitter, restores).await;
     }
 
     // Record what the agent CONFIRMED, not what we asked for, so a rejected or
@@ -15632,6 +15704,242 @@ async fn take_asserted_config_drift(
         .into_iter()
         .map(|(config_id, value_id)| (config_id.clone(), value_id.clone()))
         .collect()
+}
+
+/// An agent's refusal in its own words, for a pending restore's notice: the
+/// sentence it put in the error's `data` (or `data.details`) when it put one
+/// there, else the whole error.
+fn refusal_words(e: &agent_client_protocol::Error) -> String {
+    e.data
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .or_else(|| error_details_text(e))
+        .unwrap_or_else(|| agent_error_text(e))
+}
+
+/// Replace the session's pending config restores (see `acp::config_restore`),
+/// telling every client — only when the list changes.
+async fn replace_config_restores(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    restores: Vec<crate::acp::types::ConfigRestoreInfo>,
+) {
+    emit_with_state_built(state, emitter, |s| {
+        if s.config_restores == restores {
+            None
+        } else {
+            Some(AcpEvent::ConfigRestoreChanged { restores })
+        }
+    })
+    .await;
+}
+
+/// Bring the pending restores in line with the option list the session now
+/// shows (see `config_restore::reconcile`). Read and decided under the emit's
+/// own lock, so a list landing in between is not missed.
+async fn reconcile_config_restores(state: &Arc<RwLock<SessionState>>, emitter: &EventEmitter) {
+    if state.read().await.config_restores.is_empty() {
+        return;
+    }
+    emit_with_state_built(state, emitter, |s| {
+        let shown = s.config_options.as_deref().unwrap_or_default();
+        let next = crate::acp::config_restore::reconcile(
+            &s.config_restores,
+            shown,
+            s.turn_in_flight,
+            s.turns_completed,
+        );
+        if next == s.config_restores {
+            None
+        } else {
+            Some(AcpEvent::ConfigRestoreChanged { restores: next })
+        }
+    })
+    .await;
+}
+
+/// End the pending restore of `config_id`, if there is one: the user picked a
+/// value for the option, or chose to keep the one the session runs. The next
+/// selection write then stores what the session runs.
+async fn drop_config_restore(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    config_id: &str,
+) {
+    emit_with_state_built(state, emitter, |s| {
+        if !s.config_restores.iter().any(|r| r.config_id == config_id) {
+            return None;
+        }
+        let restores = s
+            .config_restores
+            .iter()
+            .filter(|r| r.config_id != config_id)
+            .cloned()
+            .collect();
+        Some(AcpEvent::ConfigRestoreChanged { restores })
+    })
+    .await;
+}
+
+/// Try to put the pending restores back (`only`: just that option's). Returns
+/// whether none of them is pending any more.
+///
+/// Each one goes out as establishment sent it, model first, since a model
+/// switch re-scopes the options that hang off it. The agent's answer is shown
+/// like any other set's, which ends the restore once the option holds the
+/// conversation's value (`reconcile_config_restores`); an effort the switch
+/// re-scoped and establishment had set is put back as an agent re-pin would be
+/// (`take_asserted_config_drift`).
+///
+/// A refusal is recorded on the restore. `last_try` = codeg will not retry it
+/// on its own after this, so the restore stops reading as retrying and clients
+/// show its notice; so does a refusal that cannot pass.
+async fn retry_config_restores(
+    cx: &ConnectionTo<Agent>,
+    session_id: &SessionId,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    only: Option<&str>,
+    last_try: bool,
+) -> bool {
+    let targeted = |config_id: &str| only.is_none_or(|id| id == config_id);
+    let (mut targets, model_ids, agent_type) = {
+        let s = state.read().await;
+        let targets: Vec<_> = s
+            .config_restores
+            .iter()
+            .filter(|r| targeted(&r.config_id))
+            .cloned()
+            .collect();
+        let model_ids: BTreeSet<String> = s
+            .config_options
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|o| o.category.as_deref() == Some("model"))
+            .map(|o| o.id.clone())
+            .collect();
+        (targets, model_ids, s.agent_type)
+    };
+    if targets.is_empty() {
+        return true;
+    }
+    targets.sort_by_key(|r| !model_ids.contains(&r.config_id));
+    let mut refusals: BTreeMap<String, String> = BTreeMap::new();
+    // Refusals that cannot pass: no point in retrying those on a timer.
+    let mut final_refusals: BTreeSet<String> = BTreeSet::new();
+    for restore in targets {
+        let config_id = restore.config_id.clone();
+        // The user may have picked a value for it while an earlier one ran.
+        let still_pending = state
+            .read()
+            .await
+            .config_restores
+            .iter()
+            .any(|r| r.config_id == config_id);
+        if !still_pending {
+            continue;
+        }
+        let is_boolean = state
+            .read()
+            .await
+            .config_options
+            .as_ref()
+            .and_then(|opts| opts.iter().find(|o| o.id == config_id))
+            .is_some_and(|o| matches!(o.kind, SessionConfigKindInfo::Boolean(_)));
+        let value = encode_config_option_value(is_boolean, &restore.wanted_value);
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(
+            crate::acp::config_restore::ATTEMPT_TIMEOUT,
+            set_session_config_option_inner(cx, session_id, agent_type, config_id.clone(), value),
+        )
+        .await;
+        match outcome {
+            Ok(Ok(updated)) => {
+                tracing::info!(
+                    "[ACP] session={} retried '{config_id}'='{}' ({} ms)",
+                    session_id.0,
+                    restore.wanted_value,
+                    started.elapsed().as_millis()
+                );
+                let drift = take_asserted_config_drift(state, &updated).await;
+                emit_session_config_options_update(state, emitter, updated).await;
+                for (drift_id, drift_value) in drift {
+                    if drift_id == config_id {
+                        continue;
+                    }
+                    if let Err(e) = set_session_config_option(
+                        cx,
+                        session_id,
+                        state,
+                        emitter,
+                        drift_id.clone(),
+                        drift_value,
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            "[ACP] failed to put '{drift_id}' back after restoring \
+                             '{config_id}': {e}"
+                        );
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "[ACP] session={} still cannot set '{config_id}'='{}' ({} ms): {e}",
+                    session_id.0,
+                    restore.wanted_value,
+                    started.elapsed().as_millis()
+                );
+                if !crate::acp::config_restore::failure_is_retryable(&agent_error_text(&e)) {
+                    final_refusals.insert(config_id.clone());
+                }
+                refusals.insert(config_id, refusal_words(&e));
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "[ACP] session={} got no answer setting '{config_id}'='{}' within {} s",
+                    session_id.0,
+                    restore.wanted_value,
+                    crate::acp::config_restore::ATTEMPT_TIMEOUT.as_secs()
+                );
+                refusals.insert(
+                    config_id,
+                    format!(
+                        "No answer within {} s",
+                        crate::acp::config_restore::ATTEMPT_TIMEOUT.as_secs()
+                    ),
+                );
+            }
+        }
+    }
+    emit_with_state_built(state, emitter, |s| {
+        let mut restores = s.config_restores.clone();
+        for restore in restores.iter_mut().filter(|r| targeted(&r.config_id)) {
+            if let Some(text) = refusals.get(&restore.config_id) {
+                restore.error = Some(text.clone());
+            }
+            if last_try || final_refusals.contains(&restore.config_id) {
+                restore.retrying = false;
+            }
+        }
+        if restores == s.config_restores {
+            None
+        } else {
+            Some(AcpEvent::ConfigRestoreChanged { restores })
+        }
+    })
+    .await;
+    !state
+        .read()
+        .await
+        .config_restores
+        .iter()
+        .any(|r| targeted(&r.config_id))
 }
 
 const TERMINAL_POLL_INTERVAL_MS: u64 = 200;
@@ -16554,6 +16862,10 @@ async fn handle_fork_or_exit(
             .as_deref()
             .map(current_config_option_values)
             .unwrap_or_default();
+        // A value the parent could not put back yet is still the
+        // conversation's choice, and the fork's establishment tries it again
+        // (see `acp::config_restore`).
+        crate::acp::config_restore::overlay_wanted_values(&mut values, &s.config_restores);
         // Grok's permission mode goes to the fork only when the parent picked
         // it; otherwise the fork, like its parent, runs in the launch mode
         // (see `SessionState::grok_permission_picked`).
@@ -18499,6 +18811,14 @@ async fn run_conversation_loop(
     // barrier has passed (see `CODEBUDDY_CANCEL_BARRIER`).
     let mut codebuddy_cancel: Option<CodeBuddyCancel> = None;
     let mut held_prompt: Option<HeldPrompt> = None;
+    // Values the establishment could not put back for a reason that may pass
+    // are retried on a short backoff while the session is idle, and once more
+    // before the next prompt (see `acp::config_restore`).
+    let mut restore_retries = crate::acp::config_restore::RetrySchedule::start(
+        !state.read().await.config_restores.is_empty(),
+        tokio::time::Instant::now(),
+    );
+    let mut restore_retry_due = false;
     loop {
         // A Google Antigravity Bypass permissions switch restarts the agent:
         // the loop ends, and the connection's driver relaunches the process
@@ -18537,6 +18857,14 @@ async fn run_conversation_loop(
                         Admitted::Run(cmd) => break cmd,
                         Admitted::Held(held) => held_prompt = Some(held),
                     }
+                }
+                () = async {
+                    match restore_retries.due() {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                }, if restore_retries.due().is_some() => {
+                    restore_retry_due = true;
                 }
                 _ = agy_poll.tick(), if agy_watch.is_some() && prompted => {
                     if let Some(watch) = &agy_watch {
@@ -18733,6 +19061,14 @@ async fn run_conversation_loop(
                     tracing::warn!("[ACP] failed to re-assert '{config_id}' after a revert: {e}");
                 }
             }
+            if std::mem::take(&mut restore_retry_due) {
+                let cx = session.connection();
+                let sid = session.session_id().clone();
+                let last_try = restore_retries.is_last();
+                let settled =
+                    retry_config_restores(&cx, &sid, state, emitter, None, last_try).await;
+                restore_retries.attempted(settled, tokio::time::Instant::now());
+            }
         };
         match cmd {
             Some(ConnectionCommand::Prompt {
@@ -18743,6 +19079,18 @@ async fn run_conversation_loop(
                 reply_token,
                 receipt,
             }) => {
+                // One more try at what the attach could not put back, before
+                // a turn goes out on the agent's fallback. Should it fail too,
+                // the notice shows: this turn runs on the fallback.
+                if restore_retries.take_before_prompt()
+                    && !state.read().await.config_restores.is_empty()
+                {
+                    let cx = session.connection();
+                    let sid = session.session_id().clone();
+                    if retry_config_restores(&cx, &sid, state, emitter, None, true).await {
+                        restore_retries.settle();
+                    }
+                }
                 // Fingerprint the outgoing prompt for the background watcher's
                 // foreground/out-of-turn classifier BEFORE the blocks are
                 // consumed: the transcript record this prompt becomes must
@@ -20328,6 +20676,29 @@ async fn run_conversation_loop(
                                     disconnect_requested = true;
                                     break;
                                 }
+                                Some(ConnectionCommand::ResolveConfigRestore {
+                                    config_id,
+                                    keep,
+                                    reply,
+                                }) => {
+                                    // As in the idle loop: a pick made mid-turn
+                                    // goes out mid-turn too.
+                                    let settled = if keep {
+                                        drop_config_restore(state, emitter, &config_id).await;
+                                        true
+                                    } else {
+                                        retry_config_restores(
+                                            &cx,
+                                            &sid,
+                                            state,
+                                            emitter,
+                                            Some(&config_id),
+                                            true,
+                                        )
+                                        .await
+                                    };
+                                    let _ = reply.send(settled);
+                                }
                                 Some(ConnectionCommand::Rewind { reply, .. }) => {
                                     // A rewind needs the turn to have ended
                                     // (the adapters refuse with `busy` too).
@@ -20571,6 +20942,24 @@ async fn run_conversation_loop(
             }
             // No prompt turn runs: the one it was aimed at is over.
             Some(ConnectionCommand::CancelTurn { .. }) => {}
+            Some(ConnectionCommand::ResolveConfigRestore {
+                config_id,
+                keep,
+                reply,
+            }) => {
+                let settled = if keep {
+                    drop_config_restore(state, emitter, &config_id).await;
+                    true
+                } else {
+                    let cx = session.connection();
+                    let sid = session.session_id().clone();
+                    retry_config_restores(&cx, &sid, state, emitter, Some(&config_id), true).await
+                };
+                if state.read().await.config_restores.is_empty() {
+                    restore_retries.settle();
+                }
+                let _ = reply.send(settled);
+            }
             Some(command @ (ConnectionCommand::Cancel | ConnectionCommand::StopWork)) => {
                 let stop_work = matches!(command, ConnectionCommand::StopWork);
                 let cx = session.connection();

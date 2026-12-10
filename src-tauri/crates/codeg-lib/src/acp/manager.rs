@@ -4137,6 +4137,30 @@ impl ConnectionManager {
         Self::await_setter_reply(rx).await
     }
 
+    /// Settle the pending restore of `config_id` on a connection (see
+    /// `acp::config_restore`): try the conversation's value again, or `keep`
+    /// what the session runs. Waits for the loop's answer: whether nothing is
+    /// pending for the option any more.
+    pub async fn resolve_config_restore(
+        &self,
+        conn_id: &str,
+        config_id: String,
+        keep: bool,
+    ) -> Result<bool, AcpError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.cmd_sender(conn_id)
+            .await?
+            .send(ConnectionCommand::ResolveConfigRestore {
+                config_id,
+                keep,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
+        // The loop dropped the reply unanswered: the connection ended.
+        rx.await.map_err(|_| AcpError::ProcessExited)
+    }
+
     async fn cmd_sender(
         &self,
         conn_id: &str,

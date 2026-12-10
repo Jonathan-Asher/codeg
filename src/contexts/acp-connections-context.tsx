@@ -82,6 +82,7 @@ import type {
   AttachPhase,
   BackgroundOutstandingTask,
   AvailableCommandInfo,
+  ConfigRestoreInfo,
   ConfigStaleKind,
   ConnectionStatus,
   ContentBlock,
@@ -643,6 +644,14 @@ export interface ConnectionState {
   /** Which settings surface drifted, for the banner's wording. `null` when not stale. */
   configStaleKind: ConfigStaleKind | null
   /**
+   * Config values the conversation chose that the backend could not put back
+   * when it reconnected the session (see `ConfigRestoreInfo`). Set from a
+   * `config_restore_changed` event or a hydrated snapshot. Drives the notice
+   * above the composer once the backend stops retrying on its own. Absent
+   * until either arrives.
+   */
+  configRestores?: ConfigRestoreInfo[]
+  /**
    * Launched-but-unresolved background tasks (async sub-agents / background
    * shells) on this connection, mirrored from `background_activity` events
    * (authoritative accounting lives in the backend transcript watcher).
@@ -1080,6 +1089,11 @@ type Action =
   | {
       type: "DISMISS_CONFIG_STALE"
       contextKey: string
+    }
+  | {
+      type: "CONFIG_RESTORES_CHANGED"
+      contextKey: string
+      restores: ConfigRestoreInfo[]
     }
   | {
       type: "SELECTORS_READY"
@@ -2865,6 +2879,8 @@ function connectionsReducer(
         // preserved via `...current`.
         configStale: action.patch.configStale,
         configStaleKind: action.patch.configStaleKind,
+        // Current state too: a client attaching later shows the same notice.
+        configRestores: action.patch.configRestores ?? [],
         // Current-state field like `status`: a client attaching mid-episode
         // recovers the pending-background count the one-shot events won't
         // replay for it, so its teardown gates hold.
@@ -3664,6 +3680,22 @@ function connectionsReducer(
         configStale: action.stale,
         configStaleKind: kind,
         configStaleDismissed: dismissed,
+      })
+      return next
+    }
+
+    case "CONFIG_RESTORES_CHANGED": {
+      const conn = state.get(action.contextKey)
+      if (!conn) return state
+      if (
+        (conn.configRestores ?? []).length === 0 &&
+        action.restores.length === 0
+      )
+        return state
+      const next = new Map(state)
+      next.set(action.contextKey, {
+        ...conn,
+        configRestores: action.restores,
       })
       return next
     }
@@ -7031,6 +7063,15 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               e
             )
           }
+          break
+        }
+        case "config_restore_changed": {
+          flushStreamingQueue(contextKey)
+          dispatch({
+            type: "CONFIG_RESTORES_CHANGED",
+            contextKey,
+            restores: e.restores,
+          })
           break
         }
         case "session_config_stale": {

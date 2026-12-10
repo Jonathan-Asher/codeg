@@ -853,8 +853,10 @@ describe("ConversationDetailPanel session-load failure surface", () => {
     // process that runs the session: nothing else can act on it before codeg
     // has connected. Ahead of all of them, the wait for another client that
     // holds the session open, which stands in for the load error it explains.
+    // The model-restore notice sits after the interrupted turn, whose Continue
+    // it must not hide, and before the empty-turn retry.
     expect(source).toMatch(
-      /sessionBusyBanner \?\?\s+acpLoadErrorBanner \?\?\s+outsideWriterBanner \?\?\s+limitPausedBanner \?\?\s+interruptedBanner \?\?\s+emptyTurnBanner/
+      /sessionBusyBanner \?\?\s+acpLoadErrorBanner \?\?\s+outsideWriterBanner \?\?\s+limitPausedBanner \?\?\s+interruptedBanner \?\?\s+configRestoreNotice \?\?\s+emptyTurnBanner/
     )
     const bannerStart = source.indexOf("const acpLoadErrorBanner")
     expect(bannerStart).toBeGreaterThan(-1)
