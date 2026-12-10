@@ -15805,15 +15805,13 @@ async fn retry_config_restores(
     only: Option<&str>,
     last_try: bool,
 ) -> bool {
-    let targeted = |restore: &crate::acp::types::ConfigRestoreInfo| {
-        only.is_none_or(|id| restore.config_id == id)
-    };
+    let targeted = |config_id: &str| only.is_none_or(|id| id == config_id);
     let (mut targets, model_ids, agent_type) = {
         let s = state.read().await;
         let targets: Vec<_> = s
             .config_restores
             .iter()
-            .filter(|r| targeted(r))
+            .filter(|r| targeted(&r.config_id))
             .cloned()
             .collect();
         let model_ids: BTreeSet<String> = s
@@ -15921,7 +15919,7 @@ async fn retry_config_restores(
     }
     emit_with_state_built(state, emitter, |s| {
         let mut restores = s.config_restores.clone();
-        for restore in restores.iter_mut().filter(|r| targeted(r)) {
+        for restore in restores.iter_mut().filter(|r| targeted(&r.config_id)) {
             if let Some(text) = refusals.get(&restore.config_id) {
                 restore.error = Some(text.clone());
             }
@@ -15936,7 +15934,12 @@ async fn retry_config_restores(
         }
     })
     .await;
-    !state.read().await.config_restores.iter().any(|r| targeted(r))
+    !state
+        .read()
+        .await
+        .config_restores
+        .iter()
+        .any(|r| targeted(&r.config_id))
 }
 
 const TERMINAL_POLL_INTERVAL_MS: u64 = 200;
