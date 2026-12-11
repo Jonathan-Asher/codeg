@@ -4635,7 +4635,9 @@
         "failed": "تعذّرت الإجابة عن السؤال الجانبي.",
         "retry": "إعادة المحاولة",
         "notice": "تنبيه من Claude Code",
-        "noAnswer": "لم يقدّم Claude Code أي إجابة."
+        "noAnswer": "لم يقدّم Claude Code أي إجابة.",
+        "fromOtherSessions": "من جلسات أخرى ({count})",
+        "fromOtherSessionsHint": "أسئلة طرحتها جلسات وكلاء أخرى على هذه الجلسة. تُحفظ منفصلة ولا تُرسل أبدًا إلى الوكيل مع أسئلتك الجانبية."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "الإعدادات > الوكلاء",

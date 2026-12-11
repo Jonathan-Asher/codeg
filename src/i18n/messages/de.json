@@ -4635,7 +4635,9 @@
         "failed": "Die Nebenfrage konnte nicht beantwortet werden.",
         "retry": "Erneut versuchen",
         "notice": "Hinweis von Claude Code",
-        "noAnswer": "Claude Code hat nicht geantwortet."
+        "noAnswer": "Claude Code hat nicht geantwortet.",
+        "fromOtherSessions": "Von anderen Sitzungen ({count})",
+        "fromOtherSessionsHint": "Fragen, die andere Agent-Sitzungen dieser Sitzung gestellt haben. Sie werden getrennt gehalten und nie mit Ihren Nebenfragen an den Agenten zurückgegeben."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Einstellungen > Agenten",

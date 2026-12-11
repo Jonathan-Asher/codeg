@@ -4635,7 +4635,9 @@
         "failed": "곁가지 질문에 답하지 못했습니다.",
         "retry": "다시 시도",
         "notice": "Claude Code 알림",
-        "noAnswer": "Claude Code가 답하지 않았습니다."
+        "noAnswer": "Claude Code가 답하지 않았습니다.",
+        "fromOtherSessions": "다른 세션에서 ({count})",
+        "fromOtherSessionsHint": "다른 에이전트 세션이 이 세션에 물은 질문입니다. 따로 보관되며 내 곁가지 질문과 함께 에이전트에게 다시 보내지지 않습니다."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "설정 > 에이전트",

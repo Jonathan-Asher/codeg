@@ -4635,7 +4635,9 @@
         "failed": "サイド質問に回答できませんでした。",
         "retry": "再試行",
         "notice": "Claude Code からのお知らせ",
-        "noAnswer": "Claude Code は回答しませんでした。"
+        "noAnswer": "Claude Code は回答しませんでした。",
+        "fromOtherSessions": "他のセッションから（{count}）",
+        "fromOtherSessionsHint": "他のエージェントセッションがこのセッションに尋ねた質問です。別に保管され、あなたのサイド質問と一緒にエージェントへ送り返されることはありません。"
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "設定 > エージェント",

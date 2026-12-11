@@ -146,6 +146,40 @@ describe("useSideQuestion", () => {
     )
   })
 
+  it("fetches what other sessions asked again each time the panel reopens", async () => {
+    const peer = { name: "shell", address: "334@box", machine: "box" }
+    api.acpListSideQuestions.mockResolvedValue([
+      record(1, "first?", "one"),
+      { ...record(2, "theirs?", "two"), askedBy: peer },
+    ])
+    const { result } = mount()
+    await act(async () => {
+      result.current.ask("")
+    })
+    await waitFor(() => expect(result.current.panel.historyLoaded).toBe(true))
+    expect(result.current.panel.entries.map((e) => e.question)).toEqual([
+      "first?",
+    ])
+    expect(result.current.panel.fromOthers.map((r) => r.id)).toEqual([2])
+
+    api.acpListSideQuestions.mockResolvedValue([
+      record(1, "first?", "one"),
+      { ...record(2, "theirs?", "two"), askedBy: peer },
+      { ...record(3, "theirs again?", "three"), askedBy: peer },
+    ])
+    act(() => result.current.close())
+    await act(async () => {
+      result.current.ask("")
+    })
+    await waitFor(() =>
+      expect(result.current.panel.fromOthers.map((r) => r.id)).toEqual([2, 3])
+    )
+    expect(api.acpListSideQuestions).toHaveBeenCalledTimes(2)
+    expect(result.current.panel.entries.map((e) => e.question)).toEqual([
+      "first?",
+    ])
+  })
+
   it("shows a failure and retries the same question", async () => {
     api.acpSideQuestion
       .mockRejectedValueOnce(new Error("Claude Code is not running"))

@@ -4635,7 +4635,9 @@
         "failed": "無法回答這個旁支問題。",
         "retry": "重試",
         "notice": "來自 Claude Code 的提示",
-        "noAnswer": "Claude Code 沒有給出回答。"
+        "noAnswer": "Claude Code 沒有給出回答。",
+        "fromOtherSessions": "來自其他會話（{count}）",
+        "fromOtherSessionsHint": "其他智能體會話向此會話提出的問題。它們單獨保存，絕不會隨你的旁支問題一起發回給智能體。"
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "設定 > Agents",

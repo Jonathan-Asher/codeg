@@ -4635,7 +4635,9 @@
         "failed": "Não foi possível responder à pergunta à parte.",
         "retry": "Tentar novamente",
         "notice": "Aviso do Claude Code",
-        "noAnswer": "O Claude Code não deu resposta."
+        "noAnswer": "O Claude Code não deu resposta.",
+        "fromOtherSessions": "De outras sessões ({count})",
+        "fromOtherSessionsHint": "Perguntas que outras sessões de agentes fizeram a esta. Ficam à parte e nunca são enviadas de volta ao agente com suas perguntas à parte."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Configurações > Agentes",

@@ -57,9 +57,22 @@ function answered(
 
 function panelOf(
   entries: SideQuestionEntry[],
-  index = entries.length - 1
+  index = entries.length - 1,
+  fromOthers: SideQuestionRecord[] = []
 ): SideQuestionPanelState {
-  return { open: true, entries, index, historyLoaded: true }
+  return { open: true, entries, index, historyLoaded: true, fromOthers }
+}
+
+function fromOther(
+  id: number,
+  question: string,
+  answer: string | null,
+  name: string,
+  address: string
+): SideQuestionRecord {
+  return record(id, question, answer, {
+    askedBy: { name, address, machine: "box" },
+  })
 }
 
 function renderPanel(props: Partial<SideQuestionPanelProps> = {}) {
@@ -229,6 +242,71 @@ describe("SideQuestionPanel", () => {
     })
     expect(screen.queryByRole("alertdialog")).toBeNull()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("lists what other sessions asked apart, collapsed, under the asking session's name", () => {
+    renderPanel({
+      panel: panelOf([answered(1, "mine?", "Mine.")], 0, [
+        fromOther(
+          2,
+          "older peer question?",
+          "Older.",
+          "pilot: stand-in",
+          "334@box"
+        ),
+        fromOther(3, "newer peer question?", "- **newer**", "shell", "12@mac"),
+      ]),
+    })
+    // The user's own exchange is the one on screen, and the only one counted.
+    expect(screen.getByTestId("side-question-question")).toHaveTextContent(
+      "mine?"
+    )
+    expect(screen.queryByRole("button", { name: T.previous })).toBeNull()
+
+    const toggle = screen.getByRole("button", {
+      name: T.fromOtherSessions.replace("{count}", "2"),
+    })
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(toggle).toHaveAttribute("title", T.fromOtherSessionsHint)
+    // Collapsed: none of their questions shows.
+    expect(screen.queryByText("older peer question?")).toBeNull()
+    expect(screen.queryByTestId("side-question-from-other")).toBeNull()
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    const items = screen.getAllByTestId("side-question-from-other")
+    // Newest first, each under the name of the session that asked.
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent("shell")
+    expect(items[0]).toHaveTextContent("12@mac")
+    expect(items[0]).toHaveTextContent("newer peer question?")
+    expect(within(items[0]).getByRole("listitem")).toHaveTextContent("newer")
+    expect(items[0]).not.toHaveTextContent("**")
+    expect(items[1]).toHaveTextContent("pilot: stand-in")
+    expect(items[1]).toHaveTextContent("older peer question?")
+    expect(items[1]).toHaveTextContent("Older.")
+
+    fireEvent.click(toggle)
+    expect(screen.queryByTestId("side-question-from-other")).toBeNull()
+  })
+
+  it("shows no group when no other session asked", () => {
+    renderPanel()
+    expect(screen.queryByTestId("side-question-from-others")).toBeNull()
+  })
+
+  it("offers to clear when only other sessions asked", () => {
+    const { onClear } = renderPanel({
+      panel: panelOf([], 0, [fromOther(2, "q?", "a", "shell", "12@mac")]),
+    })
+    expect(screen.getByText(T.empty)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: T.clearHistory }))
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: T.clear,
+      })
+    )
+    expect(onClear).toHaveBeenCalledTimes(1)
   })
 
   it("lays the question and the answer out in their own direction", () => {

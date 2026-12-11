@@ -4635,7 +4635,9 @@
         "failed": "No se pudo responder la pregunta aparte.",
         "retry": "Reintentar",
         "notice": "Aviso de Claude Code",
-        "noAnswer": "Claude Code no dio ninguna respuesta."
+        "noAnswer": "Claude Code no dio ninguna respuesta.",
+        "fromOtherSessions": "De otras sesiones ({count})",
+        "fromOtherSessionsHint": "Preguntas que otras sesiones de agentes hicieron a esta. Se guardan aparte y nunca se envían al agente con tus preguntas aparte."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Ajustes > Agentes",
