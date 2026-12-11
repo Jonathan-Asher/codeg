@@ -79,17 +79,27 @@ export function useSideQuestion({
     targetRef.current = { connectionId, conversationId }
   }, [connectionId, conversationId])
 
-  const loadHistory = useCallback(async () => {
-    if (conversationId == null) return
-    const store = useSideQuestionStore.getState()
-    if ((store.panels[scope] ?? EMPTY_SIDE_QUESTION_PANEL).historyLoaded) return
-    try {
-      const records = await acpListSideQuestions(conversationId)
-      useSideQuestionStore.getState().loadHistory(scope, records)
-    } catch (err) {
-      console.warn("[SideQuestion] could not load the history:", err)
-    }
-  }, [conversationId, scope])
+  // The stored exchanges, fetched once. Reopening the panel (`refresh`)
+  // fetches them again for what other sessions asked meanwhile: those come
+  // in without the user doing anything, and nothing announces them.
+  const loadHistory = useCallback(
+    async (refresh = false) => {
+      if (conversationId == null) return
+      const store = useSideQuestionStore.getState()
+      const loaded = (store.panels[scope] ?? EMPTY_SIDE_QUESTION_PANEL)
+        .historyLoaded
+      if (loaded && !refresh) return
+      try {
+        const records = await acpListSideQuestions(conversationId)
+        const current = useSideQuestionStore.getState()
+        if (loaded) current.refreshFromOthers(scope, records)
+        else current.loadHistory(scope, records)
+      } catch (err) {
+        console.warn("[SideQuestion] could not load the history:", err)
+      }
+    },
+    [conversationId, scope]
+  )
 
   const send = useCallback(
     async (key: string, question: string) => {
@@ -117,7 +127,7 @@ export function useSideQuestion({
       const store = useSideQuestionStore.getState()
       if (!question.trim()) {
         store.open(scope)
-        void loadHistory()
+        void loadHistory(true)
         return
       }
       localSerial += 1

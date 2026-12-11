@@ -873,6 +873,10 @@ pub enum ConnectionBusy {
     DelegatedChild,
     /// A goal loop is open and driving work the agent starts on its own.
     Goal,
+    /// A side question (`/btw`, or another session asking) is waiting for its
+    /// answer: ending the agent now loses an answer the model may already have
+    /// been paid for.
+    SideQuestion,
 }
 
 /// The work a connection is carrying that its teardown would kill — the
@@ -891,6 +895,13 @@ fn teardown_blocker(
     }
     if state.has_active_background_work(now) {
         return Some(ConnectionBusy::BackgroundWork);
+    }
+    // A side question runs beside the turn, never as one, so `Prompting`
+    // does not show it. A connection opened only to answer side questions
+    // (`acp::side_question`) is never anything but `Connected`, and the sweep
+    // once ended one 4.5 s into an answer the model had already given.
+    if state.side_questions_in_flight > 0 {
+        return Some(ConnectionBusy::SideQuestion);
     }
     // Claude Code's Remote Control runs in the agent CLI: the user handed the
     // session to claude.ai/code or a phone, and disconnecting would end it
@@ -918,6 +929,47 @@ fn teardown_blocker(
         return Some(ConnectionBusy::DelegatedChild);
     }
     None
+}
+
+/// A side question waiting for its answer on one connection, counted in
+/// [`SessionState::side_questions_in_flight`](crate::acp::session_state::SessionState::side_questions_in_flight)
+/// for as long as this lives. Starting and ending both count as activity, so
+/// the idle allowance runs from the answer, not from the last turn.
+struct SideQuestionInFlight {
+    state: Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
+}
+
+impl SideQuestionInFlight {
+    async fn start(
+        state: Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
+    ) -> Self {
+        {
+            let mut s = state.write().await;
+            s.side_questions_in_flight += 1;
+            s.last_activity_at = chrono::Utc::now();
+        }
+        Self { state }
+    }
+}
+
+impl Drop for SideQuestionInFlight {
+    fn drop(&mut self) {
+        fn end(s: &mut crate::acp::session_state::SessionState) {
+            s.side_questions_in_flight = s.side_questions_in_flight.saturating_sub(1);
+            s.last_activity_at = chrono::Utc::now();
+        }
+        // Usually free at once. When a writer holds it, a task finishes the
+        // count: a drop cannot wait, and a count left up would keep the
+        // connection from ever being swept.
+        if let Ok(mut s) = self.state.try_write() {
+            end(&mut s);
+            return;
+        }
+        let state = Arc::clone(&self.state);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { end(&mut *state.write().await) });
+        }
+    }
 }
 
 /// Whether a connection launched in `launch` is running in `current` (a folder
@@ -2023,7 +2075,7 @@ impl ConnectionManager {
     /// "Idle" means: status is `Connected`, no `pending_permission`, no
     /// launched-but-unresolved background work (async sub-agent / background
     /// shell — disconnecting kills the agent CLI and the background work with
-    /// it), no Claude Remote Control (it runs in the same CLI), no codeg
+    /// it), no side question waiting for its answer, no Claude Remote Control (it runs in the same CLI), no codeg
     /// delegation whose child is still running (ending the parent cancels it),
     /// and no activity (no events, no commands) for at least
     /// `idle_timeout`. `Prompting` connections are always preserved (a turn is
@@ -4359,6 +4411,11 @@ impl ConnectionManager {
         if !state.read().await.codeg_extensions.side_question {
             return Err(AcpError::SideQuestionUnsupported);
         }
+        // Counted from before the request goes out until its answer is back
+        // (or whoever asked gave up): the connection is busy meanwhile, and
+        // its idle allowance starts over once the answer is in, so the next
+        // question of a quick series finds it still up.
+        let _in_flight = SideQuestionInFlight::start(state).await;
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         cmd_tx
             .send(ConnectionCommand::SideQuestion {
@@ -4368,11 +4425,11 @@ impl ConnectionManager {
             })
             .await
             .map_err(|_| AcpError::ProcessExited)?;
-        reply_rx.await.map_err(|_| {
-            AcpError::SideQuestionFailed(
-                "The session closed before the side question was answered.".to_string(),
-            )
-        })?
+        // The reply's sender is dropped only when the connection loop is gone
+        // before it handed the question on: the session ended mid-question.
+        reply_rx
+            .await
+            .map_err(|_| AcpError::SideQuestionInterrupted)?
     }
 
     /// Record a client's report that it showed (or the user accepted) the

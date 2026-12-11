@@ -17,9 +17,19 @@
 //! [`HISTORY_REPLAY_LIMIT`] the model answered go back as `history` with the
 //! next question, which is how a follow-up builds on the earlier ones.
 //!
+//! Another agent session can ask too (codeg's inter-session messaging): the
+//! request then names its asker ([`AskedBy`]). Such an exchange is stored with
+//! its asker and listed apart from the user's own in the `/btw` panel, and it
+//! never goes back as `history` — not with the user's next question, not with
+//! another session's — nor does a session's question carry any: the user's
+//! side conversation is theirs, and one session's exchange is no follow-up of
+//! another's.
+//!
 //! The adapter sets no deadline and Claude Code gives up after 11 minutes, so
 //! codeg bounds the wait itself ([`side_question_timeout`]) and cancels the
-//! request with `$/cancel_request` when it runs out.
+//! request with `$/cancel_request` when it runs out. While a question waits
+//! for its answer its connection counts as busy, so the idle sweep cannot end
+//! the agent mid-answer (`SessionState::side_questions_in_flight`).
 
 use std::path::Path;
 use std::time::Duration;
@@ -48,6 +58,10 @@ pub const LIST_LIMIT: u64 = 200;
 /// Longest question accepted, in characters. A question is typed; a paste
 /// this long belongs in the conversation, where tools can read it.
 pub const MAX_QUESTION_CHARS: usize = 20_000;
+
+/// Longest field of an [`AskedBy`], in characters: a session's name, an
+/// address like `334@box`, a machine's name.
+pub const MAX_ASKED_BY_CHARS: usize = 200;
 
 /// Default for [`side_question_timeout`]: three minutes. A side question is one
 /// model call over the session's context; a healthy answer takes seconds, a
@@ -171,8 +185,13 @@ pub fn parse_reply(raw: &serde_json::Value) -> Result<SideQuestionReply, AcpErro
 
 /// The agent's error reply, as what the user is told. An adapter without the
 /// method (`-32601`, an older claude-agent-acp) cannot answer side questions at
-/// all; every other refusal carries the adapter's own words.
+/// all; an agent that went away mid-answer (the runtime's `Incoming transport
+/// closed`) is said so plainly; every other refusal carries the adapter's own
+/// words.
 fn map_agent_error(error: agent_client_protocol::Error) -> AcpError {
+    if crate::acp::connection::lost_the_connection(&error) {
+        return AcpError::SideQuestionInterrupted;
+    }
     match error.code {
         ErrorCode::MethodNotFound => AcpError::SideQuestionUnsupported,
         ErrorCode::RequestCancelled => {
@@ -221,9 +240,70 @@ pub async fn send_side_question(
     }
 }
 
+/// The agent session that asked a side question, when it was not the user
+/// (`askedBy` on the request). `address` identifies it (e.g. `334@box`) and
+/// is required; `name` is what the `/btw` panel labels it with (the address
+/// when empty); `machine` is where it runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedBy {
+    #[serde(default)]
+    pub name: String,
+    pub address: String,
+    #[serde(default)]
+    pub machine: Option<String>,
+}
+
+impl AskedBy {
+    /// Trimmed, bounded, with a name: an empty address is refused, an empty
+    /// name takes the address, an empty machine is none.
+    pub fn normalize(self) -> Result<Self, AcpError> {
+        fn field(what: &str, value: &str) -> Result<String, AcpError> {
+            let value = value.trim();
+            if value.chars().count() > MAX_ASKED_BY_CHARS {
+                return Err(AcpError::InvalidSideQuestion(format!(
+                    "askedBy.{what} is longer than {MAX_ASKED_BY_CHARS} characters"
+                )));
+            }
+            Ok(value.to_string())
+        }
+        let address = field("address", &self.address)?;
+        if address.is_empty() {
+            return Err(AcpError::InvalidSideQuestion(
+                "askedBy needs an address".to_string(),
+            ));
+        }
+        let name = field("name", &self.name)?;
+        let machine = match self.machine.as_deref() {
+            Some(machine) => Some(field("machine", machine)?).filter(|m| !m.is_empty()),
+            None => None,
+        };
+        Ok(Self {
+            name: if name.is_empty() {
+                address.clone()
+            } else {
+                name
+            },
+            address,
+            machine,
+        })
+    }
+}
+
+impl From<AskedBy> for side_question_service::SideQuestionAsker {
+    fn from(asked_by: AskedBy) -> Self {
+        Self {
+            name: asked_by.name,
+            address: asked_by.address,
+            machine: asked_by.machine,
+        }
+    }
+}
+
 /// One exchange as the API hands it out (and stores it). `id` and
 /// `conversation_id` are `None` for a question asked of a connection no
 /// conversation is bound to yet: it was answered, and kept nowhere.
+/// `asked_by` is `None` for the user's own `/btw`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SideQuestionRecord {
@@ -234,10 +314,19 @@ pub struct SideQuestionRecord {
     pub synthetic: bool,
     pub fallback_notice: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub asked_by: Option<AskedBy>,
 }
 
 impl From<side_question_entity::Model> for SideQuestionRecord {
     fn from(row: side_question_entity::Model) -> Self {
+        let asked_by = row.asked_by_address.map(|address| AskedBy {
+            name: row
+                .asked_by_name
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| address.clone()),
+            address,
+            machine: row.asked_by_machine,
+        });
         Self {
             id: Some(row.id),
             conversation_id: Some(row.conversation_id),
@@ -246,6 +335,7 @@ impl From<side_question_entity::Model> for SideQuestionRecord {
             synthetic: row.synthetic,
             fallback_notice: row.fallback_notice,
             created_at: row.created_at,
+            asked_by,
         }
     }
 }
@@ -338,7 +428,10 @@ async fn resolve_connection(
 
 /// Ask a side question and keep the exchange. Runs on the conversation's live
 /// Claude Code connection (opening one if none is), never touches a running
-/// turn, and sends the newest stored exchanges along as `history`.
+/// turn, and sends the newest stored exchanges of the user's own along as
+/// `history`. `asked_by` names the agent session asking, when it is not the
+/// user: its question carries no history and is kept apart (see the module
+/// docs).
 pub async fn ask(
     manager: &ConnectionManager,
     db: &AppDatabase,
@@ -346,9 +439,34 @@ pub async fn ask(
     data_dir: &Path,
     target: SideQuestionTarget,
     question: &str,
+    asked_by: Option<AskedBy>,
+) -> Result<SideQuestionRecord, AcpError> {
+    let outcome = ask_inner(manager, db, emitter, data_dir, &target, question, asked_by).await;
+    // Every failure reaches the client as an error status and nowhere else, so
+    // it is logged here, with what it was asked of.
+    if let Err(e) = &outcome {
+        tracing::warn!(
+            conversation_id = ?target.conversation_id,
+            connection_id = ?target.connection_id,
+            code = e.code().unwrap_or("protocol"),
+            "[ACP] side question failed: {e}"
+        );
+    }
+    outcome
+}
+
+async fn ask_inner(
+    manager: &ConnectionManager,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    data_dir: &Path,
+    target: &SideQuestionTarget,
+    question: &str,
+    asked_by: Option<AskedBy>,
 ) -> Result<SideQuestionRecord, AcpError> {
     let question = normalize_question(question)?;
-    let conn_id = resolve_connection(manager, db, emitter, data_dir, &target).await?;
+    let asked_by = asked_by.map(AskedBy::normalize).transpose()?;
+    let conn_id = resolve_connection(manager, db, emitter, data_dir, target).await?;
     let conversation_id = match target.conversation_id {
         Some(id) => Some(id),
         None => match manager.get_state(&conn_id).await {
@@ -356,7 +474,7 @@ pub async fn ask(
             None => None,
         },
     };
-    let history = match conversation_id {
+    let history = match conversation_id.filter(|_| asked_by.is_none()) {
         Some(id) => side_question_service::replay_history(&db.conn, id, HISTORY_REPLAY_LIMIT)
             .await
             .map(|rows| {
@@ -382,6 +500,7 @@ pub async fn ask(
             synthetic: reply.synthetic,
             fallback_notice: reply.fallback_notice,
             created_at: Utc::now(),
+            asked_by,
         });
     };
     let stored = side_question_service::insert(
@@ -392,6 +511,7 @@ pub async fn ask(
             answer: reply.answer.clone(),
             synthetic: reply.synthetic,
             fallback_notice: reply.fallback_notice.clone(),
+            asked_by: asked_by.clone().map(Into::into),
         },
     )
     .await;
@@ -408,6 +528,7 @@ pub async fn ask(
                 synthetic: reply.synthetic,
                 fallback_notice: reply.fallback_notice,
                 created_at: Utc::now(),
+                asked_by,
             }
         }
     })
@@ -577,6 +698,66 @@ mod tests {
             map_agent_error(agent_client_protocol::Error::request_cancelled()),
             AcpError::SideQuestionFailed(_)
         ));
+        // What every request still out gets when the agent's output ends: it
+        // exited or was stopped mid-answer.
+        let closed = agent_client_protocol::Error::internal_error().data(serde_json::json!({
+            "reason": agent_client_protocol::INCOMING_TRANSPORT_CLOSED_REASON,
+            "method": SIDE_QUESTION_METHOD,
+        }));
+        assert!(matches!(
+            map_agent_error(closed),
+            AcpError::SideQuestionInterrupted
+        ));
+    }
+
+    #[test]
+    fn an_asker_is_trimmed_named_and_needs_an_address() {
+        let asked_by = AskedBy {
+            name: "  shell ".into(),
+            address: " 334@box ".into(),
+            machine: Some(" box ".into()),
+        }
+        .normalize()
+        .unwrap();
+        assert_eq!(
+            asked_by,
+            AskedBy {
+                name: "shell".into(),
+                address: "334@box".into(),
+                machine: Some("box".into()),
+            }
+        );
+        let unnamed = AskedBy {
+            name: " ".into(),
+            address: "12@mac".into(),
+            machine: Some("".into()),
+        }
+        .normalize()
+        .unwrap();
+        assert_eq!(unnamed.name, "12@mac");
+        assert_eq!(unnamed.machine, None);
+        for refused in [
+            AskedBy {
+                name: "shell".into(),
+                address: "  ".into(),
+                machine: None,
+            },
+            AskedBy {
+                name: "x".repeat(MAX_ASKED_BY_CHARS + 1),
+                address: "334@box".into(),
+                machine: None,
+            },
+        ] {
+            assert!(matches!(
+                refused.normalize(),
+                Err(AcpError::InvalidSideQuestion(_))
+            ));
+        }
+        // The request's shape: `machine` may be left out.
+        let wire: AskedBy =
+            serde_json::from_value(serde_json::json!({"name": "shell", "address": "334@box"}))
+                .unwrap();
+        assert_eq!(wire.machine, None);
     }
 
     #[test]
@@ -603,10 +784,12 @@ mod tests {
             synthetic: false,
             fallback_notice: None,
             created_at: DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+            asked_by: None,
         };
         let wire = serde_json::to_value(&record).unwrap();
         assert_eq!(wire["conversationId"], 7);
         assert_eq!(wire["fallbackNotice"], serde_json::Value::Null);
+        assert_eq!(wire["askedBy"], serde_json::Value::Null);
         assert_eq!(wire["answer"], "because");
         assert!(wire["createdAt"]
             .as_str()
@@ -737,6 +920,7 @@ mod tests {
             &data_dir,
             target(),
             "  first?  ",
+            None,
         )
         .await
         .expect("answered");
@@ -754,6 +938,7 @@ mod tests {
                 answer: Some("(API error: overloaded)".into()),
                 synthetic: true,
                 fallback_notice: None,
+                asked_by: None,
             },
         )
         .await
@@ -765,6 +950,7 @@ mod tests {
             &data_dir,
             target(),
             "second?",
+            None,
         )
         .await
         .expect("answered");
@@ -795,6 +981,7 @@ mod tests {
                     answer: Some(format!("a{i}")),
                     synthetic: false,
                     fallback_notice: None,
+                    asked_by: None,
                 },
             )
             .await
@@ -807,6 +994,7 @@ mod tests {
             &data_dir,
             target(),
             "latest?",
+            None,
         )
         .await
         .expect("answered");
@@ -836,6 +1024,7 @@ mod tests {
                 conversation_id: None,
             },
             "ok?",
+            None,
         )
         .await
         .expect("answered");
@@ -882,11 +1071,188 @@ mod tests {
                 conversation_id: Some(mine),
             },
             "which one?",
+            None,
         )
         .await
         .expect("answered");
         assert_eq!(record.answer.as_deref(), Some("right"));
         assert!(wrong.lock().unwrap().is_empty());
         assert_eq!(right.lock().unwrap().len(), 1);
+    }
+
+    fn peer(address: &str) -> AskedBy {
+        AskedBy {
+            name: "pilot: stand-in".into(),
+            address: address.into(),
+            machine: Some("box".into()),
+        }
+    }
+
+    /// Another session's question is answered and kept with its asker, but
+    /// it is no part of the user's side conversation: it carries no history,
+    /// and it never goes back as history with a later question, the user's
+    /// or another session's.
+    #[tokio::test]
+    async fn questions_other_sessions_ask_are_kept_apart_and_never_replayed() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/side-question").await;
+        let conversation = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let manager = ConnectionManager::new();
+        let histories = connection(&manager, "c1", true, "An answer.").await;
+        let data_dir = std::env::temp_dir();
+        let emitter = EventEmitter::Noop;
+        let ask_as = |question: &'static str, asked_by: Option<AskedBy>| {
+            ask(
+                &manager,
+                &db,
+                &emitter,
+                &data_dir,
+                SideQuestionTarget {
+                    connection_id: Some("c1".into()),
+                    conversation_id: Some(conversation),
+                },
+                question,
+                asked_by,
+            )
+        };
+
+        ask_as("mine?", None).await.expect("answered");
+        let from_peer = ask_as("yours?", Some(peer(" 334@box ")))
+            .await
+            .expect("answered");
+        assert_eq!(
+            from_peer.asked_by,
+            Some(peer("334@box")),
+            "kept, with its asker"
+        );
+        let wire = serde_json::to_value(&from_peer).unwrap();
+        assert_eq!(
+            wire["askedBy"],
+            serde_json::json!({"name": "pilot: stand-in", "address": "334@box", "machine": "box"})
+        );
+        ask_as("mine again?", None).await.expect("answered");
+        ask_as("another peer?", Some(peer("12@mac")))
+            .await
+            .expect("answered");
+
+        let mine = || SideQuestionExchange {
+            question: "mine?".into(),
+            answer: "An answer.".into(),
+        };
+        {
+            let histories = histories.lock().unwrap();
+            assert_eq!(histories.len(), 4);
+            assert!(histories[0].is_empty());
+            assert!(histories[1].is_empty(), "a session's question carries none");
+            assert_eq!(histories[2], [mine()], "the peer's exchange is left out");
+            assert!(histories[3].is_empty(), "nor the user's, for a session");
+        }
+
+        // All of them are listed; the panel tells them apart by `askedBy`.
+        let listed = list(&db, conversation).await.unwrap();
+        let askers: Vec<_> = listed
+            .iter()
+            .map(|r| r.asked_by.as_ref().map(|a| a.address.as_str()))
+            .collect();
+        assert_eq!(askers, [None, Some("334@box"), None, Some("12@mac")]);
+
+        // An asker without an address is refused before anything is asked.
+        let refused = ask_as(
+            "who?",
+            Some(AskedBy {
+                name: "shell".into(),
+                address: String::new(),
+                machine: None,
+            }),
+        )
+        .await;
+        assert!(matches!(refused, Err(AcpError::InvalidSideQuestion(_))));
+        assert_eq!(histories.lock().unwrap().len(), 4);
+    }
+
+    /// The pilot's HTTP 500 (2026-12-11): a connection opened only to answer
+    /// side questions is never anything but `Connected`, and the idle sweep
+    /// ended one 4.5 s into an answer the model had already given. A question
+    /// waiting for its answer now keeps its connection from the sweep and from
+    /// a passive release, and the idle allowance starts over from the answer.
+    #[tokio::test]
+    async fn a_connection_is_never_swept_while_an_answer_is_on_its_way() {
+        use crate::acp::idle_sweep::WarmPolicy;
+
+        let manager = Arc::new(ConnectionManager::new());
+        let mut rx = manager
+            .insert_test_connection_live("c1", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        let state = manager.get_state("c1").await.expect("registered");
+        state.write().await.codeg_extensions.side_question = true;
+        // The stand-in loop holds the question until the test answers it.
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut held_tx = Some(held_tx);
+            while let Some(command) = rx.recv().await {
+                if let ConnectionCommand::SideQuestion { reply, .. } = command {
+                    if let Some(held) = held_tx.take() {
+                        let _ = held.send(reply);
+                    }
+                }
+            }
+        });
+        let asking = tokio::spawn({
+            let manager = Arc::clone(&manager);
+            async move {
+                manager
+                    .side_question("c1", "still there?".into(), Vec::new())
+                    .await
+            }
+        });
+        let reply = tokio::time::timeout(Duration::from_secs(5), held_rx)
+            .await
+            .expect("the question reached the connection")
+            .expect("held");
+        assert_eq!(state.read().await.side_questions_in_flight, 1);
+
+        let long_ago = || Utc::now() - chrono::Duration::seconds(600);
+        state.write().await.last_activity_at = long_ago();
+        assert_eq!(
+            manager
+                .sweep_idle_with(Duration::from_secs(180), WarmPolicy::disabled())
+                .await,
+            0,
+            "busy while the answer is on its way"
+        );
+        assert!(matches!(
+            manager
+                .release_with("c1", WarmPolicy::disabled())
+                .await
+                .unwrap(),
+            crate::acp::manager::ReleaseOutcome::KeptWarm
+        ));
+        assert!(manager.get_state("c1").await.is_some());
+
+        let _ = reply.send(Ok(SideQuestionReply {
+            answer: Some("Yes.".into()),
+            synthetic: false,
+            fallback_notice: None,
+        }));
+        let answered = asking.await.unwrap().expect("answered");
+        assert_eq!(answered.answer.as_deref(), Some("Yes."));
+        {
+            let s = state.read().await;
+            assert_eq!(s.side_questions_in_flight, 0);
+            assert!(
+                Utc::now() - s.last_activity_at < chrono::Duration::seconds(30),
+                "the idle allowance runs from the answer"
+            );
+        }
+
+        // Idle for real now: swept as before.
+        state.write().await.last_activity_at = long_ago();
+        assert_eq!(
+            manager
+                .sweep_idle_with(Duration::from_secs(180), WarmPolicy::disabled())
+                .await,
+            1
+        );
+        assert!(manager.get_state("c1").await.is_none());
     }
 }

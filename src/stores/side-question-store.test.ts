@@ -9,7 +9,11 @@ import {
 
 const S = "conv:7"
 
-function record(id: number, question: string): SideQuestionRecord {
+function record(
+  id: number,
+  question: string,
+  askedBy: SideQuestionRecord["askedBy"] = null
+): SideQuestionRecord {
   return {
     id,
     conversationId: 7,
@@ -18,8 +22,11 @@ function record(id: number, question: string): SideQuestionRecord {
     synthetic: false,
     fallbackNotice: null,
     createdAt: "2026-11-12T10:00:00Z",
+    askedBy,
   }
 }
+
+const peer = { name: "shell", address: "334@box", machine: "box" }
 
 const panel = () =>
   useSideQuestionStore.getState().panels[S] ?? EMPTY_SIDE_QUESTION_PANEL
@@ -93,5 +100,49 @@ describe("side-question store", () => {
     ).toBe(EMPTY_SIDE_QUESTION_PANEL)
     store().close(S)
     expect(panel().open).toBe(false)
+  })
+
+  it("keeps what other sessions asked out of the exchanges it steps through", () => {
+    store().addPending(S, "local-1", "mine now?")
+    store().loadHistory(S, [
+      record(1, "mine?"),
+      record(2, "theirs?", peer),
+      record(3, "mine too?"),
+    ])
+    expect(panel().entries.map((e) => e.question)).toEqual([
+      "mine?",
+      "mine too?",
+      "mine now?",
+    ])
+    expect(panel().index).toBe(2)
+    expect(panel().fromOthers.map((r) => r.question)).toEqual(["theirs?"])
+  })
+
+  it("refreshes what other sessions asked without touching the user's own", () => {
+    store().loadHistory(S, [record(1, "mine?"), record(2, "theirs?", peer)])
+    store().show(S, 0)
+    const before = panel()
+    // Same list again: nothing changes.
+    store().refreshFromOthers(S, [
+      record(1, "mine?"),
+      record(2, "theirs?", peer),
+    ])
+    expect(panel()).toBe(before)
+    store().refreshFromOthers(S, [
+      record(1, "mine?"),
+      record(2, "theirs?", peer),
+      record(4, "mine, from another window?"),
+      record(5, "theirs again?", peer),
+    ])
+    expect(panel().fromOthers.map((r) => r.id)).toEqual([2, 5])
+    expect(panel().entries.map((e) => e.question)).toEqual(["mine?"])
+    expect(panel().index).toBe(0)
+  })
+
+  it("clears what other sessions asked with the rest", () => {
+    store().loadHistory(S, [record(1, "mine?"), record(2, "theirs?", peer)])
+    store().clear(S)
+    expect(panel().entries).toEqual([])
+    expect(panel().fromOthers).toEqual([])
   })
 })

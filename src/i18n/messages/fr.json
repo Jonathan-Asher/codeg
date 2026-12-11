@@ -4635,7 +4635,9 @@
         "failed": "La question annexe n'a pas pu recevoir de réponse.",
         "retry": "Réessayer",
         "notice": "Message de Claude Code",
-        "noAnswer": "Claude Code n'a pas répondu."
+        "noAnswer": "Claude Code n'a pas répondu.",
+        "fromOtherSessions": "D'autres sessions ({count})",
+        "fromOtherSessionsHint": "Questions posées à cette session par d'autres sessions d'agents. Elles restent à part et ne sont jamais renvoyées à l'agent avec vos questions annexes."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Paramètres > Agents",

@@ -162,6 +162,13 @@ pub enum AcpError {
     /// cancellation.
     #[error("{0}")]
     SideQuestionFailed(String),
+    /// The session's connection ended while the side question was out: the
+    /// agent process exited or was stopped (its tab closed, the run that
+    /// opened it ended), so no answer can arrive, although the model may
+    /// already have been called. Nothing is stored; asking again opens the
+    /// session anew.
+    #[error("The session's agent stopped before its answer to the side question arrived (its connection closed mid-answer), so the answer is lost; the model may already have been called. Ask again.")]
+    SideQuestionInterrupted,
     /// The side question is empty or too long. Carries which.
     #[error("invalid side question: {0}")]
     InvalidSideQuestion(String),
@@ -258,6 +265,7 @@ impl AcpError {
             Self::SideQuestionUnsupported => Some("side_question_unsupported"),
             Self::SideQuestionTimedOut { .. } => Some("side_question_timed_out"),
             Self::SideQuestionFailed(_) => Some("side_question_failed"),
+            Self::SideQuestionInterrupted => Some("side_question_interrupted"),
             Self::InvalidSideQuestion(_) => Some("invalid_side_question"),
             Self::AgentRuntimeOutdated(_) => Some("agent_runtime_outdated"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),

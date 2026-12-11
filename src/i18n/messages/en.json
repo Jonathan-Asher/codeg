@@ -4635,7 +4635,9 @@
         "failed": "The side question could not be answered.",
         "retry": "Retry",
         "notice": "Notice from Claude Code",
-        "noAnswer": "Claude Code gave no answer."
+        "noAnswer": "Claude Code gave no answer.",
+        "fromOtherSessions": "From other sessions ({count})",
+        "fromOtherSessionsHint": "Questions other agent sessions asked this one. They are kept apart and never sent back to the agent with your side questions."
       },
       "welcomeInputPanel": {
         "agentsSettingsPath": "Settings > Agents",

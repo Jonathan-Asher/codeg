@@ -8729,6 +8729,20 @@ export interface SideQuestionRecord {
   /** Claude Code's note that a fallback model answered after a refusal. */
   fallbackNotice: string | null
   createdAt: string
+  /** The agent session that asked it; null (or absent, from a server that
+   *  predates it) for the user's own `/btw`. Listed apart in the panel and
+   *  never replayed as history. */
+  askedBy?: SideQuestionAskedBy | null
+}
+
+/** Another agent session that asked a side question (Rust
+ *  `side_question::AskedBy`). */
+export interface SideQuestionAskedBy {
+  /** The session's name; the address when it gave none. */
+  name: string
+  /** Where it can be reached, e.g. `334@box`. */
+  address: string
+  machine: string | null
 }
 
 /**

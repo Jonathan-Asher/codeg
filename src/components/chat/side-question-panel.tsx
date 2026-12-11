@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, type KeyboardEvent } from "react"
+import { useId, useState, type KeyboardEvent } from "react"
 import {
   ChevronLeft,
   ChevronRight,
@@ -10,6 +10,7 @@ import {
   MessageCircleQuestion,
   RotateCw,
   Trash2,
+  Users,
   X,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -17,6 +18,7 @@ import { useTranslations } from "next-intl"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { Button } from "@/components/ui/button"
 import { CHAT_TEXT_SCOPE_CLASS } from "@/lib/chat-text-scale"
+import type { SideQuestionRecord } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import type {
   SideQuestionEntry,
@@ -43,7 +45,8 @@ const ICON_BUTTON = "size-7 text-muted-foreground hover:text-foreground"
  * `lib/side-question`): the question, then a spinner until the answer arrives
  * as Markdown. Earlier exchanges are a step away; the answer can be copied or
  * taken into a fork of the conversation, where the agent has its tools.
- * Nothing here is part of the conversation. Esc closes it.
+ * Nothing here is part of the conversation. Esc closes it. What other agent
+ * sessions asked this one is listed apart, in a group that starts collapsed.
  */
 export function SideQuestionPanel({
   panel,
@@ -64,6 +67,7 @@ export function SideQuestionPanel({
     setConfirmingFor(confirming ? screenKey : null)
   const entry = panel.entries[panel.index] ?? null
   const total = panel.entries.length
+  const fromOthers = panel.fromOthers
 
   if (!panel.open) return null
 
@@ -163,7 +167,7 @@ export function SideQuestionPanel({
               <GitFork className="size-3.5" />
             </Button>
           )}
-          {onClear && total > 0 && !confirmingClear && (
+          {onClear && total + fromOthers.length > 0 && !confirmingClear && (
             <Button
               type="button"
               variant="ghost"
@@ -288,6 +292,108 @@ export function SideQuestionPanel({
           </>
         )}
       </div>
+
+      {fromOthers.length > 0 && <FromOtherSessions records={fromOthers} />}
+    </div>
+  )
+}
+
+/**
+ * What other agent sessions asked this one, newest first, under a toggle that
+ * starts collapsed: they are not the user's side conversation, and none of
+ * them goes back to the agent as history.
+ */
+function FromOtherSessions({ records }: { records: SideQuestionRecord[] }) {
+  const t = useTranslations("Folder.chat.sideQuestion")
+  const [open, setOpen] = useState(false)
+  const listId = useId()
+  const newestFirst = records.slice().reverse()
+
+  return (
+    <div
+      className="border-t border-border/50"
+      data-testid="side-question-from-others"
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-7 w-full justify-start gap-1.5 rounded-none px-3 text-xs font-normal text-muted-foreground hover:text-foreground"
+        aria-expanded={open}
+        aria-controls={listId}
+        title={t("fromOtherSessionsHint")}
+        onClick={() => setOpen((was) => !was)}
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 transition-transform",
+            open ? "rotate-90" : "rtl:rotate-180"
+          )}
+        />
+        <Users aria-hidden className="size-3.5 shrink-0" />
+        {t("fromOtherSessions", { count: records.length })}
+      </Button>
+      {open && (
+        <ul
+          id={listId}
+          className="max-h-72 space-y-2 overflow-auto px-3.5 pb-2.5"
+        >
+          {newestFirst.map((record, i) => {
+            const asker = record.askedBy
+            return (
+              <li
+                key={record.id ?? `from-other-${i}`}
+                data-testid="side-question-from-other"
+                className="space-y-1 rounded-md border border-border/50 bg-muted/30 px-2.5 py-1.5"
+              >
+                {asker && (
+                  <div
+                    className="flex min-w-0 items-baseline gap-1.5 text-xs"
+                    title={
+                      asker.machine
+                        ? `${asker.address} · ${asker.machine}`
+                        : asker.address
+                    }
+                  >
+                    <span
+                      dir="auto"
+                      className="min-w-0 truncate font-medium text-foreground"
+                    >
+                      {asker.name}
+                    </span>
+                    {asker.name !== asker.address && (
+                      <span className="shrink-0 text-muted-foreground">
+                        {asker.address}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <p
+                  dir="auto"
+                  className="whitespace-pre-wrap break-words text-xs text-muted-foreground"
+                >
+                  {record.question}
+                </p>
+                {record.synthetic && (
+                  <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                    {t("notice")}
+                  </p>
+                )}
+                {record.answer ? (
+                  <div className="prose prose-sm max-w-none text-sm dark:prose-invert">
+                    <MessageResponse>{record.answer}</MessageResponse>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    {t("noAnswer")}
+                  </p>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </div>
   )
 }

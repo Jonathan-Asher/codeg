@@ -109,6 +109,7 @@ pub(crate) fn busy_label(reason: ConnectionBusy) -> &'static str {
         ConnectionBusy::RemoteControl => "remote_control",
         ConnectionBusy::DelegatedChild => "delegated_child",
         ConnectionBusy::Goal => "goal",
+        ConnectionBusy::SideQuestion => "side_question",
     }
 }
 

@@ -18,6 +18,18 @@ pub struct NewSideQuestion {
     pub answer: Option<String>,
     pub synthetic: bool,
     pub fallback_notice: Option<String>,
+    /// The agent session that asked it; `None` for the user's own.
+    pub asked_by: Option<SideQuestionAsker>,
+}
+
+/// Another agent session that asked a side question (the columns
+/// `asked_by_*` of `side_question`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideQuestionAsker {
+    pub name: String,
+    /// Never empty: it is what marks a row as asked by another session.
+    pub address: String,
+    pub machine: Option<String>,
 }
 
 pub async fn insert(
@@ -31,6 +43,12 @@ pub async fn insert(
         synthetic: Set(exchange.synthetic),
         fallback_notice: Set(exchange.fallback_notice),
         created_at: Set(Utc::now()),
+        asked_by_name: Set(exchange.asked_by.as_ref().map(|asker| asker.name.clone())),
+        asked_by_address: Set(exchange
+            .asked_by
+            .as_ref()
+            .map(|asker| asker.address.clone())),
+        asked_by_machine: Set(exchange.asked_by.and_then(|asker| asker.machine)),
         ..Default::default()
     };
     Ok(row.insert(conn).await?)
@@ -53,9 +71,12 @@ pub async fn list(
 }
 
 /// The exchanges a new side question carries as `history`: the newest `limit`
-/// the model itself answered, oldest first. A notice from Claude Code
-/// (`synthetic`) and an empty answer are not part of the conversation the
-/// model had, so they are left out.
+/// the model itself answered for the user, oldest first. A notice from
+/// Claude Code (`synthetic`) and an empty answer are not part of the
+/// conversation the model had, so they are left out; so is every question
+/// another agent session asked: those are that session's business, not the
+/// user's side conversation, and none of them goes back to the agent with a
+/// later question, the user's or another session's.
 pub async fn replay_history(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -65,6 +86,8 @@ pub async fn replay_history(
         .filter(side_question::Column::ConversationId.eq(conversation_id))
         .filter(side_question::Column::Synthetic.eq(false))
         .filter(side_question::Column::Answer.is_not_null())
+        .filter(side_question::Column::AskedByAddress.is_null())
+        .filter(side_question::Column::AskedByName.is_null())
         .order_by_desc(side_question::Column::Id)
         .limit(limit)
         .all(conn)
@@ -98,6 +121,15 @@ mod tests {
             answer: answer.map(str::to_string),
             synthetic: false,
             fallback_notice: None,
+            asked_by: None,
+        }
+    }
+
+    fn asker(address: &str) -> SideQuestionAsker {
+        SideQuestionAsker {
+            name: "shell".to_string(),
+            address: address.to_string(),
+            machine: Some("box".to_string()),
         }
     }
 
@@ -163,6 +195,77 @@ mod tests {
         let all = replay_history(&db.conn, conversation, 20).await.unwrap();
         let questions: Vec<_> = all.iter().map(|(q, _)| q.as_str()).collect();
         assert_eq!(questions, ["first", "later0", "later1", "later2"]);
+    }
+
+    /// Questions other agent sessions asked are stored and listed with their
+    /// asker, and never replayed: not with the user's next question, not with
+    /// another session's.
+    #[tokio::test]
+    async fn replay_leaves_out_questions_other_sessions_asked() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/side-question").await;
+        let conversation = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        insert(&db.conn, exchange(conversation, "mine", Some("one")))
+            .await
+            .unwrap();
+        let asked = insert(
+            &db.conn,
+            NewSideQuestion {
+                asked_by: Some(asker("334@box")),
+                ..exchange(conversation, "from a peer", Some("two"))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked.asked_by_name.as_deref(), Some("shell"));
+        assert_eq!(asked.asked_by_address.as_deref(), Some("334@box"));
+        assert_eq!(asked.asked_by_machine.as_deref(), Some("box"));
+        insert(
+            &db.conn,
+            NewSideQuestion {
+                asked_by: Some(SideQuestionAsker {
+                    machine: None,
+                    ..asker("12@mac")
+                }),
+                ..exchange(conversation, "from another peer", Some("three"))
+            },
+        )
+        .await
+        .unwrap();
+        insert(&db.conn, exchange(conversation, "mine again", Some("four")))
+            .await
+            .unwrap();
+
+        let history = replay_history(&db.conn, conversation, 20).await.unwrap();
+        assert_eq!(
+            history,
+            [
+                ("mine".to_string(), "one".to_string()),
+                ("mine again".to_string(), "four".to_string())
+            ]
+        );
+        // Still listed, all four, with the asker kept.
+        let listed = list(&db.conn, conversation, 10).await.unwrap();
+        let askers: Vec<_> = listed
+            .iter()
+            .map(|row| row.asked_by_address.as_deref())
+            .collect();
+        assert_eq!(askers, [None, Some("334@box"), Some("12@mac"), None]);
+        // The limit counts only what is replayed: the newest one of the
+        // user's own, however many peers asked since.
+        for i in 0..3 {
+            insert(
+                &db.conn,
+                NewSideQuestion {
+                    asked_by: Some(asker("334@box")),
+                    ..exchange(conversation, &format!("peer{i}"), Some("x"))
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let newest = replay_history(&db.conn, conversation, 1).await.unwrap();
+        assert_eq!(newest, [("mine again".to_string(), "four".to_string())]);
     }
 
     #[tokio::test]

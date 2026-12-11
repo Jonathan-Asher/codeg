@@ -9,6 +9,10 @@ import type { SideQuestionRecord } from "@/lib/types"
  * panel and a question still on its way survive the tab being hidden or
  * remounted. Local to this window: the exchanges themselves live on the
  * backend.
+ *
+ * Questions other agent sessions asked this one (`askedBy`) are not the
+ * user's: they are kept in `fromOthers`, out of the exchanges the panel
+ * steps through.
  */
 
 export type SideQuestionStatus = "pending" | "answered" | "failed"
@@ -33,6 +37,8 @@ export interface SideQuestionPanelState {
   index: number
   /** The stored exchanges were fetched for this scope. */
   historyLoaded: boolean
+  /** What other agent sessions asked this one, oldest first. */
+  fromOthers: SideQuestionRecord[]
 }
 
 export const EMPTY_SIDE_QUESTION_PANEL: SideQuestionPanelState = {
@@ -40,7 +46,12 @@ export const EMPTY_SIDE_QUESTION_PANEL: SideQuestionPanelState = {
   entries: [],
   index: 0,
   historyLoaded: false,
+  fromOthers: [],
 }
+
+/** Another agent session asked it, not the user. */
+export const askedByOtherSession = (record: SideQuestionRecord) =>
+  record.askedBy != null
 
 interface SideQuestionStore {
   panels: Record<string, SideQuestionPanelState>
@@ -61,9 +72,13 @@ interface SideQuestionStore {
   ) => void
   /** Put a pending or failed entry back on its way (Retry). */
   retry: (scope: string, key: string) => void
-  /** The stored exchanges, fetched once: they go before anything asked since
-   *  the panel opened, without repeating one already here. */
+  /** The stored exchanges, fetched once: the user's own go before anything
+   *  asked since the panel opened, without repeating one already here; the
+   *  ones other sessions asked go to `fromOthers`. */
   loadHistory: (scope: string, records: SideQuestionRecord[]) => void
+  /** The stored exchanges, fetched again: only `fromOthers` is taken from
+   *  them (other sessions may have asked since). */
+  refreshFromOthers: (scope: string, records: SideQuestionRecord[]) => void
   /** Forget everything but the questions still on their way. */
   clear: (scope: string) => void
 }
@@ -83,6 +98,10 @@ function update(
 
 const clampIndex = (index: number, length: number) =>
   length === 0 ? 0 : Math.min(Math.max(index, 0), length - 1)
+
+const sameRecords = (a: SideQuestionRecord[], b: SideQuestionRecord[]) =>
+  a.length === b.length &&
+  a.every((record, i) => record.id != null && record.id === b[i].id)
 
 export const useSideQuestionStore = create<SideQuestionStore>()((set) => ({
   panels: {},
@@ -179,6 +198,7 @@ export const useSideQuestionStore = create<SideQuestionStore>()((set) => ({
             .filter((id): id is number => id != null)
         )
         const stored: SideQuestionEntry[] = records
+          .filter((record) => !askedByOtherSession(record))
           .filter((record) => record.id == null || !known.has(record.id))
           .map((record, i) => ({
             key: recordKey(record, `stored-${i}`),
@@ -191,6 +211,7 @@ export const useSideQuestionStore = create<SideQuestionStore>()((set) => ({
         return {
           ...panel,
           historyLoaded: true,
+          fromOthers: records.filter(askedByOtherSession),
           entries,
           // Keep the same exchange on screen (it moved by what went before
           // it); an empty panel shows the newest stored one.
@@ -199,6 +220,15 @@ export const useSideQuestionStore = create<SideQuestionStore>()((set) => ({
               ? panel.index + stored.length
               : Math.max(entries.length - 1, 0),
         }
+      }),
+    })),
+  refreshFromOthers: (scope, records) =>
+    set((state) => ({
+      panels: update(state.panels, scope, (panel) => {
+        const fromOthers = records.filter(askedByOtherSession)
+        return sameRecords(fromOthers, panel.fromOthers)
+          ? panel
+          : { ...panel, fromOthers }
       }),
     })),
   clear: (scope) =>
@@ -210,6 +240,7 @@ export const useSideQuestionStore = create<SideQuestionStore>()((set) => ({
         return {
           ...panel,
           entries,
+          fromOthers: [],
           index: Math.max(entries.length - 1, 0),
         }
       }),

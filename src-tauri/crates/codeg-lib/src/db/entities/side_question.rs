@@ -19,6 +19,17 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub fallback_notice: Option<String>,
     pub created_at: DateTimeUtc,
+    /// Another agent session asked it, not the user (see
+    /// `crate::acp::side_question::AskedBy` and
+    /// `m20261211_000001_side_question_asked_by`): its name, its address
+    /// (e.g. `334@box`) and its machine. The address is set whenever the
+    /// asker is; all three are `None` for the user's own `/btw`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub asked_by_name: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub asked_by_address: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub asked_by_machine: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
