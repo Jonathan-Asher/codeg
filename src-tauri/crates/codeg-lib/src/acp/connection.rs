@@ -17685,7 +17685,7 @@ fn kimi_session_stale(e: &agent_client_protocol::Error) -> bool {
 /// or closed stdout — and what a request sent after that gets at once.
 /// "response to … never received" is the response channel dropped under
 /// `SentRequest::block_task`: the connection's driver itself went away.
-fn lost_the_connection(e: &agent_client_protocol::Error) -> bool {
+pub(crate) fn lost_the_connection(e: &agent_client_protocol::Error) -> bool {
     if agent_client_protocol::is_incoming_transport_closed(e) {
         return true;
     }
@@ -63956,6 +63956,41 @@ mod side_question_tests {
                 "question": "why is it fast?",
                 "history": [{"question": "what changed?", "answer": "the parser"}],
             })
+        );
+    }
+
+    /// An agent that goes away mid-answer (it exited, or codeg ended its
+    /// connection): the question fails as interrupted, in words that say so,
+    /// not with the runtime's bare `Incoming transport closed`.
+    #[tokio::test]
+    async fn a_side_question_the_agent_died_on_says_so() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let agent = tokio::spawn(async move {
+            use futures::StreamExt;
+            let agent_client_protocol::Channel { mut rx, tx } = agent_end;
+            assert!(rx.next().await.is_some(), "the question reaches the agent");
+            drop((rx, tx));
+        });
+
+        let outcome = Client
+            .builder()
+            .connect_with(client_end, async |cx: ConnectionTo<Agent>| {
+                Ok(send_side_question(
+                    &cx,
+                    &SessionId::new("s1"),
+                    "still there?",
+                    &[],
+                    Duration::from_secs(5),
+                )
+                .await)
+            })
+            .await
+            .expect("client connection");
+        agent.await.unwrap();
+
+        assert!(
+            matches!(outcome, Err(AcpError::SideQuestionInterrupted)),
+            "{outcome:?}"
         );
     }
 

@@ -1218,6 +1218,13 @@ pub struct SessionState {
     /// carried on `to_snapshot()` so the composer offers `/btw` only where a
     /// side question can be answered.
     pub codeg_extensions: crate::acp::side_question::CodegExtensions,
+    /// Side questions sent on this connection whose answer has not come back
+    /// yet (see `ConnectionManager::side_question`). One runs beside the
+    /// turn, never as one, so neither `Prompting` nor `turn_in_flight` shows
+    /// it: this count is what keeps the idle sweep, a passive release and a
+    /// conversation move from ending the agent mid-answer (`teardown_blocker`
+    /// in `acp::manager`). Backend-internal.
+    pub side_questions_in_flight: u32,
     /// Whether this launch asks Claude Code for prompt suggestions (the
     /// setting as it stood at connect, see `acp::prompt_suggestions`). Read
     /// when the session's requests are built. Backend-internal.
@@ -1469,6 +1476,7 @@ impl SessionState {
             claude_auth_retry_prompt: None,
             claude_auth_respawning: false,
             codeg_extensions: crate::acp::side_question::CodegExtensions::default(),
+            side_questions_in_flight: 0,
             prompt_suggestions: crate::acp::prompt_suggestions::PromptSuggestions::Default,
             prompt_suggestion: None,
             prompt_suggestion_latest_id: 0,

@@ -12,19 +12,21 @@ use crate::acp::manager::ConnectionManager;
 use crate::acp::prompt_suggestions::{
     self, PromptSuggestionSettings, PromptSuggestionStats, SuggestionAction,
 };
-use crate::acp::side_question::{self, SideQuestionRecord, SideQuestionTarget};
+use crate::acp::side_question::{self, AskedBy, SideQuestionRecord, SideQuestionTarget};
 use crate::app_error::AppCommandError;
 use crate::db::AppDatabase;
 use crate::web::event_bridge::EventEmitter;
 
 /// Ask a side question on the conversation's live Claude Code connection
 /// (`connection_id`, else the conversation's own, else one opened for it).
-/// Resolves with the stored exchange once the agent answered.
+/// Resolves with the stored exchange once the agent answered. `asked_by`
+/// names the agent session asking, when it is not the user.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_side_question(
     connection_id: Option<String>,
     conversation_id: Option<i32>,
     question: String,
+    asked_by: Option<AskedBy>,
     db: State<'_, AppDatabase>,
     manager: State<'_, ConnectionManager>,
     app_handle: tauri::AppHandle,
@@ -44,6 +46,7 @@ pub async fn acp_side_question(
             conversation_id,
         },
         &question,
+        asked_by,
     )
     .await
 }
