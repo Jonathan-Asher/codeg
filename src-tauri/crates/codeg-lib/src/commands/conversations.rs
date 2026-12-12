@@ -4086,6 +4086,68 @@ pub async fn update_conversation_pinned(
     Ok(())
 }
 
+/// Archive or unarchive a conversation: the event-free DB primitive (see
+/// `conversation_service::update_archived`). `Ok(true)` when the archive
+/// state changed; archiving an archived row (or unarchiving one that isn't)
+/// is a no-op that answers `false`.
+pub async fn update_conversation_archived_core(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    archived: bool,
+) -> Result<bool, AppCommandError> {
+    conversation_service::update_archived(conn, conversation_id, archived)
+        .await
+        .map_err(AppCommandError::from)
+}
+
+/// Per-session archive as the routes run it, shared by the Tauri command and
+/// the web handler: write the flag, broadcast the row (a `conversation://changed`
+/// upsert carrying `archived_at`) so every client moves it into or out of its
+/// "Archived" row, and — when it was just archived — close its tabs in every
+/// space, the Default one included, with the tab invalidation broadcast so open
+/// windows drop the tab and other clients see it leave the space. Unarchiving
+/// reopens nothing.
+///
+/// codeg-only: nothing here reaches the agent. A running session keeps
+/// running (its connection is left alone), the agent's files are never
+/// touched, and an agent's own archive (Codex's thread archive) is never
+/// called — unlike a delete.
+pub async fn update_conversation_archived_with_cleanup_core(
+    emitter: &EventEmitter,
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    archived: bool,
+) -> Result<(), AppCommandError> {
+    let changed = update_conversation_archived_core(conn, conversation_id, archived).await?;
+    emit_conversation_upsert(emitter, conn, conversation_id).await;
+    if archived && changed {
+        match tab_service::delete_conversation_tabs_and_bump(conn, conversation_id).await {
+            Ok(inv) => emit_tab_invalidation(emitter, inv),
+            Err(e) => tracing::error!(
+                "[conversations] tab cleanup failed (archive of conversation {conversation_id}): {e}"
+            ),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn update_conversation_archived(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
+    conversation_id: i32,
+    archived: bool,
+) -> Result<(), AppCommandError> {
+    update_conversation_archived_with_cleanup_core(
+        &EventEmitter::from_app(&app),
+        &db.conn,
+        conversation_id,
+        archived,
+    )
+    .await
+}
+
 /// One view report: the conversation the user opened, and how long ago by
 /// the reporting client's clock. An age rather than a timestamp, so a client
 /// whose clock is off still records its views in the right order.
@@ -4859,6 +4921,7 @@ mod tests {
             pinned_at: None,
             last_viewed_at: None,
             pin_order: None,
+            archived_at: None,
             parent_id: Some(1),
             parent_tool_use_id: Some(parent_tool_use_id.into()),
             delegation_call_id: Some("call-1".into()),
@@ -9776,6 +9839,7 @@ mod tests {
                 pinned_at: None,
                 last_viewed_at: None,
                 pin_order: None,
+                archived_at: None,
                 parent_id: None,
                 parent_tool_use_id: None,
                 delegation_call_id: None,

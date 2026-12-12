@@ -2544,6 +2544,7 @@ mod tauri_app {
                 conversations::update_conversation_status,
                 conversations::update_conversation_title,
                 conversations::update_conversation_pinned,
+                conversations::update_conversation_archived,
                 session_move_commands::move_conversation_to_folder,
                 session_transfer_commands::plan_session_transfer,
                 session_transfer_commands::run_session_transfer,

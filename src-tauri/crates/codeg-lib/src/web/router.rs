@@ -537,6 +537,10 @@ pub fn build_router_with_srn(
             post(handlers::conversations::update_conversation_pinned),
         )
         .route(
+            "/update_conversation_archived",
+            post(handlers::conversations::update_conversation_archived),
+        )
+        .route(
             "/move_conversation_to_folder",
             post(handlers::session_move::move_conversation_to_folder),
         )

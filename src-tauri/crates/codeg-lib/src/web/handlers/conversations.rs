@@ -566,6 +566,30 @@ pub async fn update_conversation_pinned(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateConversationArchivedParams {
+    pub conversation_id: i32,
+    pub archived: bool,
+}
+
+/// Archive or unarchive a session. Answers `null` like the pinned route; the
+/// row reaches every client through the `conversation://changed` upsert, and an
+/// archive closes its tabs in every space.
+pub async fn update_conversation_archived(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<UpdateConversationArchivedParams>,
+) -> Result<Json<()>, AppCommandError> {
+    conv_commands::update_conversation_archived_with_cleanup_core(
+        &state.emitter,
+        &state.db.conn,
+        params.conversation_id,
+        params.archived,
+    )
+    .await?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReorderConversationPinsParams {
     pub ordered_ids: Vec<i32>,
 }

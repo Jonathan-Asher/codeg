@@ -605,6 +605,101 @@ async fn reorder_conversation_pins_persists_the_dragged_order() {
     assert_eq!(pin_order_of(&state, unpinned).await, None);
 }
 
+/// `POST /api/update_conversation_archived` answers `null` like the pinned
+/// route, stamps `archived_at` (always on the summary, `null` when not
+/// archived), drops the pin, and closes the session's tab.
+#[tokio::test]
+async fn update_conversation_archived_route_archives_and_unarchives() {
+    let (server, state, _data, _static) = build_test_server_with_state().await;
+    let folder_id = codeg_lib::db::service::folder_service::add_folder(
+        &state.db.conn,
+        "/tmp/codeg-archive-route-test",
+    )
+    .await
+    .expect("seed folder")
+    .id;
+    let id = codeg_lib::commands::conversations::create_conversation_core(
+        &state.db.conn,
+        folder_id,
+        codeg_lib::models::AgentType::Codex,
+        None,
+    )
+    .await
+    .expect("create conversation");
+    codeg_lib::commands::conversations::update_conversation_pinned_core(&state.db.conn, id, true)
+        .await
+        .expect("pin");
+    let summary = |id| {
+        let conn = state.db.conn.clone();
+        async move {
+            let row = codeg_lib::db::service::conversation_service::get_by_id(&conn, id)
+                .await
+                .expect("conversation");
+            serde_json::to_value(row).expect("serialize summary")
+        }
+    };
+    let before = summary(id).await;
+    assert!(
+        before.get("archived_at").is_some_and(Value::is_null),
+        "archived_at is present and null before archiving: {before}"
+    );
+
+    let tab = json!({
+        "id": 0,
+        "folder_id": folder_id,
+        "conversation_id": id,
+        "agent_type": "codex",
+        "position": 0,
+        "is_active": true,
+        "is_pinned": true,
+    });
+    let resp = server
+        .post("/api/save_opened_tabs")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({ "items": [tab], "expectedVersion": 0, "origin": "test" }))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    assert_eq!(resp.json::<Value>()["accepted"], true);
+
+    let resp = server
+        .post("/api/update_conversation_archived")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({ "conversationId": id, "archived": true }))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    assert_eq!(resp.json::<Value>(), Value::Null);
+    let archived = summary(id).await;
+    assert!(
+        archived["archived_at"].is_string(),
+        "archived_at is an ISO timestamp: {archived}"
+    );
+    assert!(archived["pinned_at"].is_null(), "archiving drops the pin");
+    let tabs = server
+        .post("/api/list_opened_tabs")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({}))
+        .await
+        .json::<Value>();
+    assert_eq!(tabs["items"], json!([]), "its tab is closed: {tabs}");
+
+    let resp = server
+        .post("/api/update_conversation_archived")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({ "conversationId": id, "archived": false }))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    assert_eq!(resp.json::<Value>(), Value::Null);
+    assert!(summary(id).await["archived_at"].is_null());
+
+    // A conversation that doesn't exist is an error, not a silent success.
+    let resp = server
+        .post("/api/update_conversation_archived")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({ "conversationId": 999_999, "archived": true }))
+        .await;
+    assert!(!resp.status_code().is_success());
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // codeg-mcp service status
 // ────────────────────────────────────────────────────────────────────────────
