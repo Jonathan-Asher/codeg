@@ -43,6 +43,10 @@ pub enum PushKind {
     Test,
     /// A silent badge-only update (no alert, no sound).
     Badge,
+    /// A silent background push (`content-available`, no alert) to a device
+    /// that loads replies in the background: a turn of this session finished,
+    /// so the app reads it now and has it on screen when it is opened.
+    Prefetch,
 }
 
 impl PushKind {
@@ -54,6 +58,7 @@ impl PushKind {
             PushKind::Critical => "critical",
             PushKind::Test => "test",
             PushKind::Badge => "badge",
+            PushKind::Prefetch => "prefetch",
         }
     }
 }
@@ -239,6 +244,27 @@ impl PushMessage {
         }
     }
 
+    /// The silent background push that goes with `finished`, a turn-finished
+    /// notification, to a device that loads replies in the background and
+    /// does not get `finished` itself ([`PushKind::Prefetch`]).
+    pub fn prefetch_for(finished: &PushMessage) -> Self {
+        Self {
+            kind: PushKind::Prefetch,
+            title: String::new(),
+            body: String::new(),
+            conversation_id: finished.conversation_id,
+            folder_id: finished.folder_id,
+            agent_type: finished.agent_type.clone(),
+            alert_id: uuid::Uuid::new_v4().simple().to_string(),
+            critical_kind: None,
+            needs: None,
+            permission: None,
+            sound: false,
+            badge: None,
+            pending: None,
+        }
+    }
+
     /// A reminder goes out whatever "only when away" says.
     pub fn is_reminder(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.reminder)
@@ -275,7 +301,9 @@ impl PushMessage {
             PushKind::Critical => SoundSlot::Critical,
             PushKind::Error => SoundSlot::Error,
             // A test sounds like what most pushes are; a badge plays nothing.
-            PushKind::TurnFinished | PushKind::Test | PushKind::Badge => SoundSlot::TurnFinished,
+            PushKind::TurnFinished | PushKind::Test | PushKind::Badge | PushKind::Prefetch => {
+                SoundSlot::TurnFinished
+            }
         }
     }
 
@@ -303,11 +331,34 @@ impl PushMessage {
     /// `apns-collapse-id`: a newer notification about the same session
     /// replaces the one still on screen. At most 64 bytes.
     pub fn collapse_id(&self, server_id: &str) -> String {
-        let id = match self.conversation_id {
-            Some(conversation_id) => format!("{server_id}-c{conversation_id}"),
-            None => format!("{server_id}-{}", self.kind.as_str()),
+        let id = match (self.kind, self.conversation_id) {
+            // Never the session's notification: a newer prefetch replaces
+            // only an older one still waiting for the phone.
+            (PushKind::Prefetch, Some(conversation_id)) => {
+                format!("{server_id}-p{conversation_id}")
+            }
+            (_, Some(conversation_id)) => format!("{server_id}-c{conversation_id}"),
+            (_, None) => format!("{server_id}-{}", self.kind.as_str()),
         };
         id.chars().take(64).collect()
+    }
+
+    /// `apns-push-type`: `background` for the silent prefetch, which carries
+    /// no alert; `alert` for everything else (the badge-only update too).
+    pub fn push_type(&self) -> &'static str {
+        match self.kind {
+            PushKind::Prefetch => "background",
+            _ => "alert",
+        }
+    }
+
+    /// `apns-priority`: Apple wants 5 for a background push (10 is refused
+    /// for one), 10 (at once) for the rest.
+    pub fn priority(&self) -> &'static str {
+        match self.kind {
+            PushKind::Prefetch => "5",
+            _ => "10",
+        }
     }
 
     /// `aps.thread-id`: Notification Center groups a session's notifications.
@@ -338,6 +389,33 @@ impl PushMessage {
     /// ([`PushMessage::sound_for`]): `aps` plus codeg's custom fields at the
     /// top level.
     pub fn body_json_for(&self, server_id: &str, sound: &SoundChoice) -> Value {
+        self.body_json_for_device(server_id, sound, false)
+    }
+
+    /// [`PushMessage::body_json_for`] for a device that loads replies in the
+    /// background when `wake`: a turn-finished alert to it also carries
+    /// `content-available: 1`, so iOS hands the app the push in the
+    /// background as well and it reads the reply before it is opened.
+    pub fn body_json_for_device(&self, server_id: &str, sound: &SoundChoice, wake: bool) -> Value {
+        if self.kind == PushKind::Prefetch {
+            // Only `content-available`: a background push with an alert,
+            // a sound or a badge is not delivered as one.
+            let mut body = Map::new();
+            body.insert("aps".into(), json!({ "content-available": 1 }));
+            body.insert("server_id".into(), json!(server_id));
+            body.insert("kind".into(), json!(self.kind.as_str()));
+            body.insert("alert_id".into(), json!(self.alert_id));
+            if let Some(id) = self.conversation_id {
+                body.insert("conversation_id".into(), json!(id));
+            }
+            if let Some(id) = self.folder_id {
+                body.insert("folder_id".into(), json!(id));
+            }
+            if let Some(agent) = &self.agent_type {
+                body.insert("agent_type".into(), json!(agent));
+            }
+            return Value::Object(body);
+        }
         if self.kind == PushKind::Badge {
             return json!({
                 "aps": { "badge": self.badge.unwrap_or(0) },
@@ -373,6 +451,9 @@ impl PushMessage {
         if self.category() == CATEGORY_QUESTION {
             // Lets a notification service extension add the answer buttons.
             aps.insert("mutable-content".into(), json!(1));
+        }
+        if wake && self.kind == PushKind::TurnFinished {
+            aps.insert("content-available".into(), json!(1));
         }
 
         let mut body = Map::new();
@@ -857,5 +938,54 @@ mod tests {
         );
         assert!(!msg.time_sensitive());
         assert_eq!(msg.collapse_id("srv1"), "srv1-badge");
+        assert_eq!(msg.push_type(), "alert");
+        assert_eq!(msg.priority(), "10");
+    }
+
+    #[test]
+    fn a_prefetch_is_a_background_push_with_only_content_available() {
+        let finished = message(PushKind::TurnFinished);
+        let msg = PushMessage::prefetch_for(&finished);
+        assert_ne!(msg.alert_id, finished.alert_id);
+        let body = msg.body_json_for_device("srv1", &SoundChoice::Default, true);
+        assert_eq!(
+            body,
+            json!({
+                "aps": { "content-available": 1 },
+                "server_id": "srv1",
+                "kind": "prefetch",
+                "alert_id": msg.alert_id,
+                "conversation_id": 42,
+                "folder_id": 7,
+                "agent_type": "claude_code"
+            })
+        );
+        assert_eq!(msg.body_json("srv1"), body, "whatever the device's sound");
+        assert_eq!(msg.push_type(), "background");
+        assert_eq!(msg.priority(), "5");
+        assert!(!msg.time_sensitive());
+        assert_eq!(
+            msg.collapse_id("srv1"),
+            "srv1-p42",
+            "never replaces the session's notification"
+        );
+        assert_eq!(finished.push_type(), "alert");
+        assert_eq!(finished.priority(), "10");
+    }
+
+    #[test]
+    fn a_turn_finished_alert_wakes_only_a_device_that_prefetches() {
+        let finished = message(PushKind::TurnFinished);
+        let woken = finished.body_json_for_device("srv1", &SoundChoice::Default, true);
+        assert_eq!(woken["aps"]["content-available"], 1);
+        assert_eq!(woken["aps"]["alert"]["title"], "Fix the login bug");
+        let plain = finished.body_json_for_device("srv1", &SoundChoice::Default, false);
+        assert!(plain["aps"].get("content-available").is_none());
+        assert_eq!(plain, finished.body_json("srv1"));
+        // Only a finished turn brings a reply to read.
+        let mut asking = message(PushKind::NeedsYou);
+        asking.needs = Some(NeedsKind::Question);
+        let body = asking.body_json_for_device("srv1", &SoundChoice::Default, true);
+        assert!(body["aps"].get("content-available").is_none());
     }
 }

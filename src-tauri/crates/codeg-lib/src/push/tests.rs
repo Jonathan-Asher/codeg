@@ -785,3 +785,217 @@ fn a_critical_alert_pushes_with_its_own_id() {
         "⚑ Critical session may be stuck: Deploy"
     );
 }
+
+/// A device whose app reads replies in the background, with these prefs.
+async fn add_prefetching_device(
+    conn: &DatabaseConnection,
+    token: &str,
+    name: &str,
+    prefs: DevicePrefs,
+) -> push_device::Model {
+    let row = add_device(conn, token, name, prefs).await;
+    push_device_service::update_prefs(
+        conn,
+        row.id,
+        &prefs::stored_prefs_json(prefs, &DeviceSounds::default(), true),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// `(token, push type, priority, collapse id, body)` of each request Apple got.
+fn requests(mock: &Mock) -> Vec<(String, String, String, String, Value)> {
+    let seen = mock.seen.lock().unwrap().drain(..).collect::<Vec<_>>();
+    seen.into_iter()
+        .map(|s| {
+            let header = |name: &str| s.headers.get(name).unwrap().to_str().unwrap().to_string();
+            (
+                s.token.clone(),
+                header("apns-push-type"),
+                header("apns-priority"),
+                header("apns-collapse-id"),
+                s.body,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_turn_alert_wakes_the_app_only_on_a_device_that_prefetches() {
+    let db = test_helpers::fresh_in_memory_db().await;
+    let conn = &db.conn;
+    let (sender, mock) = mock_apns().await;
+    add_prefetching_device(conn, "aaaa0001", "Phone", DevicePrefs::default()).await;
+    add_device(conn, "bbbb0002", "Old phone", DevicePrefs::default()).await;
+
+    let report = deliver_with(
+        &sender,
+        conn,
+        &setup(),
+        &turn_finished(1),
+        &looking(false, &[]),
+    )
+    .await;
+    assert_eq!(report.delivered, 2);
+    let sent = requests(&mock);
+    let woken: Vec<(&str, bool)> = sent
+        .iter()
+        .map(|(token, kind, _, _, body)| {
+            assert_eq!(kind, "alert");
+            (
+                token.as_str(),
+                body["aps"].get("content-available").is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(woken, vec![("aaaa0001", true), ("bbbb0002", false)]);
+    assert_eq!(sent[0].4["aps"]["content-available"], 1);
+    assert_eq!(sent[0].4["aps"]["alert"]["title"], "Fix login");
+
+    // Any other kind stays as it was.
+    let report = deliver_with(
+        &sender,
+        conn,
+        &setup(),
+        &question_push(1, false),
+        &looking(false, &[]),
+    )
+    .await;
+    assert_eq!(report.delivered, 2);
+    assert!(requests(&mock)
+        .iter()
+        .all(|r| r.4["aps"].get("content-available").is_none()));
+}
+
+#[tokio::test]
+async fn a_finished_turn_without_an_alert_reaches_a_prefetching_device_silently() {
+    let db = test_helpers::fresh_in_memory_db().await;
+    let conn = &db.conn;
+    let (sender, mock) = mock_apns().await;
+    let off = DevicePrefs {
+        turn_finished: prefs::Delivery::Off,
+        ..DevicePrefs::default()
+    };
+    add_prefetching_device(conn, "aaaa0001", "Phone", DevicePrefs::default()).await;
+    add_prefetching_device(conn, "bbbb0002", "Quiet phone", off).await;
+    add_device(conn, "cccc0003", "Old phone", off).await;
+    let server = server_id(conn).await;
+
+    // At the desk on another session: no turn alert goes out ("only when
+    // away", or off), so both phones that prefetch get the silent push.
+    let at_desk = looking(true, &[2]);
+    assert_eq!(
+        deliver_with(&sender, conn, &setup(), &turn_finished(1), &at_desk).await,
+        DeliveryReport::default()
+    );
+    let report =
+        deliver_prefetch_with(&sender, conn, &setup(), &turn_finished(1), &at_desk, true).await;
+    assert_eq!(report.delivered, 2);
+    let sent = requests(&mock);
+    let tokens: Vec<&str> = sent.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(tokens, vec!["aaaa0001", "bbbb0002"]);
+    for (_, kind, priority, collapse, body) in &sent {
+        assert_eq!(kind, "background");
+        assert_eq!(priority, "5");
+        assert_eq!(collapse, &format!("{server}-p1"));
+        assert_eq!(body["aps"], json!({ "content-available": 1 }));
+        assert_eq!(body["kind"], "prefetch");
+        assert_eq!(body["conversation_id"], 1);
+        assert_eq!(body["folder_id"], 3);
+        assert_eq!(body["server_id"], server.as_str());
+        assert!(body.get("badge").is_none() && body["aps"].get("badge").is_none());
+    }
+
+    // Away: the phone that takes turn alerts gets the alert (which wakes
+    // it), so only the quiet one needs the silent push.
+    let away = looking(false, &[]);
+    let report =
+        deliver_prefetch_with(&sender, conn, &setup(), &turn_finished(1), &away, true).await;
+    assert_eq!(report.delivered, 1);
+    assert_eq!(requests(&mock)[0].0, "bbbb0002");
+
+    // A session no iPhone showed lately, or one someone looks at: nothing.
+    for (seen_by, shown) in [(away.clone(), false), (looking(true, &[1]), true)] {
+        let report =
+            deliver_prefetch_with(&sender, conn, &setup(), &turn_finished(1), &seen_by, shown)
+                .await;
+        assert_eq!(report, DeliveryReport::default());
+    }
+    // Only a finished turn.
+    let report = deliver_prefetch_with(
+        &sender,
+        conn,
+        &setup(),
+        &question_push(1, false),
+        &at_desk,
+        true,
+    )
+    .await;
+    assert_eq!(report, DeliveryReport::default());
+    assert!(requests(&mock).is_empty());
+}
+
+#[tokio::test]
+async fn a_registration_says_whether_the_app_prefetches_and_the_rest_keeps_it() {
+    let db = test_helpers::fresh_in_memory_db().await;
+    let conn = &db.conn;
+    let token = "abcd1234abcd1234abcd1234abcd1234";
+    let first = register_device(
+        conn,
+        RegisterDevice {
+            prefetch: Some(true),
+            ..register_with(
+                token,
+                Some(json!({ "kinds": { "plan": "codeg-bell.caf" } })),
+            )
+        },
+    )
+    .await
+    .unwrap();
+    assert!(first.device.prefetch);
+    assert_eq!(first.device.sounds["kinds"]["plan"], "codeg-bell.caf");
+
+    // The desktop's settings change the prefs: prefetching stays.
+    let updated = update_device_prefs(
+        conn,
+        first.device.id,
+        DevicePrefs {
+            turn_finished: prefs::Delivery::Off,
+            ..DevicePrefs::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(updated.prefetch);
+    assert_eq!(updated.sounds["kinds"]["plan"], "codeg-bell.caf");
+
+    // A registration without it (an older app build) keeps it; new sounds too.
+    let again = register_device(conn, register_with(token, Some(json!({ "kinds": {} }))))
+        .await
+        .unwrap();
+    assert!(again.device.prefetch);
+    assert_eq!(again.device.prefs.turn_finished, prefs::Delivery::Off);
+
+    // Turned off in the app.
+    let off = register_device(
+        conn,
+        RegisterDevice {
+            prefetch: Some(false),
+            ..register_with(token, None)
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!off.device.prefetch);
+    assert_eq!(off.device.prefs.turn_finished, prefs::Delivery::Off);
+
+    // A device that never said reads as not prefetching.
+    let other = register_device(
+        conn,
+        register_with("ffff1234abcd1234abcd1234abcd1234", None),
+    )
+    .await
+    .unwrap();
+    assert!(!other.device.prefetch);
+}

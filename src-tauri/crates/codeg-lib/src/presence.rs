@@ -25,6 +25,11 @@
 //!   report is fresh the session counts as looked at — nothing is pushed or
 //!   reminded about it — and its critical alerts hold off. A phone that dies
 //!   stops reporting, and [`STALE_AFTER`] later everything comes back.
+//! * **shown on an iPhone lately**: an iOS client showed that session (or
+//!   talked with it) in the last [`IOS_SHOWN_WINDOW`], whatever it does now.
+//!   A phone that reads replies in the background is sent a finished turn of
+//!   such a session even when no alert goes to it (`crate::push::fanout`):
+//!   it is the session the user left the app on.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
@@ -41,6 +46,11 @@ pub const STALE_AFTER: Duration = Duration::from_secs(90);
 
 /// A focused window nobody touched for this long is not being looked at.
 pub const IDLE_AWAY: Duration = Duration::from_secs(10 * 60);
+
+/// How long after an iOS client last showed a session it still counts as
+/// shown on an iPhone lately ([`PresenceRegistry::shown_on_ios`]): long
+/// enough for the agent's longer turns to finish.
+pub const IOS_SHOWN_WINDOW: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// What kind of client holds a presence entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -132,6 +142,8 @@ struct Client {
 pub struct PresenceRegistry {
     next_socket: u64,
     clients: HashMap<ClientKey, Client>,
+    /// When an iOS client last showed (or talked with) each session.
+    ios_shown: HashMap<i32, Instant>,
 }
 
 impl PresenceRegistry {
@@ -149,8 +161,23 @@ impl PresenceRegistry {
 
     pub fn report_socket(&mut self, id: u64, report: PresenceReport, now: Instant) {
         if let Some(client) = self.clients.get_mut(&ClientKey::Socket(id)) {
+            if client.kind == ClientKind::Ios && (report.visible || report.talking) {
+                self.ios_shown
+                    .retain(|_, at| now.saturating_duration_since(*at) <= IOS_SHOWN_WINDOW);
+                for conversation_id in &report.conversation_ids {
+                    self.ios_shown.insert(*conversation_id, now);
+                }
+            }
             client.report = Some((report, now));
         }
+    }
+
+    /// Whether an iOS client showed `conversation_id` (on screen with the app
+    /// active, or in a Talk) within [`IOS_SHOWN_WINDOW`] before `now`.
+    pub fn shown_on_ios(&self, conversation_id: i32, now: Instant) -> bool {
+        self.ios_shown
+            .get(&conversation_id)
+            .is_some_and(|at| now.saturating_duration_since(*at) <= IOS_SHOWN_WINDOW)
     }
 
     /// A desktop window of this process, by its label.
@@ -262,6 +289,13 @@ pub fn talking() -> HashSet<i32> {
 pub fn reported() -> HashSet<i32> {
     let now = Instant::now();
     with_registry(|r| r.reported(now))
+}
+
+/// Whether an iPhone showed `conversation_id` lately (see
+/// [`PresenceRegistry::shown_on_ios`]).
+pub fn shown_on_ios_recently(conversation_id: i32) -> bool {
+    let now = Instant::now();
+    with_registry(|r| r.shown_on_ios(conversation_id, now))
 }
 
 /// A desktop window of this process reported its presence.
@@ -491,5 +525,43 @@ mod tests {
     fn a_presence_message_parses_with_missing_fields() {
         let parsed: PresenceReport = serde_json::from_str(r#"{"visible":true}"#).unwrap();
         assert_eq!(parsed, report(true, false, 0, &[]));
+    }
+
+    /// The session the phone showed (or talked with) counts as shown on an
+    /// iPhone for a few hours after, whatever the phone does since: a
+    /// desktop window's report, or a phone's hidden one, records nothing.
+    #[test]
+    fn a_session_an_iphone_showed_counts_as_shown_for_a_few_hours() {
+        let t0 = Instant::now();
+        let mut r = PresenceRegistry::default();
+        let phone = r.connect_socket(ClientKind::Ios);
+        let desk = r.connect_socket(ClientKind::Window);
+        r.report_socket(desk, report(true, true, 0, &[1]), t0);
+        r.report_socket(phone, report(false, false, 0, &[2]), t0);
+        assert!(!r.shown_on_ios(1, t0), "a desktop window is not a phone");
+        assert!(!r.shown_on_ios(2, t0), "a phone that does not show it");
+
+        r.report_socket(phone, report(true, true, 0, &[3]), t0);
+        // Left the app: the report says hidden, the session stays shown.
+        r.report_socket(
+            phone,
+            report(false, false, 0, &[3]),
+            t0 + Duration::from_secs(5),
+        );
+        r.disconnect_socket(phone);
+        assert!(r.shown_on_ios(3, t0 + IOS_SHOWN_WINDOW));
+        assert!(!r.shown_on_ios(3, t0 + IOS_SHOWN_WINDOW + Duration::from_secs(1)));
+
+        // A Talk with the screen locked shows it too.
+        let talk = r.connect_socket(ClientKind::Ios);
+        r.report_socket(
+            talk,
+            PresenceReport {
+                talking: true,
+                ..report(false, false, 0, &[4])
+            },
+            t0,
+        );
+        assert!(r.shown_on_ios(4, t0 + Duration::from_secs(60)));
     }
 }

@@ -111,6 +111,9 @@ pub struct Target<'a> {
     pub environment: ApnsEnvironment,
     /// The device's sound for this notification (`PushMessage::sound_for`).
     pub sound: &'a SoundChoice,
+    /// The device loads replies in the background: a turn-finished alert
+    /// also wakes its app (`PushMessage::body_json_for_device`).
+    pub wake: bool,
 }
 
 #[derive(Deserialize)]
@@ -211,7 +214,7 @@ impl ApnsSender {
         server_id: &str,
     ) -> SendOutcome {
         let url = self.url(target);
-        let body = message.body_json_for(server_id, target.sound);
+        let body = message.body_json_for_device(server_id, target.sound, target.wake);
         let collapse_id = message.collapse_id(server_id);
         let hint = token_hint(target.token);
         let mut refreshed = false;
@@ -233,9 +236,9 @@ impl ApnsSender {
                 .client
                 .post(&url)
                 .header("authorization", format!("bearer {token}"))
-                .header("apns-push-type", "alert")
+                .header("apns-push-type", message.push_type())
                 .header("apns-topic", target.topic)
-                .header("apns-priority", "10")
+                .header("apns-priority", message.priority())
                 .header("apns-expiration", expiration.to_string())
                 .header("apns-collapse-id", &collapse_id)
                 .json(&body)

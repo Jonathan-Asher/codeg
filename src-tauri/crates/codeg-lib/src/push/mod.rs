@@ -14,6 +14,12 @@
 //! * [`wording`] — what the notifications say.
 //! * [`warm`] — a pushed session's transcript, parsed before the tap opens it.
 //!
+//! A device whose app reads a finished turn's reply in the background
+//! (registered with `prefetch`) gets the turn-finished alert with
+//! `content-available`, or, when no alert goes to it, a silent background
+//! push ([`deliver_prefetch`]), so the reply is on the phone before it is
+//! opened.
+//!
 //! The "needs you" pushes — the first one for each pending permission,
 //! question or plan, the catch-up when the user leaves the desk, and the
 //! reminders — come from `crate::pending`, which keeps the list of what waits
@@ -50,7 +56,7 @@ use crate::presence::Looking;
 
 use apns::{ApnsSender, Credentials, SendOutcome, Target};
 use payload::{PushKind, PushMessage};
-use prefs::{stored_prefs_json, DevicePrefs, DeviceSounds, SoundContext};
+use prefs::{prefetch_from_prefs_json, stored_prefs_json, DevicePrefs, DeviceSounds, SoundContext};
 
 /// `app_metadata` key of [`PushSettings`].
 pub const PUSH_SETTINGS_KEY: &str = "push_settings";
@@ -341,6 +347,9 @@ pub struct PushDeviceView {
     /// `{kinds, critical?, projects, sessions}`. Its presence tells a client
     /// that this server plays them.
     pub sounds: Value,
+    /// Its app reads a finished turn's reply in the background (it
+    /// registered with `prefetch: true`).
+    pub prefetch: bool,
     pub created_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
 }
@@ -356,6 +365,7 @@ impl From<&push_device::Model> for PushDeviceView {
             token_hint: apns::token_hint(&row.token),
             prefs: DevicePrefs::from_json(&row.prefs),
             sounds: DeviceSounds::from_prefs_json(&row.prefs).to_wire(),
+            prefetch: prefetch_from_prefs_json(&row.prefs),
             created_at: row.created_at,
             last_seen_at: row.last_seen_at,
         }
@@ -378,6 +388,11 @@ pub struct RegisterDevice {
     /// ([`prefs::DeviceSounds`]); they replace the stored ones. Absent (an
     /// app that predates them) keeps what is stored.
     pub sounds: Option<Value>,
+    /// The app reads a finished turn's reply in the background: its turn
+    /// alerts carry `content-available`, and a turn it gets no alert for
+    /// sends it a silent prefetch push. Absent (an app that predates it)
+    /// keeps what is stored.
+    pub prefetch: Option<bool>,
 }
 
 /// The answer to a registration.
@@ -449,6 +464,9 @@ pub async fn register_device(
     if let Some(sounds) = &input.sounds {
         row = store_sounds(conn, row, sounds).await?;
     }
+    if let Some(prefetch) = input.prefetch {
+        row = store_prefetch(conn, row, prefetch).await?;
+    }
     tracing::info!(
         "[push] device {} registered ({}, {}, {})",
         row.id,
@@ -490,7 +508,32 @@ async fn store_sounds(
     if sounds == DeviceSounds::from_prefs_json(&row.prefs) {
         return Ok(row);
     }
-    let prefs = stored_prefs_json(DevicePrefs::from_json(&row.prefs), &sounds);
+    let prefs = stored_prefs_json(
+        DevicePrefs::from_json(&row.prefs),
+        &sounds,
+        prefetch_from_prefs_json(&row.prefs),
+    );
+    Ok(push_device_service::update_prefs(conn, row.id, &prefs)
+        .await
+        .map_err(AppCommandError::from)?
+        .unwrap_or(row))
+}
+
+/// Keep whether the device's app reads replies in the background, as its
+/// registration said.
+async fn store_prefetch(
+    conn: &DatabaseConnection,
+    row: push_device::Model,
+    prefetch: bool,
+) -> Result<push_device::Model, AppCommandError> {
+    if prefetch_from_prefs_json(&row.prefs) == prefetch {
+        return Ok(row);
+    }
+    let prefs = stored_prefs_json(
+        DevicePrefs::from_json(&row.prefs),
+        &DeviceSounds::from_prefs_json(&row.prefs),
+        prefetch,
+    );
     Ok(push_device_service::update_prefs(conn, row.id, &prefs)
         .await
         .map_err(AppCommandError::from)?
@@ -630,16 +673,22 @@ pub async fn update_device_prefs(
     id: i32,
     prefs: DevicePrefs,
 ) -> Result<PushDeviceView, AppCommandError> {
-    // The sounds come with the registration: carry them over.
-    let sounds = push_device_service::find(conn, id)
+    // The sounds and prefetching come with the registration: carry them over.
+    let stored = push_device_service::find(conn, id)
         .await
-        .map_err(AppCommandError::from)?
+        .map_err(AppCommandError::from)?;
+    let sounds = stored
+        .as_ref()
         .map(|row| DeviceSounds::from_prefs_json(&row.prefs))
         .unwrap_or_default();
-    let row = push_device_service::update_prefs(conn, id, &stored_prefs_json(prefs, &sounds))
-        .await
-        .map_err(AppCommandError::from)?
-        .ok_or_else(|| AppCommandError::not_found(format!("No push device {id}")))?;
+    let prefetch = stored
+        .as_ref()
+        .is_some_and(|row| prefetch_from_prefs_json(&row.prefs));
+    let row =
+        push_device_service::update_prefs(conn, id, &stored_prefs_json(prefs, &sounds, prefetch))
+            .await
+            .map_err(AppCommandError::from)?
+            .ok_or_else(|| AppCommandError::not_found(format!("No push device {id}")))?;
     Ok(PushDeviceView::from(&row))
 }
 
@@ -691,6 +740,7 @@ async fn send_to_device(
         environment: ApnsEnvironment::parse(&device.environment)
             .unwrap_or(setup.settings.environment),
         sound: message.sound_for(&sounds, context),
+        wake: message.kind == PushKind::TurnFinished && prefetch_from_prefs_json(&device.prefs),
     };
     let outcome = sender
         .send(&setup.credentials, &target, message, server_id)
@@ -817,6 +867,104 @@ pub async fn deliver(
     };
     let report = deliver_with(apns::sender(), conn, &setup, message, looking).await;
     warm::Warmer::global().after_delivery(conn, message, &report);
+    report
+}
+
+/// The silent prefetch that goes with `finished`, a turn-finished
+/// notification: a background push to each device that reads replies in the
+/// background and gets no alert for this turn (its prefs, "only when away"
+/// while someone is at the desk). A device that gets the alert needs none:
+/// the alert carries `content-available` for it.
+///
+/// Only for a session an iPhone showed lately (`shown_on_ios`, see
+/// `crate::presence::shown_on_ios_recently`): the one the user left the
+/// app on, not every turn of every session while they sit at the desk.
+/// Never about a session someone is looking at, as no notification is.
+pub async fn deliver_prefetch_with(
+    sender: &ApnsSender,
+    conn: &DatabaseConnection,
+    setup: &SendSetup,
+    finished: &PushMessage,
+    looking: &Looking,
+    shown_on_ios: bool,
+) -> DeliveryReport {
+    let mut report = DeliveryReport::default();
+    let Some(conversation_id) = finished.conversation_id else {
+        return report;
+    };
+    if finished.kind != PushKind::TurnFinished || !shown_on_ios || looking.at(conversation_id) {
+        return report;
+    }
+    let devices = match push_device_service::list(conn).await {
+        Ok(devices) => devices,
+        Err(e) => {
+            tracing::warn!("[push] failed to list devices: {e}");
+            return report;
+        }
+    };
+    let alerted: HashSet<i32> = prefs::choose(
+        &devices,
+        |d| DevicePrefs::from_json(&d.prefs),
+        finished.kind,
+        finished.conversation_id,
+        looking,
+    )
+    .into_iter()
+    .map(|d| d.id)
+    .collect();
+    let targets: Vec<&push_device::Model> = devices
+        .iter()
+        .filter(|d| prefetch_from_prefs_json(&d.prefs) && !alerted.contains(&d.id))
+        .collect();
+    if targets.is_empty() {
+        return report;
+    }
+    let message = PushMessage::prefetch_for(finished);
+    let server_id = server_id(conn).await;
+    for device in targets {
+        let context = SoundContext::default();
+        match send_to_device(sender, conn, setup, device, &message, &server_id, context).await {
+            SendOutcome::Delivered { .. } => report.delivered += 1,
+            SendOutcome::DeviceGone { .. } => report.removed += 1,
+            SendOutcome::Failed { reason, .. } => report.failed.push((device.id, reason)),
+        }
+    }
+    tracing::info!(
+        "[push] prefetch for conversation {conversation_id}: {} delivered, {} removed, {} failed",
+        report.delivered,
+        report.removed,
+        report.failed.len()
+    );
+    report
+}
+
+/// [`deliver_prefetch_with`] with the stored credentials. Not set up:
+/// nothing happens. Once a device got it, the session is made ready to read
+/// ([`warm`]), as for any push.
+pub async fn deliver_prefetch(
+    conn: &DatabaseConnection,
+    finished: &PushMessage,
+    looking: &Looking,
+    shown_on_ios: bool,
+) -> DeliveryReport {
+    if !shown_on_ios || !has_devices(conn).await {
+        return DeliveryReport::default();
+    }
+    let setup = match load_send_setup(conn).await {
+        Ok(setup) => setup,
+        Err(_) => return DeliveryReport::default(),
+    };
+    let report = deliver_prefetch_with(
+        apns::sender(),
+        conn,
+        &setup,
+        finished,
+        looking,
+        shown_on_ios,
+    )
+    .await;
+    let prefetch = PushMessage::prefetch_for(finished);
+    warm::Warmer::global().after_delivery(conn, &prefetch, &report);
     report
 }
 
