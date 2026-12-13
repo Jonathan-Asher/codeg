@@ -595,6 +595,63 @@ describe("SearchCommandDialog archived folders", () => {
   })
 })
 
+describe("SearchCommandDialog archived sessions", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    folders.active = folders.all[0]
+    h.listAllConversations.mockResolvedValue([])
+    h.searchMessages.mockResolvedValue([])
+    store.conversations = [
+      conv(1, 3, "Release prep", { updated_at: "2026-09-30T10:00:00Z" }),
+      conv(2, 3, "Old spike", {
+        updated_at: "2026-09-30T11:00:00Z",
+        archived_at: "2026-10-01T08:00:00Z",
+      }),
+    ]
+    tabState.tabs = []
+    tabState.activeTabId = null
+  })
+
+  function renderDialog() {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SearchCommandDialog open onOpenChange={vi.fn()} />
+      </NextIntlClientProvider>
+    )
+    return userEvent.setup()
+  }
+
+  it("leaves archived sessions out of the recent list", async () => {
+    renderDialog()
+    await waitFor(() =>
+      expect(screen.queryAllByRole("option").length).toBeGreaterThan(0)
+    )
+    expect(screen.getByText("Release prep")).toBeTruthy()
+    expect(screen.queryByText("Old spike")).toBeNull()
+  })
+
+  it("still finds them when searched, marked Archived", async () => {
+    h.listAllConversations.mockResolvedValue([
+      conv(1, 3, "Spike notes"),
+      conv(2, 3, "Spike archive", { archived_at: "2026-10-01T08:00:00Z" }),
+    ])
+    const user = renderDialog()
+    await user.type(screen.getByPlaceholderText(ALL_PLACEHOLDER), "spike")
+
+    const archivedRow = (await screen.findByText("Spike archive")).closest(
+      '[role="option"]'
+    )
+    expect(archivedRow?.textContent).toContain(
+      enMessages.Folder.search.archivedBadge
+    )
+    const liveRow = screen.getByText("Spike notes").closest('[role="option"]')
+    expect(liveRow?.textContent).not.toContain(
+      enMessages.Folder.search.archivedBadge
+    )
+  })
+})
+
 describe("SearchCommandDialog as an instant session switcher", () => {
   beforeEach(() => {
     vi.clearAllMocks()

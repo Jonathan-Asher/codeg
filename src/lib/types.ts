@@ -666,6 +666,13 @@ export interface DbConversationSummary {
    *  after every pin / unpin; those rows sort above the placed ones, most
    *  recently pinned first. */
   pin_order?: number | null
+  /** When the user archived this session (ISO string), or null if it isn't
+   *  archived. An archived session leaves its folder's normal list and is
+   *  listed under that list's collapsed "Archived" row instead; it keeps
+   *  running if it runs, and is never pinned. Always present (null when not
+   *  archived) from a server with per-session archive; absent from an older
+   *  one. See `lib/session-archive.ts`. */
+  archived_at?: string | null
   parent_id?: number | null
   parent_tool_use_id?: string | null
   delegation_call_id?: string | null

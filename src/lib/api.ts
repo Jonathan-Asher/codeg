@@ -5777,6 +5777,19 @@ export async function updateConversationPinned(
   })
 }
 
+/** Archive or unarchive a session (codeg only: the agent's own files and
+ *  archive are never touched). Archiving closes its tabs in every space and
+ *  drops its pin; every client hears of it through the conversation upsert. */
+export async function updateConversationArchived(
+  conversationId: number,
+  archived: boolean
+): Promise<void> {
+  return getTransport().call("update_conversation_archived", {
+    conversationId,
+    archived,
+  })
+}
+
 /** How far a move to another project took the agent's own files (Rust
  *  `session_move::MoveMode`): `full` — everything moved and the agent
  *  continues in the new project's folder; `listed_only` — the session is only

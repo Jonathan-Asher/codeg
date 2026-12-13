@@ -2,6 +2,8 @@
 
 import { memo, useCallback, useState } from "react"
 import {
+  Archive,
+  ArchiveRestore,
   AudioLines,
   ChevronRight,
   Circle,
@@ -46,6 +48,8 @@ import type { ConversationStatus, DbConversationSummary } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
 import { TalkBadge } from "@/components/conversations/talk-badge"
+import { ArchivedBadge } from "@/components/conversations/archived-badge"
+import { useSessionActionHandlers } from "@/hooks/use-session-action-handlers"
 import { useSessionColumnWidth } from "@/hooks/use-appearance"
 import { useSessionColumnWidthLabel } from "@/hooks/use-session-column-width-label"
 import {
@@ -172,6 +176,15 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
       (s.conversations.find((c) => c.id === conversationId)?.pinned_at ??
         null) != null
   )
+  // Archived (opened from search or a link): a badge by the title, and the
+  // menu offers Unarchive.
+  const isArchived = useAppWorkspaceStore(
+    (s) =>
+      conversationId != null &&
+      (s.conversations.find((c) => c.id === conversationId)?.archived_at ??
+        null) != null
+  )
+  const { onToggleArchive } = useSessionActionHandlers()
   // Talk mode, held from the phone: a badge by the title while it is on.
   const isTalk = useAppWorkspaceStore(
     (s) =>
@@ -387,6 +400,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         >
           {displayTitle}
         </span>
+        {isArchived ? <ArchivedBadge /> : null}
         {isTalk ? <TalkBadge /> : null}
         {/* Paused (or stopped) on a usage limit: said here too, so the
             state shows whichever surface the user looks at. */}
@@ -472,6 +486,24 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
               )}
               {isPinned ? t("unpin") : t("pin")}
             </DropdownMenuItem>
+            {/* As in the sidebar's menu; archiving closes this tab. */}
+            {!isSubsession && (
+              <DropdownMenuItem
+                disabled={!persisted || conversationId == null}
+                onSelect={() => {
+                  if (conversationId != null) {
+                    void onToggleArchive(conversationId, !isArchived)
+                  }
+                }}
+              >
+                {isArchived ? (
+                  <ArchiveRestore className="h-4 w-4" />
+                ) : (
+                  <Archive className="h-4 w-4" />
+                )}
+                {isArchived ? t("unarchive") : t("archive")}
+              </DropdownMenuItem>
+            )}
             {/* Talk on this Mac, or its end in the window that holds it. */}
             {talkMenu.showEndTalk && (
               <DropdownMenuItem onSelect={talkMenu.endTalk}>

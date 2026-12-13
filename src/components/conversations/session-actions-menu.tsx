@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * A session's own actions — rename, fork, move, pin, critical, Talk, export,
+ * A session's own actions — rename, fork, move, pin, archive, critical, Talk, export,
  * details, add to session, tags, status, manage, delete — as ONE section that
  * every context menu showing a session renders: a sidebar row's and a
  * conversation tab's. Both menus take the items and the dialogs from here, so
@@ -20,6 +20,8 @@ import {
   type ReactNode,
 } from "react"
 import {
+  Archive,
+  ArchiveRestore,
   AtSign,
   AudioLines,
   Circle,
@@ -48,6 +50,7 @@ import {
 import type { SessionActionHandlers } from "@/hooks/use-session-action-handlers"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { conversationForkBlock } from "@/lib/fork-conversation"
+import { isConversationArchived } from "@/lib/session-archive"
 import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
 import { STATUS_ORDER, type DbConversationSummary } from "@/lib/types"
 import { useTalkMenu } from "@/components/talk-voice/use-talk-menu"
@@ -143,6 +146,7 @@ export function SessionActionsMenuItems({
   const {
     onNewConversation,
     onTogglePin,
+    onToggleArchive,
     onToggleCritical,
     onToggleTalk,
     onExportMarkdown,
@@ -161,6 +165,7 @@ export function SessionActionsMenuItems({
   // continue, tags or manage, and only an unmark for a mark it carries.
   const isSubsession = conversation.parent_id != null
   const isPinned = conversation.pinned_at != null
+  const isArchived = isConversationArchived(conversation)
   const isCritical = conversation.critical === true
   const isTalk = conversation.talk_mode === true
   const talkMenu = useTalkMenu(conversation.id, isTalk)
@@ -250,6 +255,24 @@ export function SessionActionsMenuItems({
             <Pin className="h-4 w-4" />
           )}
           {pinLabel}
+        </Item>
+      )}
+      {/* Out of its list into the list's "Archived" row, its tabs closed —
+          codeg only: a running session keeps running. A sub-session goes
+          with its parent, like it does for pinning. */}
+      {onToggleArchive && !isSubsession && (
+        <Item
+          data-testid={
+            isArchived ? "session-menu-unarchive" : "session-menu-archive"
+          }
+          onSelect={() => onToggleArchive(conversation.id, !isArchived)}
+        >
+          {isArchived ? (
+            <ArchiveRestore className="h-4 w-4" />
+          ) : (
+            <Archive className="h-4 w-4" />
+          )}
+          {isArchived ? t("unarchive") : t("archive")}
         </Item>
       )}
       {/* A sub-session is driven by its parent, so it is not watched on its

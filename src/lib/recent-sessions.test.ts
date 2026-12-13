@@ -36,6 +36,25 @@ function conv(
 const known = new Set([1, 2])
 
 describe("recentSessions", () => {
+  it("leaves archived sessions out when asked to", () => {
+    const list = [
+      conv(1, "2026-09-30T09:00:00Z"),
+      conv(2, "2026-09-30T10:00:00Z", {
+        archived_at: "2026-10-01T08:00:00Z",
+      }),
+    ]
+    expect(
+      recentSessions(list, { knownFolderIds: known, limit: 5 }).map((c) => c.id)
+    ).toEqual([2, 1])
+    expect(
+      recentSessions(list, {
+        knownFolderIds: known,
+        excludeArchived: true,
+        limit: 5,
+      }).map((c) => c.id)
+    ).toEqual([1])
+  })
+
   it("lists the most recently active sessions first, up to the limit", () => {
     const list = [
       conv(1, "2026-09-30T09:00:00Z"),

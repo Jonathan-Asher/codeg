@@ -4,8 +4,8 @@
  * The tab menu while several tabs are selected (Shift/⌘-click, see
  * `lib/tab-selection`) and it was opened on one of them: everything in it
  * acts on all of them, as in a browser. Pin or unpin, into a new tab group or
- * one of the strip's, to a new window, another window or another space, and
- * close them or the others.
+ * one of the strip's, to a new window, another window or another space,
+ * archive their sessions, and close them or the others.
  */
 
 import { useCallback, useSyncExternalStore } from "react"
@@ -19,6 +19,9 @@ import {
   ContextMenuSubTrigger,
 } from "@/components/ui/context-menu"
 import { useTabStore } from "@/stores/tab-store"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useSessionActionHandlers } from "@/hooks/use-session-action-handlers"
+import { isConversationArchived } from "@/lib/session-archive"
 import { withoutSplitPartners } from "@/lib/split-tabs"
 import { manualGroupTintVars } from "@/lib/manual-tab-groups"
 import {
@@ -124,6 +127,7 @@ export function TabSelectionMenuItems({
       )}
       <ContextMenuSeparator />
       <SelectedTabsWindowItems tabIds={tabIds} />
+      <SelectedTabsArchiveItem tabIds={tabIds} />
       <ContextMenuItem
         data-tab-selection-close
         onSelect={() => menu.onClose(tabIds)}
@@ -137,6 +141,63 @@ export function TabSelectionMenuItems({
         {t("closeOthers")}
       </ContextMenuItem>
     </>
+  )
+}
+
+/**
+ * "Archive N sessions" for the sessions the selected tabs hold (each split
+ * tab with both panes), as the session menu archives one: codeg only, a
+ * running one keeps running, and their tabs close. "Unarchive" once every one
+ * of them is archived (opened again from search or a link). Drafts, sub-agent
+ * threads and sub-sessions are left out — a sub-session goes with its parent.
+ * Nothing shows when no tab holds a session.
+ */
+function SelectedTabsArchiveItem({ tabIds }: { tabIds: readonly string[] }) {
+  const t = useTranslations("Folder.tabs")
+  // The conversation ids, as one string so the selector stays stable.
+  const idsKey = useTabStore((s) => {
+    const ids = new Set<number>()
+    for (const tabId of tabIds) {
+      const partner = s.splitTabs[tabId]?.partner
+      for (const id of partner != null ? [tabId, partner] : [tabId]) {
+        const tab = s.rawTabs.find((x) => x.id === id)
+        if (tab?.conversationId != null && tab.kind !== "subagent") {
+          ids.add(tab.conversationId)
+        }
+      }
+    }
+    return [...ids].join(",")
+  })
+  // Top-level sessions only, and whether every one of them is archived, as
+  // one string for the same reason.
+  const archiveKey = useAppWorkspaceStore((s) => {
+    if (idsKey === "") return ""
+    const ids: number[] = []
+    let allArchived = true
+    for (const id of idsKey.split(",").map(Number)) {
+      const conversation = s.conversations.find((c) => c.id === id)
+      if (!conversation || conversation.parent_id != null) continue
+      ids.push(id)
+      if (!isConversationArchived(conversation)) allArchived = false
+    }
+    return ids.length === 0 ? "" : `${allArchived ? "u" : "a"}:${ids.join(",")}`
+  })
+  const { onToggleArchive } = useSessionActionHandlers()
+  if (archiveKey === "") return null
+  const unarchive = archiveKey.startsWith("u:")
+  const ids = archiveKey.slice(2).split(",").map(Number)
+  const count = ids.length
+  return (
+    <ContextMenuItem
+      data-tab-selection-archive={unarchive ? "unarchive" : "archive"}
+      onSelect={() => {
+        for (const id of ids) void onToggleArchive(id, !unarchive)
+      }}
+    >
+      {unarchive
+        ? t("unarchiveSelectedSessions", { count })
+        : t("archiveSelectedSessions", { count })}
+    </ContextMenuItem>
   )
 }
 

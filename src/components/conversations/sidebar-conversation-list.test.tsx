@@ -325,12 +325,18 @@ const archiveApi = vi.hoisted(() => ({
   group: vi.fn((groupId: number, archived: boolean) =>
     Promise.resolve({ id: groupId, archived })
   ),
+  session: vi.fn((conversationId: number, archived: boolean) => {
+    void conversationId
+    void archived
+    return Promise.resolve()
+  }),
 }))
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   reorderConversationPins: pinReorder,
   setFolderArchived: archiveApi.folder,
   setFolderGroupArchived: archiveApi.group,
+  updateConversationArchived: archiveApi.session,
 }))
 vi.mock("@/components/shared/directory-browser-dialog", () => ({
   DirectoryBrowserDialog: () => null,
@@ -3742,5 +3748,125 @@ describe("SidebarConversationList — Recent time grouping", () => {
       vi.advanceTimersByTime(60_000)
     })
     expect(groups()).toEqual(["yesterday"])
+  })
+})
+
+describe("SidebarConversationList — archived sessions", () => {
+  const { archivedSessions, noChats } = enMessages.Folder.sidebar
+  const { unarchive } = enMessages.Folder.conversationCard
+  const ARCHIVED_AT = new Date(FIXED - MINUTE).toISOString()
+  const label = (count: number) =>
+    archivedSessions.replace("{count}", String(count))
+
+  function archiveTree() {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SidebarConversationList showCompleted showRecent sortMode="created" />
+      </NextIntlClientProvider>
+    )
+  }
+
+  function seed(
+    folders: FolderDetail[],
+    conversations: DbConversationSummary[]
+  ) {
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      folderGroups: [],
+      conversations,
+    })
+  }
+
+  const archivedRow = (scope: string) =>
+    document.querySelector<HTMLElement>(`[data-archived-sessions="${scope}"]`)
+  const cardIds = () =>
+    Array.from(document.querySelectorAll("[data-conversation-id]")).map((el) =>
+      Number(el.getAttribute("data-conversation-id"))
+    )
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: FIXED })
+    store.activeTabId = null
+    store.tabSpec = []
+    archiveApi.session.mockClear()
+  })
+  afterEach(() => {
+    __resetConversationAttentionForTests()
+    vi.useRealTimers()
+  })
+
+  it("lists a folder's archived sessions under a collapsed Archived row", () => {
+    seed(
+      [folder(1, "alpha")],
+      [conv(1, 1), conv(2, 1, { archived_at: ARCHIVED_AT })]
+    )
+    render(archiveTree())
+
+    // Out of the folder's list and out of Recent: neither lists it.
+    expect(cardIds()).not.toContain(2)
+    const row = archivedRow("folder:1")
+    expect(row?.textContent).toContain(label(1))
+    expect(row?.getAttribute("aria-expanded")).toBe("false")
+    // Recent has its own Archived row for it.
+    expect(archivedRow("recent")?.textContent).toContain(label(1))
+
+    fireEvent.click(row!)
+    expect(archivedRow("folder:1")?.getAttribute("aria-expanded")).toBe("true")
+    expect(cardIds().filter((id) => id === 2)).toHaveLength(1)
+
+    // Each listed session brings itself back.
+    fireEvent.click(screen.getByLabelText(unarchive))
+    expect(archiveApi.session).toHaveBeenCalledWith(2, false)
+  })
+
+  it("keeps an archived session waiting on the user in Recent", () => {
+    seed(
+      [folder(1, "alpha")],
+      [
+        conv(1, 1),
+        conv(4, 1, { archived_at: ARCHIVED_AT }),
+        conv(5, 1, { archived_at: ARCHIVED_AT }),
+      ]
+    )
+    useConversationAttentionStore.setState({
+      byConversationId: new Map<number, AttentionKind>([[4, "permission"]]),
+    })
+    render(archiveTree())
+    // Recent keeps the one that needs an answer; the quiet one stays away.
+    expect(cardIds()).toContain(4)
+    expect(cardIds()).not.toContain(5)
+    expect(archivedRow("folder:1")?.textContent).toContain(label(2))
+  })
+
+  it("says on the collapsed Archived row how many of its sessions wait on the user", () => {
+    seed(
+      [folder(1, "alpha")],
+      [conv(1, 1), conv(4, 1, { archived_at: ARCHIVED_AT })]
+    )
+    useConversationAttentionStore.setState({
+      byConversationId: new Map<number, AttentionKind>([[4, "question"]]),
+    })
+    render(archiveTree())
+    const chip = () =>
+      archivedRow("folder:1")?.querySelector(
+        '[data-testid="attention-count-badge"]'
+      )
+    expect(chip()?.textContent).toContain("1")
+    // Open, the session under it shows its own state instead.
+    fireEvent.click(archivedRow("folder:1")!)
+    expect(chip()).toBeNull()
+  })
+
+  it("ends the Chat section in an Archived row for archived chats", () => {
+    seed(
+      [folder(1, "alpha")],
+      [conv(1, 1), conv(6, 99, { kind: "chat", archived_at: ARCHIVED_AT })]
+    )
+    render(archiveTree())
+    expect(archivedRow("chats")?.textContent).toContain(label(1))
+    // Not "No chats yet" above an archived chat.
+    expect(screen.queryByText(noChats)).toBeNull()
+    expect(cardIds()).not.toContain(6)
   })
 })

@@ -8,12 +8,14 @@ import { openConversationManager } from "@/components/conversations/conversation
 import {
   conversationExportMarkdown,
   deleteConversation,
+  updateConversationArchived,
   updateConversationPinned,
   updateConversationStatus,
   updateConversationTitle,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { setConversationCritical } from "@/lib/critical-sessions"
+import { archivePatch } from "@/lib/session-archive"
 import { loadShowWorktrees } from "@/lib/sidebar-view-mode-storage"
 import { setTalkMode } from "@/lib/talk-mode"
 import type {
@@ -54,6 +56,9 @@ export interface SessionActionHandlers {
   onNewConversation?: (folderId: number) => void
   /** Pin to the sidebar's Pinned section, or take it out. */
   onTogglePin?: (id: number, nextPinned: boolean) => void
+  /** Archive the session (it leaves its list for the list's "Archived" row
+   *  and its tabs close), or bring it back. */
+  onToggleArchive?: (id: number, nextArchived: boolean) => void
   /** Mark or unmark the conversation critical (alerts when it sits idle). */
   onToggleCritical?: (id: number, nextCritical: boolean) => void
   /** Turn the phone's Talk mode on or off for the conversation. */
@@ -124,10 +129,48 @@ export function useSessionActionHandlers(
       updateConversationLocal(id, {
         pinned_at: nextPinned ? new Date().toISOString() : null,
         pin_order: null,
+        // Pinning an archived session takes it out of the archive, as the
+        // backend does.
+        ...(nextPinned ? { archived_at: null } : {}),
       })
       await updateConversationPinned(id, nextPinned)
     },
     [updateConversationLocal]
+  )
+
+  // Optimistic like the pin: the row moves into (or out of) its list's
+  // "Archived" row at once, and back if the backend refuses. Archiving closes
+  // the session's tab here at once too. The backend closes its tabs in every
+  // space and tells every window, but a window on an untitled space keeps its
+  // tabs on this device, out of its reach. Unarchiving reopens nothing. A
+  // running session keeps running either way: only codeg's own row changes.
+  const onToggleArchive = useCallback(
+    async (id: number, nextArchived: boolean) => {
+      const before = useAppWorkspaceStore
+        .getState()
+        .conversations.find((c) => c.id === id)
+      updateConversationLocal(id, archivePatch(nextArchived))
+      if (nextArchived && before) {
+        closeConversationTab(before.folder_id, id, before.agent_type)
+      }
+      try {
+        await updateConversationArchived(id, nextArchived)
+      } catch (err) {
+        if (before) {
+          updateConversationLocal(id, {
+            archived_at: before.archived_at ?? null,
+            pinned_at: before.pinned_at,
+            pin_order: before.pin_order ?? null,
+          })
+        }
+        toast.error(
+          t(nextArchived ? "archiveSessionFailed" : "unarchiveSessionFailed", {
+            message: toErrorMessage(err),
+          })
+        )
+      }
+    },
+    [updateConversationLocal, closeConversationTab, t]
   )
 
   // Optimistic like the pin (the flag flips at once, and flips back if the
@@ -209,6 +252,7 @@ export function useSessionActionHandlers(
       onStatusChange,
       onNewConversation,
       onTogglePin,
+      onToggleArchive,
       onToggleCritical,
       onToggleTalk,
       onExportMarkdown,
@@ -220,6 +264,7 @@ export function useSessionActionHandlers(
       onStatusChange,
       onNewConversation,
       onTogglePin,
+      onToggleArchive,
       onToggleCritical,
       onToggleTalk,
       onExportMarkdown,

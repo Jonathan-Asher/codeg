@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   deleteConv: vi.fn(),
   moveConvs: vi.fn(),
   updateStatus: vi.fn(),
+  archive: vi.fn(),
   closeConversationTab: vi.fn(),
   refreshConversations: vi.fn(),
   folders: [] as FolderDetail[],
@@ -41,6 +42,7 @@ vi.mock("@/lib/api", () => ({
   listAllConversations: h.listAll,
   deleteConversation: h.deleteConv,
   updateConversationStatus: h.updateStatus,
+  updateConversationArchived: h.archive,
   moveConversations: h.moveConvs,
 }))
 
@@ -491,6 +493,45 @@ describe("ConversationManageDialog", () => {
 
     await waitFor(() => expect(h.deleteConv).toHaveBeenCalledWith(1))
     expect(h.closeConversationTab).toHaveBeenCalledWith(1, 1, "claude_code")
+  })
+
+  it("archives the selection and closes its tabs", async () => {
+    h.archive.mockResolvedValue(null)
+    const user = renderDialog()
+    await screen.findByText("on main")
+    await user.click(screen.getByText("on main"))
+    await user.click(screen.getByText("on feature"))
+
+    await user.click(screen.getByRole("button", { name: "Archive" }))
+
+    await waitFor(() => expect(h.archive).toHaveBeenCalledTimes(2))
+    expect(h.archive).toHaveBeenCalledWith(1, true)
+    expect(h.archive).toHaveBeenCalledWith(2, true)
+    expect(h.closeConversationTab).toHaveBeenCalledWith(1, 1, "claude_code")
+    expect(h.closeConversationTab).toHaveBeenCalledWith(1, 2, "claude_code")
+  })
+
+  it("marks archived rows and offers Unarchive once every selected one is", async () => {
+    h.archive.mockResolvedValue(null)
+    h.listAll.mockResolvedValue([
+      conversation({
+        id: 5,
+        title: "put away",
+        archived_at: "2026-06-11T10:00:00.000Z",
+      }),
+      ...ROWS,
+    ])
+    const user = renderDialog()
+    const row = await screen.findByText("put away")
+    expect(
+      row.parentElement?.querySelector("[data-archived-badge]")
+    ).not.toBeNull()
+
+    await user.click(row)
+    await user.click(screen.getByRole("button", { name: "Unarchive" }))
+
+    await waitFor(() => expect(h.archive).toHaveBeenCalledWith(5, false))
+    expect(h.closeConversationTab).not.toHaveBeenCalled()
   })
 
   // Sessions move only through "Move to project…", which carries their

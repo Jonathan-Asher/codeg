@@ -8,6 +8,10 @@ import type {
 } from "@/lib/types"
 import { recencyTime, sortByRecencyDesc } from "@/lib/recent-sessions"
 import {
+  compareByArchivedAtDesc,
+  isConversationArchived,
+} from "@/lib/session-archive"
+import {
   isTurnRunning,
   summaryActivity,
   type SessionActivity,
@@ -424,7 +428,9 @@ export function selectPinnedWithReuse(
 ): DbConversationSummary[] {
   const next: DbConversationSummary[] = []
   for (const conv of conversations) {
-    if (conv.pinned_at != null) next.push(conv)
+    // An archived session isn't pinned (the server clears the pin); this only
+    // guards a summary caught between the two.
+    if (conv.pinned_at != null && !isConversationArchived(conv)) next.push(conv)
   }
   next.sort(compareByPinOrder)
   return arraysShallowEqual(prev, next) ? prev : next
@@ -438,8 +444,10 @@ export function selectPinnedWithReuse(
  * {@link selectPinnedWithReuse}).
  *
  * Excludes pinned conversations (they surface in the Pinned section, an explicit
- * override) and — unless `showCompleted` — completed ones, matching how
- * `folderConversations` is filtered for the folders section.
+ * override), archived ones (they are listed under the section's "Archived" row,
+ * see {@link selectArchivedChatsWithReuse}) and — unless `showCompleted` —
+ * completed ones, matching how `folderConversations` is filtered for the
+ * folders section.
  *
  * `prev` is the array returned last call (threaded via a ref by the caller).
  */
@@ -452,6 +460,7 @@ export function selectChatConversationsWithReuse(
   for (const conv of conversations) {
     if (conv.pinned_at != null) continue
     if (conv.kind !== "chat") continue
+    if (isConversationArchived(conv)) continue
     if (!showCompleted && conv.status === "completed") continue
     next.push(conv)
   }
@@ -546,6 +555,10 @@ const RECENT_TIME_GROUP_ORDER: readonly RecentTimeGroupId[] = [
  *   section's whole point.
  * - An archived folder's sessions are left out (`archived`), except the ones
  *   waiting on the user.
+ * - So are archived sessions — they are listed under the section's own
+ *   "Archived" row ({@link selectRecentArchivedWithReuse}) — except the ones
+ *   waiting on the user (`keepArchived`): archiving must never quietly hide a
+ *   session that needs an answer.
  *
  * `prev` is the array returned last call (threaded via a ref by the caller).
  */
@@ -555,30 +568,129 @@ export function selectRecentConversationsWithReuse(
   openFolderIds: ReadonlySet<number>,
   prev: DbConversationSummary[],
   filter: SidebarRecentFilter = "all",
-  archived?: RecentArchiveFilter
+  archived?: RecentArchiveFilter,
+  keepArchived?: { has(id: number): boolean }
 ): DbConversationSummary[] {
   const next: DbConversationSummary[] = []
   for (const conv of conversations) {
     if (conv.pinned_at != null) continue
     if (!showCompleted && conv.status === "completed") continue
-    const isChat = conv.kind === "chat"
-    if (!isChat && !openFolderIds.has(conv.folder_id)) continue
-    if (
-      archived &&
-      !isChat &&
-      archived.folderIds.has(conv.folder_id) &&
-      !archived.keep.has(conv.id)
-    )
-      continue
-    // The user's "just chats" / "just folder sessions" narrowing. Same split
-    // the Chat and Folders sections use, so the two views always agree.
-    if (filter === "chats" && !isChat) continue
-    if (filter === "folders" && isChat) continue
-    if (filter === "cli" && conv.source !== "cli") continue
+    if (isConversationArchived(conv) && !keepArchived?.has(conv.id)) continue
+    if (!reachableFromRecent(conv, openFolderIds, filter, archived)) continue
     next.push(conv)
   }
   const sorted = sortByRecencyDesc(next)
   return arraysShallowEqual(prev, sorted) ? prev : sorted
+}
+
+/**
+ * Recent's reachability gates, shared by the section's rows and its
+ * "Archived" row: a folder session only while its folder is open and not
+ * archived (unless `archived.keep` holds it), a chat always, and the user's
+ * chats / folders / cli narrowing.
+ */
+function reachableFromRecent(
+  conv: DbConversationSummary,
+  openFolderIds: ReadonlySet<number>,
+  filter: SidebarRecentFilter,
+  archived?: RecentArchiveFilter
+): boolean {
+  const isChat = conv.kind === "chat"
+  if (!isChat && !openFolderIds.has(conv.folder_id)) return false
+  if (
+    archived &&
+    !isChat &&
+    archived.folderIds.has(conv.folder_id) &&
+    !archived.keep.has(conv.id)
+  )
+    return false
+  // The user's "just chats" / "just folder sessions" narrowing. Same split
+  // the Chat and Folders sections use, so the two views always agree.
+  if (filter === "chats" && !isChat) return false
+  if (filter === "folders" && isChat) return false
+  if (filter === "cli" && conv.source !== "cli") return false
+  return true
+}
+
+// ── Archived sessions ───────────────────────────────────────────────────────
+// Per-session archive (`archived_at`, see `lib/session-archive`). An archived
+// session leaves its list — its folder's, Chat's, Recent's — and is listed
+// under that list's collapsed "Archived (n)" row at the bottom instead, in
+// most-recently-archived order. "Show completed" does not apply there: the
+// row is already the out-of-the-way drawer. Same reference reuse as the
+// buckets above, so a status event elsewhere never rebuilds these.
+
+/** The key of one "Archived" row's open state: a folder's display bucket,
+ *  the Chat section's, or the Recent section's. */
+export type ArchivedSessionsScope = `folder:${number}` | "chats" | "recent"
+
+export function archivedFolderScope(folderId: number): ArchivedSessionsScope {
+  return `folder:${folderId}`
+}
+
+/**
+ * The archived folder sessions (every kind but chat), grouped by display
+ * bucket exactly as {@link groupByFolderWithReuse} groups the live ones — a
+ * worktree's are merged into its repo through `childToParent` — and each
+ * bucket in {@link compareByArchivedAtDesc} order.
+ */
+export function groupArchivedByFolderWithReuse(
+  conversations: readonly DbConversationSummary[],
+  prev: Map<number, DbConversationSummary[]>,
+  childToParent?: ReadonlyMap<number, number>
+): Map<number, DbConversationSummary[]> {
+  const next = new Map<number, DbConversationSummary[]>()
+  for (const conv of conversations) {
+    if (!isConversationArchived(conv) || conv.kind === "chat") continue
+    const groupId = childToParent?.get(conv.folder_id) ?? conv.folder_id
+    const list = next.get(groupId)
+    if (list) list.push(conv)
+    else next.set(groupId, [conv])
+  }
+  for (const [folderId, list] of next) {
+    list.sort(compareByArchivedAtDesc)
+    const prevList = prev.get(folderId)
+    if (prevList && arraysShallowEqual(prevList, list)) {
+      next.set(folderId, prevList)
+    }
+  }
+  return next
+}
+
+/** The archived chat conversations, for the Chat section's "Archived" row. */
+export function selectArchivedChatsWithReuse(
+  conversations: readonly DbConversationSummary[],
+  prev: DbConversationSummary[]
+): DbConversationSummary[] {
+  const next: DbConversationSummary[] = []
+  for (const conv of conversations) {
+    if (conv.kind === "chat" && isConversationArchived(conv)) next.push(conv)
+  }
+  next.sort(compareByArchivedAtDesc)
+  return arraysShallowEqual(prev, next) ? prev : next
+}
+
+/**
+ * The archived sessions the Recent section reaches (the same gates as its own
+ * rows, see {@link selectRecentConversationsWithReuse}), for its "Archived"
+ * row. One kept in Recent because it waits on the user is listed here too: it
+ * is archived all the same.
+ */
+export function selectRecentArchivedWithReuse(
+  conversations: readonly DbConversationSummary[],
+  openFolderIds: ReadonlySet<number>,
+  prev: DbConversationSummary[],
+  filter: SidebarRecentFilter = "all",
+  archived?: RecentArchiveFilter
+): DbConversationSummary[] {
+  const next: DbConversationSummary[] = []
+  for (const conv of conversations) {
+    if (!isConversationArchived(conv)) continue
+    if (!reachableFromRecent(conv, openFolderIds, filter, archived)) continue
+    next.push(conv)
+  }
+  next.sort(compareByArchivedAtDesc)
+  return arraysShallowEqual(prev, next) ? prev : next
 }
 
 // ── Archive ─────────────────────────────────────────────────────────────────
@@ -1247,6 +1359,14 @@ export interface ConversationRow {
    * it. Absent — never `false` — matching {@link ConversationRow.recent}.
    */
   pinned?: true
+  /**
+   * Set on the rows listed under an "Archived" row (see
+   * {@link ArchivedSessionsRow}) and on their subtrees. A session waiting on
+   * the user is kept in Recent while it is also in Recent's archived list, so
+   * like {@link ConversationRow.recent} this keeps the two rows' keys apart.
+   * Absent — never `false`.
+   */
+  archived?: true
 }
 
 export interface EmptyHintRow {
@@ -1422,6 +1542,28 @@ export interface SubsessionLoadingRow {
    *  concern as {@link ConversationRow.recent}: one expanded parent listed in
    *  both its folder and Recent produces two placeholders. */
   recent?: true
+  /** Set under a parent listed in an "Archived" list, see
+   *  {@link ConversationRow.archived}. */
+  archived?: true
+}
+
+/**
+ * The collapsed "Archived (n)" row at the bottom of a list that holds
+ * archived sessions: a folder's body (or a worktree / root sub-group's), the
+ * Chat section, the Recent section. Clicking it opens the list of those
+ * sessions under it ({@link ConversationRow.archived}), each with Unarchive.
+ * It exists only while the list has archived sessions; `count` is how many.
+ */
+export interface ArchivedSessionsRow {
+  kind: "archived-sessions"
+  /** Which list's archived sessions; also the key of its open state. */
+  scope: ArchivedSessionsScope
+  /** Depth of the session rows of that list, so it indents with them. */
+  depth: number
+  count: number
+  expanded: boolean
+  /** Set on Recent's — its rows re-list sessions shown elsewhere too. */
+  recent?: true
 }
 
 /**
@@ -1461,6 +1603,7 @@ export type SidebarRow =
   | RecentMoreRow
   | FolderMoreRow
   | SubsessionLoadingRow
+  | ArchivedSessionsRow
 
 const MAX_RENDER_DEPTH = 32
 
@@ -1478,6 +1621,11 @@ const EMPTY_CONTAINER_CHILDREN: ReadonlyMap<number, readonly number[]> =
 // the row output stays identical to the pre-Recent model for callers that don't
 // pass it.
 const EMPTY_CONVERSATIONS: readonly DbConversationSummary[] = []
+const EMPTY_ARCHIVED_BY_FOLDER: ReadonlyMap<
+  number,
+  readonly DbConversationSummary[]
+> = new Map()
+const EMPTY_ARCHIVED_EXPANDED: ReadonlySet<ArchivedSessionsScope> = new Set()
 // No group is collapsed by default (absent key = expanded), matching
 // `folderExpanded`. Shared so the group-free path allocates nothing.
 const EMPTY_GROUP_EXPANDED: Record<number, boolean> = {}
@@ -1528,11 +1676,15 @@ function pushConversationRow(
   recent = false,
   // Tags this row alone (not its subtree) as a draggable Pinned-section row.
   // See {@link ConversationRow.pinned}.
-  pinned = false
+  pinned = false,
+  // Tags this row — and its whole subtree — as listed under an "Archived"
+  // row. See {@link ConversationRow.archived}.
+  archived = false
 ): void {
   const row: ConversationRow = { kind: "conversation", conversation, depth }
   if (recent) row.recent = true
   if (pinned) row.pinned = true
+  if (archived) row.archived = true
   rows.push(row)
   if (
     depth >= MAX_RENDER_DEPTH ||
@@ -1554,6 +1706,7 @@ function pushConversationRow(
       depth: depth + 1,
     }
     if (recent) loadingRow.recent = true
+    if (archived) loadingRow.archived = true
     rows.push(loadingRow)
     return
   }
@@ -1567,7 +1720,9 @@ function pushConversationRow(
       conversationExpanded,
       childrenByParent,
       childrenLoading,
-      recent
+      recent,
+      false,
+      archived
     )
   }
 }
@@ -1733,6 +1888,20 @@ export function buildRows(args: {
   /** The instant the time groups are measured from; only its local calendar
    *  day matters. Defaults to `Date.now()`. */
   currentTime?: number
+  /** Archived folder sessions by display bucket, keyed like `byFolder` (see
+   *  {@link groupArchivedByFolderWithReuse}). A bucket with any ends its
+   *  folder body in an {@link ArchivedSessionsRow}. `byFolder` and
+   *  `folderTotalCounts` leave them out. Optional — omitted emits none, the
+   *  row model from before per-session archive. */
+  archivedByFolder?: ReadonlyMap<number, readonly DbConversationSummary[]>
+  /** Archived chats, ending the Chat section in an "Archived" row. */
+  archivedChats?: readonly DbConversationSummary[]
+  /** The archived sessions Recent reaches, ending the (shown) Recent
+   *  section in an "Archived" row. */
+  archivedRecent?: readonly DbConversationSummary[]
+  /** The "Archived" rows that are open, by scope. Absent = collapsed, the
+   *  default. */
+  archivedSessionsExpanded?: ReadonlySet<ArchivedSessionsScope>
 }): SidebarRow[] {
   const {
     pinned,
@@ -1765,13 +1934,54 @@ export function buildRows(args: {
     assistants,
     recentGroupingMode = "time",
     currentTime = Date.now(),
+    archivedByFolder = EMPTY_ARCHIVED_BY_FOLDER,
+    archivedChats = EMPTY_CONVERSATIONS,
+    archivedRecent = EMPTY_CONVERSATIONS,
+    archivedSessionsExpanded = EMPTY_ARCHIVED_EXPANDED,
   } = args
   const rows: SidebarRow[] = []
+
+  // The collapsed "Archived (n)" row ending a list that holds archived
+  // sessions, and — while it is open — those sessions under it, at the depth
+  // of the list's own rows.
+  const pushArchivedSessions = (
+    scope: ArchivedSessionsScope,
+    archived: readonly DbConversationSummary[],
+    depth: number,
+    recent = false
+  ) => {
+    if (archived.length === 0) return
+    const expanded = archivedSessionsExpanded.has(scope)
+    const row: ArchivedSessionsRow = {
+      kind: "archived-sessions",
+      scope,
+      depth,
+      count: archived.length,
+      expanded,
+    }
+    if (recent) row.recent = true
+    rows.push(row)
+    if (!expanded) return
+    for (const conv of archived) {
+      pushConversationRow(
+        rows,
+        conv,
+        depth,
+        conversationExpanded,
+        childrenByParent,
+        childrenLoading,
+        recent,
+        false,
+        true
+      )
+    }
+  }
 
   // Under `hideEmptyFolders`: does this display bucket hold any row, and does
   // this folder entry — a container counts its worktrees too — hold any?
   const bucketHasRows = (folderId: number) =>
-    (byFolder.get(folderId)?.length ?? 0) > 0
+    (byFolder.get(folderId)?.length ?? 0) > 0 ||
+    (archivedByFolder.get(folderId)?.length ?? 0) > 0
   const entryHasRows = (folderId: number) =>
     bucketHasRows(folderId) ||
     (containerChildren.get(folderId) ?? []).some(bucketHasRows)
@@ -1816,12 +2026,16 @@ export function buildRows(args: {
   // hide something.
   const pushFolderBody = (folderId: number, baseDepth: number) => {
     const convs = byFolder.get(folderId)
+    const archived = archivedByFolder.get(folderId) ?? EMPTY_CONVERSATIONS
     if (!convs || convs.length === 0) {
-      rows.push({
-        kind: "empty",
-        folderId,
-        totalConversationCount: folderTotalCounts.get(folderId) ?? 0,
-      })
+      const totalConversationCount = folderTotalCounts.get(folderId) ?? 0
+      // A folder whose every session is archived shows just its "Archived"
+      // row; "this folder is empty" would be wrong. One whose other sessions
+      // are hidden as completed still says so.
+      if (archived.length === 0 || totalConversationCount > 0) {
+        rows.push({ kind: "empty", folderId, totalConversationCount })
+      }
+      pushArchivedSessions(archivedFolderScope(folderId), archived, baseDepth)
       return
     }
     const { shown, hiddenCount } = limitFolderConversations(
@@ -1840,15 +2054,17 @@ export function buildRows(args: {
         childrenLoading
       )
     }
-    if (hiddenCount === 0) return
-    const more: FolderMoreRow = {
-      kind: "folder-more",
-      folderId,
-      depth: baseDepth,
-      remaining: showAll ? 0 : hiddenCount,
+    if (hiddenCount > 0) {
+      const more: FolderMoreRow = {
+        kind: "folder-more",
+        folderId,
+        depth: baseDepth,
+        remaining: showAll ? 0 : hiddenCount,
+      }
+      if (showAll) more.expanded = true
+      rows.push(more)
     }
-    if (showAll) more.expanded = true
-    rows.push(more)
+    pushArchivedSessions(archivedFolderScope(folderId), archived, baseDepth)
   }
 
   // Emit one folder's header + (when expanded) its body, at `baseDepth`.
@@ -1960,7 +2176,8 @@ export function buildRows(args: {
     })
     if (chatsExpanded) {
       if (chatConversations.length === 0) {
-        rows.push({ kind: "chats-empty" })
+        // "No chats yet" would be wrong above archived ones.
+        if (archivedChats.length === 0) rows.push({ kind: "chats-empty" })
       } else {
         for (const conv of chatConversations) {
           pushConversationRow(
@@ -1973,6 +2190,7 @@ export function buildRows(args: {
           )
         }
       }
+      pushArchivedSessions("chats", archivedChats, 0)
     }
   }
 
@@ -1985,7 +2203,8 @@ export function buildRows(args: {
     })
     if (!recentExpanded) return
     if (recentConversations.length === 0) {
-      rows.push({ kind: "recent-empty" })
+      if (archivedRecent.length === 0) rows.push({ kind: "recent-empty" })
+      pushArchivedSessions("recent", archivedRecent, 0, true)
       return
     }
     // Recent re-lists everything the other sections already show, so it is
@@ -2054,6 +2273,7 @@ export function buildRows(args: {
       if (canReset) row.canReset = true
       rows.push(row)
     }
+    pushArchivedSessions("recent", archivedRecent, 0, true)
   }
 
   // Normalized (not consumed raw) so a truncated / repeated / unknown-entry
