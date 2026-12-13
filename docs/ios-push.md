@@ -155,6 +155,30 @@ the push went out, within the cache's own budget (`CODEG_TRANSCRIPT_CACHE_MB`,
 skipped (`push::warm`). The log says `[push] warmed conversation N for its
 notification in X ms`.
 
+### Reply prefetch
+
+An app that reads a finished turn's reply in the background registers with
+`"prefetch": true` (section 4), so the reply is already on screen when the
+user comes back to it:
+
+- Its `turn_finished` alert also carries `content-available: 1`: iOS shows the
+  alert and hands the push to the app in the background as well.
+- When no `turn_finished` alert goes to it (its preference is off, or "only
+  when away" while someone is at the desk), it gets a silent background push
+  instead, `kind: "prefetch"` (section 5), for a session an iPhone showed in
+  the last 3 hours (presence, section 7): the one the user left the app on,
+  not every turn of every session while they sit at the desk.
+- Never about a session someone is looking at, as no notification is. The
+  prefetch goes out with the turn's alert, so the 3 s burst collapse covers
+  it, and the session's transcript is warmed for it as for any push.
+
+A device that registered without `prefetch` (an older app) gets neither, and an
+older server ignores the field, so the app falls back to reading the reply when
+it is opened. Apple delivers background pushes at its discretion: it may hold
+them back in Low Power Mode, when Background App Refresh is off, or after the
+user swiped the app away. The log says `[push] prefetch for conversation N: 1
+delivered, …`.
+
 ## 4. Registering a device
 
 After `UIApplication.registerForRemoteNotifications()` succeeds, send the token
@@ -172,7 +196,8 @@ Content-Type: application/json
   "bundleId": "io.ashurov.codeg",    // optional, default: the settings' bundle id
   "name": "Jonathan's iPhone",       // optional, shown in Settings
   "platform": "ios",                 // optional
-  "sounds": { "kinds": { "needs_you": "codeg-chime.caf" } }  // optional, see Sounds
+  "sounds": { "kinds": { "needs_you": "codeg-chime.caf" } },  // optional, see Sounds
+  "prefetch": true                   // optional, see Reply prefetch
 }
 ```
 
@@ -187,6 +212,11 @@ with `{"token": "…"}`.
 The app can read and change its own preferences with `list_push_devices` and
 `update_push_device_prefs` (`{"id": …, "prefs": {"turn_finished": "away",
 "needs_you": "always", "critical": true, "errors": false}}`).
+
+`prefetch` says the app reads a finished turn's reply in the background
+([Reply prefetch](#reply-prefetch)). It is kept with the device (a
+registration without it keeps what is stored, and changing the preferences
+keeps it) and comes back as `prefetch` in the device's view.
 
 ### Sounds
 
@@ -246,13 +276,15 @@ production token sent to the sandbox host (or the reverse) fails with
 ## 5. Payload contract
 
 Every notification is an `alert` push (`apns-push-type: alert`,
-`apns-priority: 10`) to `apns-topic` = the device's bundle id.
+`apns-priority: 10`) to `apns-topic` = the device's bundle id. The one
+exception is the silent reply prefetch (`kind: "prefetch"`, below), a
+`background` push at priority 5.
 
 Headers:
 
 | Header | Value |
 |---|---|
-| `apns-collapse-id` | `<server_id>-c<conversation_id>`. A newer notification about the same session replaces the one still in Notification Center. Test pushes use `<server_id>-test`. |
+| `apns-collapse-id` | `<server_id>-c<conversation_id>`. A newer notification about the same session replaces the one still in Notification Center. Test pushes use `<server_id>-test`; a reply prefetch `<server_id>-p<conversation_id>`, so it never replaces the session's notification. |
 | `apns-expiration` | now + 1 h (a test push: `0`, delivered now or never) |
 
 Body:
@@ -286,13 +318,14 @@ Body:
 | `interruption-level` | `time-sensitive` for `critical` and `needs_you` (reminders included), else `active`. The app needs the **Time Sensitive Notifications** capability for it to break through Focus. |
 | `badge` | On every push: how many items wait on the user across all sessions (`0` clears the icon badge). |
 | `mutable-content` | `1` on `CODEG_QUESTION` pushes, so a Notification Service Extension can add the answer buttons (see actions). |
+| `content-available` | `1` on a `turn_finished` push to a device registered with `prefetch` ([Reply prefetch](#reply-prefetch)): the app also gets it in the background and reads the reply. |
 
 Custom fields (top level):
 
 | Field | Always | Meaning |
 |---|---|---|
 | `server_id` | yes | The codeg server that sent it (`get_push_settings` and the registration return it). An app connected to several servers uses it to pick the connection. |
-| `kind` | yes | `turn_finished`, `needs_you`, `error`, `critical`, `test` |
+| `kind` | yes | `turn_finished`, `needs_you`, `error`, `critical`, `test`, `badge`, `prefetch` |
 | `alert_id` | yes | Unique per notification. For `critical` it is the alert's own id (the same `id` as the in-app `app://critical-session-alert` event). |
 | `conversation_id` | session pushes | The session to open. |
 | `folder_id` | session pushes | Its workspace folder. |
@@ -363,6 +396,25 @@ A badge-only update is silent: no alert, no sound, no category.
 Its `apns-collapse-id` is `<server_id>-badge`, so it never replaces a
 notification on screen.
 
+A reply prefetch ([Reply prefetch](#reply-prefetch)) is a background push
+(`apns-push-type: background`, `apns-priority: 5`, as Apple requires) with
+nothing but `content-available` in `aps`: no alert, sound, badge or category,
+which would stop iOS from delivering it as a background push. The app reads
+the session's turns since the ones it holds (`get_folder_conversation` with
+`fromIndex`) and shows them when it is opened.
+
+```json
+{
+  "aps": { "content-available": 1 },
+  "server_id": "3f9c0a1b2c4d",
+  "kind": "prefetch",
+  "alert_id": "5c1d…",
+  "conversation_id": 42,
+  "folder_id": 7,
+  "agent_type": "claude_code"
+}
+```
+
 ## 6. Notification actions
 
 The app registers these `UNNotificationCategory`s. The server only names them.
@@ -430,6 +482,10 @@ socket never closed, and a background tab all hold one.
   about that session.
 - The critical alerts' chat-channel fallback goes out when nobody is looking
   and no iPhone took the alert, or always with "also send to chat channels".
+- **Shown on an iPhone lately**: an iOS client reported a session `visible`
+  (or `talking`) in the last 3 hours, whatever it reports since. A finished
+  turn of such a session reaches a prefetching phone even when no alert goes
+  to it ([Reply prefetch](#reply-prefetch)). It is kept in memory only.
 
 How clients report:
 
