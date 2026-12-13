@@ -29,6 +29,7 @@ pub async fn update_push_settings(
     push::save_push_settings(&db.conn, settings, auth_key).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn register_push_device(
     token: String,
