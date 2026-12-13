@@ -48,10 +48,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The pushes a tap on opens a session from.
+/// The pushes a tap on opens a session from, and the prefetch, whose app
+/// reads the session at once.
 fn opens_session(kind: PushKind) -> bool {
     match kind {
-        PushKind::TurnFinished | PushKind::NeedsYou | PushKind::Error | PushKind::Critical => true,
+        PushKind::TurnFinished
+        | PushKind::NeedsYou
+        | PushKind::Error
+        | PushKind::Critical
+        | PushKind::Prefetch => true,
         PushKind::Test | PushKind::Badge => false,
     }
 }

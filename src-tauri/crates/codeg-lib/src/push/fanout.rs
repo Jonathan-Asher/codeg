@@ -19,6 +19,11 @@
 //! Like the desktop's cooldowns, a burst of one kind for one session within
 //! [`COOLDOWN`] collapses into one push, and a turn that ends right after an
 //! error pushed for it is not also reported as finished.
+//!
+//! A finished turn also reaches a phone that reads replies in the background
+//! when it gets no alert for it: a silent prefetch push
+//! ([`super::deliver_prefetch`]), under the same cooldown, for a session an
+//! iPhone showed lately.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -29,7 +34,7 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::sync::broadcast;
 
 use super::payload::{NeedsKind, PermissionAction, PushKind, PushMessage};
-use super::{deliver, has_devices, load_push_settings, push_lang, wording};
+use super::{deliver, deliver_prefetch, has_devices, load_push_settings, push_lang, wording};
 use crate::acp::critical_watch::CriticalAlert;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
@@ -320,7 +325,8 @@ async fn push_session(
     let settings = load_push_settings(&db).await;
     let lang = push_lang(&db, &settings).await;
     let message = session_message(lang, &info, &trigger, &connection_id);
-    let report = deliver(&db, &message, &presence::snapshot()).await;
+    let looking = presence::snapshot();
+    let report = deliver(&db, &message, &looking).await;
     if report.delivered > 0 || !report.failed.is_empty() || report.removed > 0 {
         tracing::info!(
             "[push] {} for conversation {conversation_id}: {} delivered, {} removed, {} failed",
@@ -329,6 +335,12 @@ async fn push_session(
             report.removed,
             report.failed.len()
         );
+    }
+    // A phone that reads replies in the background and got no alert for
+    // this turn still gets the reply before it is opened.
+    if trigger == Trigger::TurnFinished {
+        let shown = presence::shown_on_ios_recently(conversation_id);
+        deliver_prefetch(&db, &message, &looking, shown).await;
     }
 }
 

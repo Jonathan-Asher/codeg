@@ -37,6 +37,7 @@ pub async fn register_push_device(
     name: Option<String>,
     platform: Option<String>,
     sounds: Option<serde_json::Value>,
+    prefetch: Option<bool>,
     db: State<'_, AppDatabase>,
 ) -> Result<RegisteredDevice, AppCommandError> {
     push::register_device(
@@ -48,6 +49,7 @@ pub async fn register_push_device(
             name,
             platform,
             sounds,
+            prefetch,
         },
     )
     .await

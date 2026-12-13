@@ -18,6 +18,12 @@
 //!
 //! Each device also names the sound each kind of notification plays on it
 //! ([`DeviceSounds`]); the iOS app sends them with its registration.
+//!
+//! An app that reads a finished turn's reply in the background says so with
+//! its registration (`prefetch`, kept with the prefs: [`prefetch_from_prefs_json`]).
+//! It is not a preference of when to alert: such a device gets the turn's
+//! alert by the rules above, with `content-available` added, or, when it
+//! gets no alert, a silent background push (`crate::push::fanout`).
 
 use std::collections::BTreeMap;
 
@@ -89,6 +95,9 @@ impl DevicePrefs {
             // A silent badge update tells nothing; every device keeps its
             // count right.
             PushKind::Test | PushKind::Badge => true,
+            // Not a preference: the devices that prefetch get it by their
+            // registration (`crate::push::deliver_prefetch_with`).
+            PushKind::Prefetch => false,
         }
     }
 }
@@ -465,23 +474,41 @@ impl DeviceSounds {
     }
 }
 
-/// A device row's `prefs` column as stored: the preferences, then the sounds.
+/// The key of a device row's `prefs` JSON that says its app reads a
+/// finished turn's reply in the background.
+const PREFETCH_KEY: &str = "prefetch";
+
+/// Whether a device row's `prefs` column says its app reads a finished
+/// turn's reply in the background (its registration said `prefetch: true`).
+/// No, when it doesn't say or cannot be read: an app from before prefetching.
+pub fn prefetch_from_prefs_json(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|value| value.get(PREFETCH_KEY).and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// A device row's `prefs` column as stored: the preferences, then the
+/// sounds, then whether it prefetches.
 #[derive(Serialize)]
 struct StoredPrefs {
     #[serde(flatten)]
     prefs: DevicePrefs,
     #[serde(skip_serializing_if = "Option::is_none")]
     sounds: Option<Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    prefetch: bool,
 }
 
-/// The `prefs` column for a device with `prefs` and `sounds`. The desktop's
-/// settings change the preferences and the registration the sounds, so the
-/// one written always carries the other over from the row. Without sounds it
-/// is [`DevicePrefs::to_json`].
-pub fn stored_prefs_json(prefs: DevicePrefs, sounds: &DeviceSounds) -> String {
+/// The `prefs` column for a device with `prefs`, `sounds` and `prefetch`.
+/// The desktop's settings change the preferences and the registration the
+/// sounds and `prefetch`, so the one written always carries the others over
+/// from the row. Without sounds and prefetching it is [`DevicePrefs::to_json`].
+pub fn stored_prefs_json(prefs: DevicePrefs, sounds: &DeviceSounds, prefetch: bool) -> String {
     serde_json::to_string(&StoredPrefs {
         prefs,
         sounds: (!sounds.is_empty()).then(|| sounds.to_wire()),
+        prefetch,
     })
     .unwrap_or_else(|_| prefs.to_json())
 }
@@ -865,7 +892,7 @@ mod tests {
             "kinds": { "plan": "codeg-bell.caf" },
             "sessions": { "42": "none" },
         }));
-        let raw = stored_prefs_json(prefs, &sounds);
+        let raw = stored_prefs_json(prefs, &sounds, false);
         assert!(raw.starts_with(
             r#"{"turn_finished":"away","needs_you":"away","critical":true,"errors":true,"sounds":"#
         ));
@@ -881,7 +908,7 @@ mod tests {
         assert_eq!(DeviceSounds::from_prefs_json(&raw), sounds);
         // Without sounds the row reads as it always did.
         assert_eq!(
-            stored_prefs_json(prefs, &DeviceSounds::default()),
+            stored_prefs_json(prefs, &DeviceSounds::default(), false),
             prefs.to_json()
         );
         assert!(DeviceSounds::from_prefs_json(&prefs.to_json()).is_empty());
@@ -891,5 +918,36 @@ mod tests {
             r#"{"sounds":{"kinds":{"plan":"/etc/x.caf"},"critical":"../x.caf"}}"#
         )
         .is_empty());
+    }
+
+    #[test]
+    fn prefetching_is_kept_with_the_prefs_and_sounds_and_off_unless_said() {
+        let prefs = DevicePrefs {
+            turn_finished: Delivery::Off,
+            ..DevicePrefs::default()
+        };
+        let (sounds, _) =
+            DeviceSounds::from_wire(&json!({ "kinds": { "plan": "codeg-bell.caf" } }));
+        let raw = stored_prefs_json(prefs, &sounds, true);
+        assert!(prefetch_from_prefs_json(&raw));
+        assert_eq!(
+            DevicePrefs::from_json(&raw),
+            prefs,
+            "the prefs read as they were"
+        );
+        assert_eq!(DeviceSounds::from_prefs_json(&raw), sounds);
+        let plain = stored_prefs_json(prefs, &DeviceSounds::default(), true);
+        assert!(prefetch_from_prefs_json(&plain));
+        assert_eq!(DevicePrefs::from_json(&plain), prefs);
+        // Not said (an older app, the defaults, garbage): no.
+        assert!(!prefetch_from_prefs_json(&stored_prefs_json(
+            prefs, &sounds, false
+        )));
+        assert!(!stored_prefs_json(prefs, &sounds, false).contains("prefetch"));
+        assert!(!prefetch_from_prefs_json(&DevicePrefs::default().to_json()));
+        assert!(!prefetch_from_prefs_json("garbage"));
+        assert!(!prefetch_from_prefs_json(r#"{"prefetch":"yes"}"#));
+        // Never a preference of when to alert.
+        assert!(!DevicePrefs::default().wants(PushKind::Prefetch, true));
     }
 }
