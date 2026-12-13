@@ -298,6 +298,7 @@ async fn create_inner(
         deleted_at: Set(None),
         pinned_at: Set(None),
         pin_order: Set(None),
+        archived_at: Set(None),
         origin_cwd: Set(None),
         turn_state: Set(None),
         selector_state: Set(None),
@@ -2131,7 +2132,8 @@ pub async fn mark_viewed(
 }
 
 /// Pin or unpin a conversation. Sets `pinned_at = now()` when pinning, `NULL`
-/// when unpinning, and clears `pin_order` either way. Nothing else is written —
+/// when unpinning, and clears `pin_order` either way; pinning also clears
+/// `archived_at` (see [`update_archived`]). Nothing else is written —
 /// `updated_at` is deliberately left untouched (SeaORM updates only the `Set`
 /// fields), because pinning is a view preference, not conversation activity,
 /// and must not float the row to the top of a recency-sorted sidebar (same
@@ -2151,8 +2153,90 @@ pub async fn update_pin(
     let mut active: conversation::ActiveModel = conv.into();
     active.pinned_at = Set(pinned.then(Utc::now));
     active.pin_order = Set(None);
+    // An archived conversation isn't pinned (see `update_archived`), so pinning
+    // one brings it back out of the archive.
+    if pinned {
+        active.archived_at = Set(None);
+    }
     active.update(conn).await?;
     Ok(())
+}
+
+/// Archive or unarchive a conversation (per-session archive). Archiving
+/// stamps `archived_at = now()` and clears the pin (`pinned_at`, `pin_order`):
+/// an archived conversation isn't pinned. Unarchiving clears `archived_at`
+/// and leaves everything else as it is (the pin stays gone).
+///
+/// A view preference like [`update_pin`], never activity: `updated_at` stays
+/// put. Nothing outside this row is touched — not the agent's session files,
+/// not a running turn (an archived conversation keeps running, it is only
+/// listed apart), and never an agent's own archive (Codex's included).
+///
+/// Returns whether the archive state changed: archiving a row that is already
+/// archived is a no-op that keeps the first timestamp (`false`), as is
+/// unarchiving one that isn't. Each transition is one conditional statement,
+/// so two concurrent archives report exactly one change. Errors when the row
+/// does not exist or is deleted (a deleted conversation is left alone).
+pub async fn update_archived(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    archived: bool,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let live_row = || {
+        conversation::Entity::update_many()
+            .filter(conversation::Column::Id.eq(conversation_id))
+            .filter(conversation::Column::DeletedAt.is_null())
+    };
+    let not_found = || DbError::NotFound(format!("Conversation not found: {conversation_id}"));
+    if archived {
+        let res = live_row()
+            .col_expr(conversation::Column::ArchivedAt, Expr::value(Utc::now()))
+            .col_expr(
+                conversation::Column::PinnedAt,
+                Expr::value(None::<chrono::DateTime<Utc>>),
+            )
+            .col_expr(conversation::Column::PinOrder, Expr::value(None::<i32>))
+            .filter(conversation::Column::ArchivedAt.is_null())
+            .exec(conn)
+            .await?;
+        if res.rows_affected > 0 {
+            return Ok(true);
+        }
+        // Already archived (or gone). Keep the first timestamp; only make sure
+        // the row isn't pinned, which also tells a live row from a missing one.
+        let res = live_row()
+            .col_expr(
+                conversation::Column::PinnedAt,
+                Expr::value(None::<chrono::DateTime<Utc>>),
+            )
+            .col_expr(conversation::Column::PinOrder, Expr::value(None::<i32>))
+            .exec(conn)
+            .await?;
+        if res.rows_affected > 0 {
+            Ok(false)
+        } else {
+            Err(not_found())
+        }
+    } else {
+        let res = live_row()
+            .col_expr(
+                conversation::Column::ArchivedAt,
+                Expr::value(None::<chrono::DateTime<Utc>>),
+            )
+            .filter(conversation::Column::ArchivedAt.is_not_null())
+            .exec(conn)
+            .await?;
+        if res.rows_affected > 0 {
+            return Ok(true);
+        }
+        conversation::Entity::find_by_id(conversation_id)
+            .filter(conversation::Column::DeletedAt.is_null())
+            .one(conn)
+            .await?
+            .map(|_| false)
+            .ok_or_else(not_found)
+    }
 }
 
 /// Mark or unmark a conversation critical, and optionally set its stall
@@ -2748,6 +2832,7 @@ impl CarriedOverRow {
             // not to the history.
             pinned_at: Set(None),
             pin_order: Set(None),
+            archived_at: Set(None),
             origin_cwd: Set(self.origin_cwd),
             // The preserved row holds the OUTGOING session, which no agent is
             // attached to any more: nothing is running on it, and whatever was
@@ -3230,6 +3315,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         last_viewed_at: r.last_viewed_at,
         pinned_at: r.pinned_at,
         pin_order: r.pin_order,
+        archived_at: r.archived_at,
         parent_id: r.parent_id,
         parent_tool_use_id: r.parent_tool_use_id,
         delegation_call_id: r.delegation_call_id,
@@ -4837,6 +4923,189 @@ mod tests {
         assert_eq!(pin_order_of(&db.conn, b).await, None);
         update_pin(&db.conn, a, true).await.expect("pin a again");
         assert_eq!(pin_order_of(&db.conn, a).await, None);
+    }
+
+    #[tokio::test]
+    async fn update_archived_archives_and_unarchives_without_bumping_updated_at() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-archive").await;
+        let conv = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create");
+        let before = get_by_id(&db.conn, conv.id).await.expect("get");
+        assert!(before.archived_at.is_none(), "new rows are not archived");
+
+        assert!(
+            update_archived(&db.conn, conv.id, true)
+                .await
+                .expect("archive"),
+            "the first archive is a change"
+        );
+        let archived = get_by_id(&db.conn, conv.id).await.expect("get");
+        assert!(archived.archived_at.is_some());
+        assert_eq!(
+            archived.updated_at, before.updated_at,
+            "archiving is not activity"
+        );
+
+        assert!(update_archived(&db.conn, conv.id, false)
+            .await
+            .expect("unarchive"));
+        let unarchived = get_by_id(&db.conn, conv.id).await.expect("get");
+        assert!(unarchived.archived_at.is_none());
+        assert_eq!(unarchived.updated_at, before.updated_at);
+        // Unarchiving one that isn't archived changes nothing.
+        assert!(!update_archived(&db.conn, conv.id, false)
+            .await
+            .expect("unarchive again"));
+    }
+
+    #[tokio::test]
+    async fn update_archived_twice_keeps_the_first_timestamp() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-archive-twice").await;
+        let conv = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("create");
+        assert!(update_archived(&db.conn, conv.id, true)
+            .await
+            .expect("archive"));
+        let first = get_by_id(&db.conn, conv.id)
+            .await
+            .expect("get")
+            .archived_at
+            .expect("archived");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        assert!(
+            !update_archived(&db.conn, conv.id, true)
+                .await
+                .expect("archive again"),
+            "archiving an archived row is a no-op"
+        );
+        assert_eq!(
+            get_by_id(&db.conn, conv.id).await.expect("get").archived_at,
+            Some(first)
+        );
+    }
+
+    #[tokio::test]
+    async fn update_archived_clears_the_pin_and_a_pin_unarchives() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-archive-pin").await;
+        let (a, b) = (
+            create(&db.conn, folder, AgentType::Codex, None, None)
+                .await
+                .expect("create a")
+                .id,
+            create(&db.conn, folder, AgentType::Codex, None, None)
+                .await
+                .expect("create b")
+                .id,
+        );
+        update_pin(&db.conn, a, true).await.expect("pin a");
+        update_pin(&db.conn, b, true).await.expect("pin b");
+        reorder_pins(&db.conn, &[a, b]).await.expect("place pins");
+        assert_eq!(pin_order_of(&db.conn, a).await, Some(0));
+
+        update_archived(&db.conn, a, true).await.expect("archive a");
+        let row = get_by_id(&db.conn, a).await.expect("get");
+        assert!(row.archived_at.is_some());
+        assert!(row.pinned_at.is_none(), "an archived session isn't pinned");
+        assert_eq!(row.pin_order, None);
+        // The other pin is left alone.
+        assert!(get_by_id(&db.conn, b)
+            .await
+            .expect("get b")
+            .pinned_at
+            .is_some());
+
+        // Unarchiving does not bring the pin back.
+        update_archived(&db.conn, a, false)
+            .await
+            .expect("unarchive a");
+        assert!(get_by_id(&db.conn, a)
+            .await
+            .expect("get")
+            .pinned_at
+            .is_none());
+
+        // Pinning an archived session takes it out of the archive.
+        update_archived(&db.conn, a, true)
+            .await
+            .expect("archive a again");
+        update_pin(&db.conn, a, true).await.expect("pin a again");
+        let row = get_by_id(&db.conn, a).await.expect("get");
+        assert!(row.pinned_at.is_some());
+        assert!(row.archived_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn update_archived_leaves_a_deleted_row_alone() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-archive-deleted").await;
+        let conv = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create");
+        soft_delete(&db.conn, conv.id).await.expect("delete");
+        assert!(update_archived(&db.conn, conv.id, true).await.is_err());
+        assert!(update_archived(&db.conn, conv.id, false).await.is_err());
+        assert!(update_archived(&db.conn, 999_999, true).await.is_err());
+        let row = conversation::Entity::find_by_id(conv.id)
+            .one(&db.conn)
+            .await
+            .expect("query")
+            .expect("row");
+        assert!(row.archived_at.is_none(), "a deleted row is never archived");
+    }
+
+    /// Every summary the list routes build carries `archived_at`, as `null`
+    /// when the row isn't archived: clients detect the feature by the key.
+    #[tokio::test]
+    async fn summaries_always_carry_archived_at() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-archive-summary").await;
+        let (kept, archived) = (
+            create(&db.conn, folder, AgentType::Codex, None, None)
+                .await
+                .expect("create kept")
+                .id,
+            create(&db.conn, folder, AgentType::Codex, None, None)
+                .await
+                .expect("create archived")
+                .id,
+        );
+        update_archived(&db.conn, archived, true)
+            .await
+            .expect("archive");
+
+        let all = list_all(&db.conn, None, None, None, None, None, false)
+            .await
+            .expect("list all");
+        let by_folder = list_by_folder(&db.conn, folder, None, None, None, None)
+            .await
+            .expect("list by folder");
+        for list in [&all, &by_folder] {
+            assert_eq!(list.len(), 2, "an archived session is still listed");
+            for summary in list.iter() {
+                let json = serde_json::to_value(summary).expect("serialize");
+                let value = json
+                    .get("archived_at")
+                    .expect("archived_at is always serialized");
+                if summary.id == kept {
+                    assert!(value.is_null(), "not archived → null");
+                } else {
+                    assert_eq!(summary.id, archived);
+                    let stamp = value.as_str().expect("an ISO timestamp");
+                    assert!(
+                        chrono::DateTime::parse_from_rfc3339(stamp).is_ok(),
+                        "{stamp}"
+                    );
+                }
+            }
+        }
+        let single =
+            serde_json::to_value(get_by_id(&db.conn, kept).await.expect("get")).expect("serialize");
+        assert!(single["archived_at"].is_null());
     }
 
     #[tokio::test]

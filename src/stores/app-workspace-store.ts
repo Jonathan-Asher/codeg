@@ -123,6 +123,7 @@ export interface AppWorkspaceStoreState {
         | "title"
         | "pinned_at"
         | "pin_order"
+        | "archived_at"
         | "critical"
         | "critical_stall"
         | "talk_mode"
@@ -566,10 +567,12 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       // its continue-after-the-usage-limit switch; so is Talk mode, which the
       // backend sets without moving `updated_at`. Opening a session is not
       // activity either (`mark_conversations_viewed`), and neither is tagging
-      // (the backend never touches the row for it).
+      // (the backend never touches the row for it). Archiving is a view
+      // preference too (`update_archived` leaves `updated_at` alone).
       const bumpUpdatedAt =
         !("pinned_at" in patch) &&
         !("pin_order" in patch) &&
+        !("archived_at" in patch) &&
         !("critical" in patch) &&
         !("critical_stall" in patch) &&
         !("talk_mode" in patch) &&

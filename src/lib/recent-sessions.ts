@@ -16,6 +16,11 @@ export interface RecentSessionOptions {
    */
   excludeFolderIds?: ReadonlySet<number>
   /**
+   * Leave archived sessions (`archived_at`) out, as the sidebar's Recent does
+   * — like an archived folder's, they are out of the way until searched for.
+   */
+  excludeArchived?: boolean
+  /**
    * When the user last brought each session to the front on this device (ms,
    * `session-focus-history`). Those sessions come first, the most recently
    * focused first, whatever space they are in or whether they are still
@@ -150,6 +155,7 @@ export function recentSessions(
     folderId,
     agentType,
     excludeFolderIds,
+    excludeArchived = false,
     focusedAt,
     limit,
   } = options
@@ -164,7 +170,8 @@ export function recentSessions(
       (folderId != null ||
         excludeFolderIds == null ||
         !excludeFolderIds.has(c.folder_id)) &&
-      (agentType == null || c.agent_type === agentType)
+      (agentType == null || c.agent_type === agentType) &&
+      !(excludeArchived && c.archived_at != null)
   )
   const sorted =
     focusedAt != null && focusedAt.size > 0

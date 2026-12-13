@@ -5541,6 +5541,7 @@ impl ConnectionManager {
                         deleted_at: Set(hidden.then_some(now)),
                         pinned_at: Set(None),
                         pin_order: Set(None),
+                        archived_at: Set(None),
                         origin_cwd: Set(origin_cwd),
                         turn_state: Set(None),
                         selector_state: Set(inherited_selection.clone()),
@@ -6190,6 +6191,7 @@ impl ConnectionManager {
             deleted_at: Set(None),
             pinned_at: Set(None),
             pin_order: Set(None),
+            archived_at: Set(None),
             // The fork's transcript sits beside the original's, so it ran in
             // the same directory.
             origin_cwd: Set(source.origin_cwd.clone()),

@@ -125,6 +125,12 @@ pub struct DbConversationSummary {
     /// "Pinned" section, when the user has placed it there by dragging.
     /// Serialized as `null` when absent, like `pinned_at`.
     pub pin_order: Option<i32>,
+    /// Mirror of `conversation.archived_at`: when set, the sidebar lists this
+    /// row under its folder's (or Chat's, or Recent's) collapsed "Archived" row
+    /// instead of the normal list. ALWAYS serialized — `null` when not
+    /// archived, never omitted — because clients detect a server with
+    /// per-session archive by the key being present.
+    pub archived_at: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -11,6 +11,8 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
+  Archive,
+  ArchiveRestore,
   Bot,
   Check,
   CheckSquare,
@@ -88,8 +90,10 @@ import { useAcpAgents } from "@/hooks/use-acp-agents"
 import {
   deleteConversation,
   listAllConversations,
+  updateConversationArchived,
   updateConversationStatus,
 } from "@/lib/api"
+import { isConversationArchived } from "@/lib/session-archive"
 import type {
   AgentType,
   ConversationStatus,
@@ -106,6 +110,7 @@ import { cn } from "@/lib/utils"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { toErrorMessage } from "@/lib/app-error"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import { ArchivedBadge } from "@/components/conversations/archived-badge"
 
 interface ConversationManageDialogProps {
   open: boolean
@@ -796,6 +801,44 @@ export function ConversationManageDialog({
     }
   }, [selectedConversations, closeConversationTab, t, afterBulkOp])
 
+  // "Unarchive" once every selected session is archived; "Archive" archives
+  // the rest. Codeg only, like the sidebar's: their tabs close, a running one
+  // keeps running.
+  const allSelectedArchived =
+    selectedConversations.length > 0 &&
+    selectedConversations.every(isConversationArchived)
+  const handleBulkArchive = useCallback(async () => {
+    if (selectedConversations.length === 0) return
+    const archive = !selectedConversations.every(isConversationArchived)
+    setPending(true)
+    try {
+      await Promise.all(
+        selectedConversations.map((conv) =>
+          updateConversationArchived(conv.id, archive)
+        )
+      )
+      if (archive) {
+        for (const conv of selectedConversations) {
+          closeConversationTab(conv.folder_id, conv.id, conv.agent_type)
+        }
+      }
+      toast.success(
+        t(archive ? "toastArchived" : "toastUnarchived", {
+          count: selectedConversations.length,
+        })
+      )
+      afterBulkOp()
+    } catch (e) {
+      toast.error(
+        t("toastOpFailed", {
+          message: toErrorMessage(e),
+        })
+      )
+    } finally {
+      setPending(false)
+    }
+  }, [selectedConversations, closeConversationTab, t, afterBulkOp])
+
   const handleBulkStatus = useCallback(
     async (status: ConversationStatus) => {
       if (selectedConversations.length === 0) return
@@ -1015,6 +1058,7 @@ export function ConversationManageDialog({
                             {formatConversationTitle(conv.title) ||
                               t("untitledConversation")}
                           </span>
+                          {isConversationArchived(conv) && <ArchivedBadge />}
                           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:shrink-0 sm:flex-nowrap">
                             {showFolderColumn ? (
                               // Workspace-wide scope only: with rows from every
@@ -1119,6 +1163,24 @@ export function ConversationManageDialog({
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+
+              {/* Archive / unarchive */}
+              <Button
+                size="sm"
+                variant="outline"
+                data-testid="manage-archive-selected"
+                disabled={selectedCount === 0 || pending}
+                onClick={() => void handleBulkArchive()}
+              >
+                {allSelectedArchived ? (
+                  <ArchiveRestore className="h-3.5 w-3.5 mr-1" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5 mr-1" />
+                )}
+                {allSelectedArchived
+                  ? t("unarchiveSelected")
+                  : t("archiveSelected")}
+              </Button>
 
               {/* Delete */}
               <Button

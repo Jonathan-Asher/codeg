@@ -1650,6 +1650,7 @@ mod tests {
             pinned_at: None,
             last_viewed_at: None,
             pin_order: None,
+            archived_at: None,
             parent_id: None,
             parent_tool_use_id: None,
             delegation_call_id: None,

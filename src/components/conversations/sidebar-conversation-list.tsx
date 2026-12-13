@@ -145,6 +145,7 @@ import {
   conversationRowTimestamp,
   flatIndexOfConversation,
   folderHeaderFlatIndices,
+  groupArchivedByFolderWithReuse,
   groupByFolderWithReuse,
   headerIndexForFolder,
   localDayStart,
@@ -154,11 +155,14 @@ import {
   RECENT_PAGE_SIZE,
   reuseSelected,
   reuseSet,
+  selectArchivedChatsWithReuse,
   selectChatConversationsWithReuse,
   selectPinnedWithReuse,
+  selectRecentArchivedWithReuse,
   selectRecentConversationsWithReuse,
   worktreeChildrenByParent,
   worktreeHeaderAlias,
+  type ArchivedSessionsScope,
   type DragSlot,
   type FolderArchiveState,
   type RecentArchiveFilter,
@@ -234,6 +238,7 @@ import { cn } from "@/lib/utils"
 import { FolderAliasLabel } from "./folder-alias-label"
 import { toErrorMessage } from "@/lib/app-error"
 import { isSessionRunning } from "@/lib/session-activity"
+import { isConversationArchived } from "@/lib/session-archive"
 import { continueInterruptedSession } from "@/lib/session-continue"
 import type { SessionOpenIntent } from "@/lib/session-open-decision"
 import { useGoToSession, useKeepOpenedSession } from "@/hooks/use-open-session"
@@ -268,6 +273,9 @@ const EMPTY_CHILD_TO_PARENT: ReadonlyMap<number, number> = new Map()
 // `containerChildren` memo (and buildRows through it) doesn't churn.
 const EMPTY_CONTAINER_CHILDREN: ReadonlyMap<number, readonly number[]> =
   new Map()
+
+// A folder bucket with no archived sessions (`archivedSessionsOf`).
+const NO_ARCHIVED_SESSIONS: readonly DbConversationSummary[] = []
 
 function FolderDisclosureChevron({ expanded }: { expanded: boolean }) {
   return (
@@ -1270,6 +1278,11 @@ export function SidebarConversationList({
   const [folderShowAll, setFolderShowAll] = useState<Record<number, boolean>>(
     {}
   )
+  // The "Archived (n)" rows that are open (per folder bucket, Chat, Recent).
+  // Not persisted: each starts collapsed, out of the way until asked for.
+  const [archivedSessionsExpanded, setArchivedSessionsExpanded] = useState<
+    ReadonlySet<ArchivedSessionsScope>
+  >(() => new Set())
   // Collapsed state of the two top-level sections ("Pinned", "Folders"). Absent
   // key = expanded (default). Hydrated from localStorage after mount.
   const [sectionCollapsed, setSectionCollapsed] =
@@ -1681,11 +1694,13 @@ export function SidebarConversationList({
   )
 
   // Folder grouping source: pinned conversations are surfaced in the dedicated
-  // Pinned section, and folderless chat conversations in the dedicated Chat
-  // section, so exclude both here; then apply the completed filter as before.
+  // Pinned section, folderless chat conversations in the dedicated Chat
+  // section, and archived ones under their folder's "Archived" row, so exclude
+  // all three here; then apply the completed filter as before.
   const folderConversations = useMemo(() => {
     const base = listedConversations.filter(
-      (c) => c.pinned_at == null && c.kind !== "chat"
+      (c) =>
+        c.pinned_at == null && c.kind !== "chat" && !isConversationArchived(c)
     )
     if (showCompleted) return base
     return base.filter((c) => c.status !== "completed")
@@ -1705,6 +1720,19 @@ export function SidebarConversationList({
     chatConvsRef.current = next
     return next
   }, [listedConversations, showCompleted])
+  /* eslint-enable react-hooks/refs */
+
+  // The Chat section's archived chats, for its "Archived" row.
+  const archivedChatsRef = useRef<DbConversationSummary[]>([])
+  /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
+  const archivedChats = useMemo(() => {
+    const next = selectArchivedChatsWithReuse(
+      listedConversations,
+      archivedChatsRef.current
+    )
+    archivedChatsRef.current = next
+    return next
+  }, [listedConversations])
   /* eslint-enable react-hooks/refs */
 
   // Pinned bucket: the FULL conversation list (ignores "Show completed" — a
@@ -1797,7 +1825,9 @@ export function SidebarConversationList({
       openFolderIds,
       recentConvsRef.current,
       recentFilter,
-      recentArchiveFilter
+      recentArchiveFilter,
+      // An archived session waiting on the user stays in Recent.
+      attentionByConversationId
     )
     recentConvsRef.current = next
     return next
@@ -1807,7 +1837,25 @@ export function SidebarConversationList({
     openFolderIds,
     recentFilter,
     recentArchiveFilter,
+    attentionByConversationId,
   ])
+  /* eslint-enable react-hooks/refs */
+
+  // The archived sessions Recent reaches, for its "Archived" row (shown only
+  // with the section, like its rows).
+  const archivedRecentRef = useRef<DbConversationSummary[]>([])
+  /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
+  const archivedRecent = useMemo(() => {
+    const next = selectRecentArchivedWithReuse(
+      listedConversations,
+      openFolderIds,
+      archivedRecentRef.current,
+      recentFilter,
+      recentArchiveFilter
+    )
+    archivedRecentRef.current = next
+    return next
+  }, [listedConversations, openFolderIds, recentFilter, recentArchiveFilter])
   /* eslint-enable react-hooks/refs */
 
   // The merge map used for DISPLAY (grouping, counts, theming). When "Show
@@ -1838,6 +1886,23 @@ export function SidebarConversationList({
   }, [folderConversations, sortMode, displayChildToParent])
   /* eslint-enable react-hooks/refs */
 
+  // Each display bucket's archived sessions, for its "Archived" row — grouped
+  // the way `byFolder` groups the live ones.
+  const archivedByFolderRef = useRef<Map<number, DbConversationSummary[]>>(
+    new Map()
+  )
+  /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
+  const archivedByFolder = useMemo(() => {
+    const grouped = groupArchivedByFolderWithReuse(
+      listedConversations,
+      archivedByFolderRef.current,
+      displayChildToParent
+    )
+    archivedByFolderRef.current = grouped
+    return grouped
+  }, [listedConversations, displayChildToParent])
+  /* eslint-enable react-hooks/refs */
+
   // Counts the unfiltered-but-non-pinned conversations per display group, so the
   // empty-hint renderer distinguishes a truly empty folder from one whose rows
   // are merely hidden by the completed filter. Pinned conversations are excluded
@@ -1848,6 +1913,8 @@ export function SidebarConversationList({
     const map = new Map<number, number>()
     for (const conv of conversations) {
       if (conv.pinned_at != null) continue
+      // Archived sessions are listed under the folder's "Archived" row.
+      if (isConversationArchived(conv)) continue
       if (!showAssistant && conv.source === "personal_agent") continue
       const groupId = displayChildToParent.get(conv.folder_id) ?? conv.folder_id
       map.set(groupId, (map.get(groupId) ?? 0) + 1)
@@ -2076,6 +2143,10 @@ export function SidebarConversationList({
         assistants: { expanded: assistantsExpanded, count: assistantsCount },
         recentGroupingMode,
         currentTime: recentDayStart,
+        archivedByFolder,
+        archivedChats,
+        archivedRecent,
+        archivedSessionsExpanded,
       }),
     [
       assistantsExpanded,
@@ -2109,6 +2180,10 @@ export function SidebarConversationList({
       archivedLayout,
       archivedExpanded,
       tagFilterActive,
+      archivedByFolder,
+      archivedChats,
+      archivedRecent,
+      archivedSessionsExpanded,
     ]
   )
 
@@ -2437,6 +2512,15 @@ export function SidebarConversationList({
 
   // Switch one display bucket between its most recent sessions and all of
   // them — the "Show N more" / "Show less" footer.
+  const toggleArchivedSessions = useCallback((scope: ArchivedSessionsScope) => {
+    setArchivedSessionsExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(scope)) next.delete(scope)
+      else next.add(scope)
+      return next
+    })
+  }, [])
+
   const toggleFolderShowAll = useCallback((folderId: number) => {
     setFolderShowAll((prev) => {
       const next = { ...prev }
@@ -2851,6 +2935,7 @@ export function SidebarConversationList({
     onDelete: handleDelete,
     onStatusChange: handleStatusChange,
     onTogglePin: handleTogglePin,
+    onToggleArchive: handleToggleArchive,
     onToggleCritical: handleToggleCritical,
     onToggleTalk: handleToggleTalk,
     onExportMarkdown: handleExportMarkdown,
@@ -3750,7 +3835,8 @@ export function SidebarConversationList({
       case "pinned":
         return waitingAmong(pinned)
       case "chats":
-        return waitingAmong(chatConversations)
+        // Its archived chats too: they are under it, in its "Archived" row.
+        return waitingAmong(chatConversations) + waitingAmong(archivedChats)
       case "recent":
         return waitingAmong(recentConversations)
       case "folders": {
@@ -3763,6 +3849,20 @@ export function SidebarConversationList({
       default:
         return undefined
     }
+  }
+
+  // The sessions under one "Archived (n)" row. Its chips say how many of them
+  // run and wait on the user while it is collapsed (it starts so), like the
+  // archived folders' heading: archiving never hides a question.
+  const archivedSessionsOf = (
+    scope: ArchivedSessionsScope
+  ): readonly DbConversationSummary[] => {
+    if (scope === "chats") return archivedChats
+    if (scope === "recent") return archivedRecent
+    return (
+      archivedByFolder.get(Number(scope.slice("folder:".length))) ??
+      NO_ARCHIVED_SESSIONS
+    )
   }
 
   // Which archive switch a header's menu shows (see `FolderArchiveState`).
@@ -4337,6 +4437,98 @@ export function SidebarConversationList({
         </div>
       )
     }
+    if (row.kind === "archived-sessions") {
+      // The collapsed "Archived (n)" row ending a list that holds archived
+      // sessions; a click opens them under it. Same geometry as the folder's
+      // "Show N more" footer above — the glyph on the rail axis where a card's
+      // agent icon sits, the label at the card's title inset — and the same
+      // Archive glyph and "Archived" word as the archived-folders section.
+      const label = t("archivedSessions", { count: row.count })
+      // Collapsed, it carries the live chips of the sessions it hides; open,
+      // each row shows its own state.
+      let archivedRunning = 0
+      let archivedWaiting = 0
+      if (!row.expanded) {
+        for (const conv of archivedSessionsOf(row.scope)) {
+          if (attentionByConversationId.has(conv.id)) archivedWaiting++
+          if (isSessionRunning(conv, backgroundByConversationId.get(conv.id)))
+            archivedRunning++
+        }
+      }
+      return (
+        <div
+          className="group/archived-sessions relative h-[2rem]"
+          style={
+            row.depth > 0
+              ? ({
+                  "--conv-rail-axis": `calc(0.875rem + ${row.depth} * ${CONV_RAIL_DEPTH_STEP})`,
+                } as CSSProperties)
+              : undefined
+          }
+        >
+          <button
+            type="button"
+            data-archived-sessions={row.scope}
+            onClick={() => toggleArchivedSessions(row.scope)}
+            aria-expanded={row.expanded}
+            className="relative flex h-[1.9375rem] w-full items-center gap-1 rounded-full pr-[0.25rem] text-left text-[0.75rem] text-muted-foreground/80 outline-none transition-colors duration-[120ms] group-hover/archived-sessions:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)] group-hover/archived-sessions:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            style={{
+              paddingLeft: `calc(var(--conv-rail-axis, 0.875rem) + ${CONV_TITLE_INSET})`,
+            }}
+          >
+            <SubsessionAncestorRails depth={row.depth} />
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 flex items-center justify-center"
+              style={{
+                left: "var(--conv-rail-axis, 0.875rem)",
+                width: "0.875rem",
+                height: "0.875rem",
+                transform: "translate(-50%, -50%)",
+              }}
+            >
+              <Archive className="h-[0.75rem] w-[0.75rem]" />
+            </span>
+            <span className="relative truncate">{label}</span>
+            {row.expanded ? (
+              <ChevronDown
+                aria-hidden
+                className="relative h-[0.75rem] w-[0.75rem] shrink-0"
+              />
+            ) : (
+              <ChevronRight
+                aria-hidden
+                className="relative h-[0.75rem] w-[0.75rem] shrink-0"
+              />
+            )}
+            <span className="relative ml-auto flex shrink-0 items-center gap-1">
+              <AttentionCountBadge
+                count={archivedWaiting}
+                label={t("attentionCountBadge", { count: archivedWaiting })}
+              />
+              {archivedRunning > 0 && (
+                <span
+                  title={t("runningCountBadge", { count: archivedRunning })}
+                  data-testid="archived-sessions-running"
+                  className={cn(
+                    "inline-flex shrink-0 items-center justify-center",
+                    "h-[0.9375rem] min-w-[1rem] rounded-[0.3125rem] px-[0.25rem]",
+                    "text-[0.625rem] font-semibold leading-none tabular-nums",
+                    "bg-amber-500/12 text-amber-700",
+                    "dark:bg-amber-400/15 dark:text-amber-300"
+                  )}
+                >
+                  <span aria-hidden>{archivedRunning}</span>
+                  <span className="sr-only">
+                    {t("runningCountBadge", { count: archivedRunning })}
+                  </span>
+                </span>
+              )}
+            </span>
+          </button>
+        </div>
+      )
+    }
     if (row.kind === "subsession-loading") {
       // Transient spinner at the child indent while children are fetched. The
       // left inset matches a depth-`row.depth` card's text start: rail axis
@@ -4383,6 +4575,7 @@ export function SidebarConversationList({
         onStatusChange={handleStatusChange}
         onNewConversation={handleNewConversationForFolder}
         onTogglePin={handleTogglePin}
+        onToggleArchive={handleToggleArchive}
         onToggleCritical={handleToggleCritical}
         onToggleTalk={handleToggleTalk}
         onExportMarkdown={row.pinned ? handleExportMarkdown : undefined}
@@ -4449,7 +4642,10 @@ export function SidebarConversationList({
     if (row.kind === "recent-more") return "recent-more"
     if (row.kind === "folder-more") return `foldermore-${row.folderId}`
     if (row.kind === "recent-time-group") return `recent-group-${row.groupId}`
-    const prefix = row.recent ? "recent-" : ""
+    if (row.kind === "archived-sessions") return `archived-${row.scope}`
+    // An archived session waiting on the user is listed twice in Recent: in
+    // its rows and under its "Archived" row.
+    const prefix = `${row.recent ? "recent-" : ""}${row.archived ? "archived-" : ""}`
     if (row.kind === "subsession-loading") {
       return `${prefix}subloading-${row.parentId}`
     }

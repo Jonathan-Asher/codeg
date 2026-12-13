@@ -10,6 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react"
 import {
+  ArchiveRestore,
   Loader2,
   XCircle,
   Pin,
@@ -35,6 +36,7 @@ import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { useConversationAttention } from "@/stores/conversation-attention-store"
 import { useConversationBackground } from "@/stores/conversation-background-store"
 import { backgroundTaskTotal, summaryActivity } from "@/lib/session-activity"
+import { isConversationArchived } from "@/lib/session-archive"
 import { ATTACH_PHASE_LABEL_KEYS, isAttachingPhase } from "@/lib/attach-phase"
 import { getAgentLabel } from "@/lib/custom-agents"
 import {
@@ -213,6 +215,10 @@ interface SidebarConversationCardProps {
   onStatusChange: (id: number, status: ConversationStatus) => Promise<void>
   onNewConversation?: (folderId: number) => void
   onTogglePin?: (id: number, nextPinned: boolean) => void
+  /** Archive the session, or bring it back out of the archive. An archived
+   *  row offers Unarchive as its hover action in place of the pin. Absent
+   *  keeps the menu without the item. */
+  onToggleArchive?: (id: number, nextArchived: boolean) => void
   /** Mark or unmark the conversation critical (alerts when it sits idle).
    *  Absent keeps the menu without the item. */
   onToggleCritical?: (id: number, nextCritical: boolean) => void
@@ -255,6 +261,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   onStatusChange,
   onNewConversation,
   onTogglePin,
+  onToggleArchive,
   onToggleCritical,
   onToggleTalk,
   onExportMarkdown,
@@ -289,6 +296,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
       onStatusChange,
       onNewConversation,
       onTogglePin,
+      onToggleArchive,
       onToggleCritical,
       onToggleTalk,
       onExportMarkdown,
@@ -300,6 +308,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
       onStatusChange,
       onNewConversation,
       onTogglePin,
+      onToggleArchive,
       onToggleCritical,
       onToggleTalk,
       onExportMarkdown,
@@ -454,6 +463,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
     : null
   const isCancelled = status === "cancelled"
   const isPinned = conversation.pinned_at != null
+  const isArchived = isConversationArchived(conversation)
   const isCritical = conversation.critical === true
   const isTalk = conversation.talk_mode === true
   const isCompleted = status === "completed"
@@ -950,7 +960,29 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             <Play className="h-[0.875rem] w-[0.875rem]" />
                           </button>
                         )}
-                        {onTogglePin && (
+                        {/* An archived row brings itself back here; it has
+                            no pin to toggle (archiving dropped it). */}
+                        {isArchived && onToggleArchive && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onToggleArchive(conversation.id, false)
+                            }}
+                            title={t("unarchive")}
+                            aria-label={t("unarchive")}
+                            data-testid="conversation-unarchive-action"
+                            className={cn(
+                              "flex h-6 w-6 shrink-0 items-center justify-end rounded-[0.375rem]",
+                              "cursor-pointer outline-none transition-colors duration-150",
+                              "text-muted-foreground/90 hover:text-sidebar-foreground"
+                            )}
+                          >
+                            <ArchiveRestore className="h-[0.875rem] w-[0.875rem]" />
+                          </button>
+                        )}
+                        {onTogglePin && !isArchived && (
                           <button
                             type="button"
                             tabIndex={-1}

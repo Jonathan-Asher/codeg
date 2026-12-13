@@ -4,16 +4,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { TabItemInternal } from "@/stores/tab-store"
-import type { FolderDetail } from "@/lib/types"
+import type { DbConversationSummary, FolderDetail } from "@/lib/types"
 import type { ManualTabGroups } from "@/lib/manual-tab-groups"
 import type { SplitTabs } from "@/lib/split-tabs"
 
 const h = vi.hoisted(() => ({
   openConversations: vi.fn(),
   toast: vi.fn(),
+  archive: vi.fn((conversationId: number, archived: boolean) => {
+    void conversationId
+    void archived
+    return Promise.resolve()
+  }),
 }))
 vi.mock("sonner", () => ({
   toast: Object.assign(h.toast, { error: vi.fn(), dismiss: vi.fn() }),
+}))
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  updateConversationArchived: h.archive,
 }))
 vi.mock("@/contexts/workspace-context", () => ({
   useWorkspaceView: () => ({
@@ -134,10 +143,12 @@ const cmdClick = (container: HTMLElement, id: string) =>
 beforeEach(() => {
   window.localStorage.clear()
   h.toast.mockReset()
+  h.archive.mockClear()
   useAppWorkspaceStore.setState({
     allFolders: [folder(1, "alpha-repo")],
     folders: [folder(1, "alpha-repo")],
     branches: new Map(),
+    conversations: [],
   })
   seed()
   setView()
@@ -406,6 +417,78 @@ describe("the tab menu on a selected tab", () => {
       document.querySelector("[data-tab-selection-move-new-window]")
         ?.textContent
     ).toBe("Move 2 Tabs to New Window")
+  })
+
+  const conversationOf = (tabId: string) =>
+    useTabStore.getState().rawTabs.find((t) => t.id === tabId)!.conversationId!
+  const summary = (id: number, over: Partial<DbConversationSummary> = {}) =>
+    ({
+      id,
+      folder_id: 1,
+      agent_type: "claude_code",
+      kind: "regular",
+      status: "completed",
+      title: `session ${id}`,
+      created_at: "2026-12-01T10:00:00.000Z",
+      updated_at: "2026-12-01T10:00:00.000Z",
+      pinned_at: null,
+      archived_at: null,
+      ...over,
+    }) as DbConversationSummary
+
+  it("archives their sessions (codeg only), closing their tabs", () => {
+    const [a, c] = [conversationOf("a1"), conversationOf("c1")]
+    useAppWorkspaceStore.setState({
+      conversations: [summary(a), summary(c, { pinned_at: "2026-12-02" })],
+    })
+    const { container } = renderBar()
+    select(container, "c1")
+    menuOf(container, "c1")
+    fireEvent.click(screen.getByText("Archive 2 sessions"))
+    expect(h.archive).toHaveBeenCalledTimes(2)
+    expect(h.archive).toHaveBeenCalledWith(a, true)
+    expect(h.archive).toHaveBeenCalledWith(c, true)
+    // At once: archived, unpinned, and their tabs gone.
+    const rows = useAppWorkspaceStore.getState().conversations
+    expect(rows.every((row) => row.archived_at != null)).toBe(true)
+    expect(rows.every((row) => row.pinned_at == null)).toBe(true)
+    expect(order()).toEqual(["p1", "b1", "b2", "d1", "e1"])
+  })
+
+  it("unarchives them once every one is archived, keeping their tabs", () => {
+    const [a, c] = [conversationOf("a1"), conversationOf("c1")]
+    const archivedAt = "2026-12-03T10:00:00.000Z"
+    useAppWorkspaceStore.setState({
+      conversations: [
+        summary(a, { archived_at: archivedAt }),
+        summary(c, { archived_at: archivedAt }),
+      ],
+    })
+    const { container } = renderBar()
+    select(container, "c1")
+    menuOf(container, "c1")
+    fireEvent.click(screen.getByText("Unarchive 2 sessions"))
+    expect(h.archive).toHaveBeenCalledWith(a, false)
+    expect(h.archive).toHaveBeenCalledWith(c, false)
+    expect(
+      useAppWorkspaceStore
+        .getState()
+        .conversations.every((row) => row.archived_at == null)
+    ).toBe(true)
+    expect(order()).toEqual(IDS)
+  })
+
+  it("leaves a sub-session out of the archive item", () => {
+    const [a, c] = [conversationOf("a1"), conversationOf("c1")]
+    useAppWorkspaceStore.setState({
+      conversations: [summary(a), summary(c, { parent_id: a })],
+    })
+    const { container } = renderBar()
+    select(container, "c1")
+    menuOf(container, "c1")
+    expect(
+      document.querySelector("[data-tab-selection-archive]")?.textContent
+    ).toBe("Archive session")
   })
 })
 

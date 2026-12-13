@@ -210,6 +210,15 @@ pub struct Model {
     /// and cleared again by every pin / unpin; such rows sort above the placed
     /// ones, most recently pinned first.
     pub pin_order: Option<i32>,
+    /// When the user archived this conversation; `None` means not archived.
+    /// An archived conversation leaves its folder's normal sidebar list (each
+    /// list shows it under a collapsed "Archived" row instead) and its tabs
+    /// are closed. A view preference like `pinned_at`, never activity: written
+    /// only through `conversation_service::update_archived` (and cleared by a
+    /// pin), never with `updated_at`. Archiving clears the pin; the agent's own
+    /// files are never touched. Added by
+    /// `m20261212_000001_conversation_archived`.
+    pub archived_at: Option<DateTimeUtc>,
     /// The working directory this conversation's session was recorded in, when
     /// that differs from its (current) folder's path — written when a deleted
     /// task worktree's conversations are re-parented to the project folder, or

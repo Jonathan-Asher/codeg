@@ -431,11 +431,13 @@ mod tests {
     use crate::app_error::AppErrorCode;
     use crate::commands::conversations::{
         cleanup_tabs_for_deleted_conversation, emit_tab_invalidation, list_opened_tabs_core,
-        save_opened_tabs_core,
+        save_opened_tabs_core, update_conversation_archived_with_cleanup_core,
     };
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
     use crate::models::agent::AgentType;
-    use crate::web::event_bridge::{WebEvent, WebEventBroadcaster, TABS_CHANGED_EVENT};
+    use crate::web::event_bridge::{
+        WebEvent, WebEventBroadcaster, CONVERSATION_CHANGED_EVENT, TABS_CHANGED_EVENT,
+    };
 
     struct Fixture {
         db: AppDatabase,
@@ -1058,5 +1060,88 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((created.color, created.icon), (None, None));
+    }
+
+    /// Archiving a session closes its tabs in every space, the Default one
+    /// included, and tells every window (origin "server"). Archiving it again
+    /// — say after it was reopened from search — and unarchiving it leave the
+    /// tab sets alone: unarchiving reopens nothing.
+    #[tokio::test]
+    async fn archiving_a_session_closes_its_tabs_in_every_space() {
+        let mut fx = Fixture::new().await;
+        let work = fx.space("Work").await;
+        let home = fx.space("Home").await;
+        let (archived, other) = (fx.conversation().await, fx.conversation().await);
+        let default_id = fx.default_id;
+        fx.save(default_id, vec![fx.tab(archived, 0), fx.tab(other, 1)], 0)
+            .await;
+        fx.save(work.id, vec![fx.tab(archived, 0)], 0).await;
+        fx.save(home.id, vec![fx.tab(other, 0)], 0).await;
+        fx.drain();
+
+        update_conversation_archived_with_cleanup_core(&fx.emitter, &fx.db.conn, archived, true)
+            .await
+            .unwrap();
+        let events = fx.drain();
+        assert_eq!(
+            channels(&events),
+            [
+                CONVERSATION_CHANGED_EVENT,
+                TABS_CHANGED_EVENT,
+                SPACE_TABS_CHANGED_EVENT
+            ]
+        );
+        assert_eq!(events[0].payload["kind"], "upsert");
+        assert_eq!(events[0].payload["summary"]["id"], archived);
+        assert!(events[0].payload["summary"]["archived_at"].is_string());
+        assert_eq!(events[1].payload["origin"], "server");
+        assert_eq!(events[2].payload["spaceId"], work.id, "Home had none");
+        assert_eq!(events[2].payload["origin"], "server");
+        assert_eq!(
+            conversations(&fx.tabs_of(default_id).await.tabs),
+            [Some(other)]
+        );
+        assert!(fx.tabs_of(work.id).await.tabs.is_empty());
+        assert_eq!(
+            conversations(&fx.tabs_of(home.id).await.tabs),
+            [Some(other)]
+        );
+        assert!(spaces_of(&fx.db, archived, AgentType::ClaudeCode)
+            .await
+            .is_empty());
+
+        // Reopened in Work (from search), then archived again: a no-op that
+        // closes nothing.
+        let version = fx.version_of(work.id).await;
+        assert!(
+            fx.save(work.id, vec![fx.tab(archived, 0)], version)
+                .await
+                .accepted
+        );
+        fx.drain();
+        update_conversation_archived_with_cleanup_core(&fx.emitter, &fx.db.conn, archived, true)
+            .await
+            .unwrap();
+        assert_eq!(channels(&fx.drain()), [CONVERSATION_CHANGED_EVENT]);
+        assert_eq!(
+            conversations(&fx.tabs_of(work.id).await.tabs),
+            [Some(archived)]
+        );
+
+        // Unarchived: the row goes back, and no tab comes back or goes.
+        update_conversation_archived_with_cleanup_core(&fx.emitter, &fx.db.conn, archived, false)
+            .await
+            .unwrap();
+        let events = fx.drain();
+        assert_eq!(channels(&events), [CONVERSATION_CHANGED_EVENT]);
+        assert!(events[0].payload["summary"]["archived_at"].is_null());
+        assert_eq!(
+            conversations(&fx.tabs_of(default_id).await.tabs),
+            [Some(other)]
+        );
+        assert_eq!(
+            conversations(&fx.tabs_of(work.id).await.tabs),
+            [Some(archived)]
+        );
     }
 }

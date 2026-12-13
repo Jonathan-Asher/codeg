@@ -41,6 +41,7 @@ import {
   useSessionSpaces,
 } from "@/lib/session-space-index"
 import { archivedFolderIds } from "@/components/conversations/sidebar-conversation-grouping"
+import { isConversationArchived } from "@/lib/session-archive"
 import { useShowRecentOnSearch } from "@/lib/search-recent-prefs"
 import {
   cancelConversationPreconnect,
@@ -226,7 +227,8 @@ interface ConversationRowProps {
   agentType: AgentType
   /** Relative time already formatted, or null when unknown. */
   time: string | null
-  /** A short label after the title (an archived folder's "Archived"). */
+  /** A short label after the title ("Archived": an archived session, or one
+   *  in an archived folder). */
   badge?: string
   /** The space the session lives in when it is not the one on screen:
    *  picking the row goes there. */
@@ -367,8 +369,8 @@ export function SearchCommandDialog({
   )
   // Archived folders (on their own, through their group, or through the repo
   // a worktree folder belongs to). With nothing typed, their sessions stay out
-  // of the recent list, like the sidebar's Recent; a search still finds them,
-  // marked "Archived".
+  // of the recent list, like the sidebar's Recent — and so do archived
+  // sessions; a search still finds both, marked "Archived".
   const folderGroups = useAppWorkspaceStore((s) => s.folderGroups)
   const archivedIds = useMemo(() => {
     const known = new Set(allFolders.map((f) => f.id))
@@ -604,6 +606,7 @@ export function SearchCommandDialog({
       folderId: tabFolderId,
       agentType: tabAgentFilter,
       excludeFolderIds: archivedIds,
+      excludeArchived: true,
       focusedAt,
       limit: RECENT_SESSION_LIMIT,
     })
@@ -1079,7 +1082,9 @@ export function SearchCommandDialog({
             agentType={conv.agent_type}
             time={relativeTime(conv.created_at)}
             badge={
-              archivedIds.has(conv.folder_id) ? t("archivedBadge") : undefined
+              archivedIds.has(conv.folder_id) || isConversationArchived(conv)
+                ? t("archivedBadge")
+                : undefined
             }
             space={spaceOfRow(conv)}
           />
