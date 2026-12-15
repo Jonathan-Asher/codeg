@@ -1951,7 +1951,7 @@ mod tests {
         assert_eq!((notice.count, notice.failed_turns), (1, 0));
         assert!(!notice.sound, "no tone");
         assert!(!reaches_beyond_windows(notice), "no push, no chat channel");
-        assert_eq!(a.active(), [notice.clone()], "the banner shows it");
+        assert_eq!(a.active(), std::slice::from_ref(notice), "the banner shows it");
         // The checks every 5 minutes and the ticks, for three days: nothing.
         for minutes in (5..=3 * 24 * 60).step_by(5) {
             let (t, w) = (t0 + secs(minutes * 60), wall(w0, minutes as i64 * 60));
