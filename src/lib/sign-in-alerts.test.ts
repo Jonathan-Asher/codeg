@@ -8,8 +8,10 @@ import {
   SIGN_IN_ALERT_TITLE_KEYS,
   formatSignInDate,
   formatSignInTime,
+  isSignInNotice,
   signInAlertAction,
   signInAlertBodyKey,
+  signInAlertTitleKey,
   signInAlertValues,
 } from "./sign-in-alerts"
 
@@ -88,6 +90,46 @@ describe("sign-in alert wording", () => {
     expect(t(SIGN_IN_ALERT_TITLE_KEYS.pool_account_failed)).toBe(
       "A pool account dropped out"
     )
+  })
+})
+
+describe("sign-in notices", () => {
+  const notice = alert({ severity: "notice", failed_turns: 0, sound: false })
+
+  it("says plainly that nothing has failed yet", () => {
+    expect(isSignInNotice(notice)).toBe(true)
+    expect(t(signInAlertTitleKey(notice))).toBe("Claude is signed out")
+    expect(signInAlertBodyKey(notice)).toBe("signedOutIdle")
+    expect(sentence(notice)).toBe(
+      "Claude has been signed out on box since 10:24. Nothing has failed yet: sign in before you use it there."
+    )
+  })
+
+  it("reads an alert from a server that predates severity as critical", () => {
+    const old = alert({ failed_turns: 0 })
+    expect(old.severity).toBeUndefined()
+    expect(isSignInNotice(old)).toBe(false)
+    expect(t(signInAlertTitleKey(old))).toBe("Claude can't sign in")
+    expect(signInAlertBodyKey(old)).toBe("signedOut")
+    expect(
+      isSignInNotice(alert({ failed_turns: 0, severity: "critical" }))
+    ).toBe(false)
+  })
+
+  it("counts failed turns on an outage that calmed down to a notice", () => {
+    const calmed = alert({ severity: "notice", failed_turns: 2 })
+    expect(t(signInAlertTitleKey(calmed))).toBe("Claude can't sign in")
+    expect(signInAlertBodyKey(calmed)).toBe("failedMany")
+  })
+
+  it("keeps the other kinds' titles", () => {
+    for (const kind of ["sign_in_expiring", "pool_account_failed"] as const) {
+      expect(
+        signInAlertTitleKey(
+          alert({ kind, severity: "notice", failed_turns: 0 })
+        )
+      ).toBe(SIGN_IN_ALERT_TITLE_KEYS[kind])
+    }
   })
 })
 

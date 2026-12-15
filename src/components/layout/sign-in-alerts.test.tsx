@@ -177,11 +177,88 @@ describe("SignInAlerts", () => {
     expect(h.openSettingsWindow).not.toHaveBeenCalled()
   })
 
-  it("dismisses until the next reminder", async () => {
+  it("dismisses until something changes", async () => {
     h.getSignInAlerts.mockResolvedValue(snapshot([alert()]))
     renderAlerts()
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }))
     expect(h.dismissSignInAlert).toHaveBeenCalledWith("sign_in")
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
+  })
+})
+
+describe("SignInAlerts notices", () => {
+  const notice = (over: Partial<SignInAlert> = {}) =>
+    alert({ severity: "notice", failed_turns: 0, sound: false, ...over })
+
+  it("shows a signed-out CLI nobody uses as a quiet status, not an alert", async () => {
+    h.getSignInAlerts.mockResolvedValue(snapshot([notice()]))
+    const { container } = renderAlerts()
+    expect(await screen.findByText("Claude is signed out")).toBeTruthy()
+    const banner = screen.getByRole("status")
+    expect(banner.getAttribute("data-sign-in-alert-severity")).toBe("notice")
+    expect(banner.textContent).toMatch(
+      /Claude has been signed out on box since .*10.24.*\. Nothing has failed yet/
+    )
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(
+      container
+        .querySelector("[data-sign-in-alerts]")
+        ?.getAttribute("aria-live")
+    ).toBe("polite")
+    // Its Sign in button still leads to Settings.
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    expect(h.openSettingsWindow).toHaveBeenCalledWith("agents", {
+      agentType: "claude_code",
+    })
+  })
+
+  it("posts one quiet system notification, with no tone", async () => {
+    renderAlerts()
+    await emit(SIGN_IN_ALERT_EVENT, notice())
+    await waitFor(() =>
+      expect(h.deliverSystemNotification).toHaveBeenCalledTimes(1)
+    )
+    const [title, body] = h.deliverSystemNotification.mock.calls[0]
+    expect(title).toBe("Claude is signed out")
+    expect(body).toMatch(/^Claude has been signed out on box since/)
+    expect(h.playCriticalAlertSound).not.toHaveBeenCalled()
+  })
+
+  it("plays no tone for a notice even if a server says sound", async () => {
+    renderAlerts()
+    await emit(SIGN_IN_ALERT_EVENT, notice({ sound: true }))
+    await waitFor(() =>
+      expect(h.deliverSystemNotification).toHaveBeenCalledTimes(1)
+    )
+    expect(h.playCriticalAlertSound).not.toHaveBeenCalled()
+  })
+
+  it("marks no reminder on a notice", async () => {
+    renderAlerts()
+    await emit(
+      SIGN_IN_ALERTS_EVENT,
+      snapshot([notice({ count: 3, failed_turns: 2 })])
+    )
+    expect(screen.getByRole("status")).toBeTruthy()
+    expect(screen.queryByText("(reminder 3)")).toBeNull()
+  })
+
+  it("turns into an alert, with the tone, when it becomes critical", async () => {
+    h.getSignInAlerts.mockResolvedValue(snapshot([notice()]))
+    renderAlerts()
+    await screen.findByRole("status")
+    const critical = alert({
+      id: "inst-signin-1-2",
+      severity: "critical",
+      failed_turns: 0,
+    })
+    await emit(SIGN_IN_ALERTS_EVENT, snapshot([critical]))
+    expect(screen.getByRole("alert")).toBeTruthy()
+    expect(screen.queryByRole("status")).toBeNull()
+    expect(screen.getByText("Claude can't sign in")).toBeTruthy()
+    await emit(SIGN_IN_ALERT_EVENT, critical)
+    await waitFor(() =>
+      expect(h.playCriticalAlertSound).toHaveBeenCalledTimes(1)
+    )
   })
 })
