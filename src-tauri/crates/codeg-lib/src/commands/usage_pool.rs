@@ -867,13 +867,15 @@ struct QuotaHold {
 }
 
 impl PoolAccount {
-    /// Out of service until a person signs it in again: its sign-in can no
-    /// longer be refreshed (the pool may also have switched it off for that),
-    /// or the pool holds it in an error state. An account merely switched off
-    /// in the config is not one.
+    /// Out of service until a person signs it in again, while it is meant
+    /// to serve: switched on, with a sign-in that can no longer be refreshed
+    /// or held in an error state by the pool. An account switched off is
+    /// never one, whatever its sign-in: someone took it out on purpose, and
+    /// the sign-in alarm (`acp::sign_in_watch`) must not nag about it.
     pub(crate) fn dropped_out(&self) -> bool {
         !self.provider
-            && (self.refresh_failed || (self.enabled && self.status == PoolAccountStatus::Error))
+            && self.enabled
+            && (self.refresh_failed || self.status == PoolAccountStatus::Error)
     }
 
     fn window(&self, id: &str) -> Option<&PlanUsageWindow> {

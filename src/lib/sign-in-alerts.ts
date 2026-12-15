@@ -4,13 +4,15 @@
  * The backend (`src-tauri/crates/codeg-lib/src/acp/sign_in_watch.rs`) raises
  * an alert when Claude Code can't sign in on the server (a turn failed for
  * it, or the periodic check found it signed out), when a long-lived sign-in
- * token nears the end of its year, and when an account of the local account
- * pool drops out. It reminds while the trouble lasts and clears the alert
- * once a Claude turn works again. The alerts travel like the critical
- * sessions' ones: every connected window hears each one as it fires (one
- * window per machine posts the system notification) and shows the banner
- * for those still on show. This module holds what the windows share: the
- * event names, which words an alert takes, and where its action leads.
+ * token nears the end of its year, and when an enabled account of the local
+ * account pool drops out. A signed-out CLI that nothing is using yet is a
+ * quiet notice; once Claude work is affected the alert is critical and
+ * reminds, less and less often, while the trouble lasts. It clears once a
+ * Claude turn works again. The alerts travel like the critical sessions'
+ * ones: every connected window hears each one as it fires (one window per
+ * machine posts the system notification) and shows the banner for those
+ * still on show. This module holds what the windows share: the event names,
+ * which words an alert takes, and where its action leads.
  */
 
 import { claimOncePerMachine } from "@/lib/critical-sessions"
@@ -35,18 +37,50 @@ export const SIGN_IN_ALERT_TITLE_KEYS = {
   pool_account_failed: "titlePool",
 } as const satisfies Record<SignInAlertKind, string>
 
+/** A notice: the CLI is signed out (or was, and nothing is affected now), so
+ *  no tone and no "reminder" mark. An alert from a server that predates
+ *  `severity` is critical. */
+export function isSignInNotice(alert: SignInAlert): boolean {
+  return alert.severity === "notice"
+}
+
+/** Signed out with nothing failed yet, and nobody using Claude there. */
+function signedOutIdle(alert: SignInAlert): boolean {
+  return (
+    alert.kind === "sign_in_failed" &&
+    isSignInNotice(alert) &&
+    alert.failed_turns <= 0
+  )
+}
+
+/** The title an alert takes, under `SignInAlerts`. */
+export function signInAlertTitleKey(
+  alert: SignInAlert
+): (typeof SIGN_IN_ALERT_TITLE_KEYS)[SignInAlertKind] | "titleSignedOut" {
+  if (signedOutIdle(alert)) return "titleSignedOut"
+  return SIGN_IN_ALERT_TITLE_KEYS[alert.kind]
+}
+
 /** The sentence an alert reads as, under `SignInAlerts`: how many turns
  *  failed (none when the check found it signed out), the expiry, or the
- *  pool account. The backend words its push and chat messages the same. */
+ *  pool account. The backend words its push and chat messages the same; a
+ *  notice reaches neither, so only the windows word it. */
 export function signInAlertBodyKey(
   alert: SignInAlert
-): "failedOne" | "failedMany" | "signedOut" | "expiring" | "poolAccount" {
+):
+  | "failedOne"
+  | "failedMany"
+  | "signedOut"
+  | "signedOutIdle"
+  | "expiring"
+  | "poolAccount" {
   switch (alert.kind) {
     case "sign_in_expiring":
       return "expiring"
     case "pool_account_failed":
       return "poolAccount"
     default:
+      if (signedOutIdle(alert)) return "signedOutIdle"
       if (alert.failed_turns <= 0) return "signedOut"
       return alert.failed_turns === 1 ? "failedOne" : "failedMany"
   }

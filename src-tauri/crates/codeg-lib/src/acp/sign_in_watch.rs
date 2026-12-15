@@ -29,7 +29,7 @@
 //!   agents use. That spends no model quota and changes nothing: no login, no
 //!   logout, no refresh, no copy. Signed out raises the alarm, as long as
 //!   Claude Code is in use here (enabled, with a conversation in the last 30
-//!   days). A long-lived token (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude
+//!   days, or a session open now). A long-lived token (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude
 //!   setup-token`) always reads as signed in and carries no expiry, so its
 //!   year is counted from the first check that saw it: about 30 days before
 //!   that year ends, a warning asks to renew it. Only a short hash of the
@@ -37,19 +37,51 @@
 //!   never stored, logged or sent anywhere.
 //! * **Pool accounts.** When requests go through a local account pool
 //!   (`commands::usage_pool`, which already reads it every minute), an
-//!   account whose sign-in can no longer be refreshed, or that the pool marks
-//!   as failing, raises an alert naming it.
+//!   enabled account whose sign-in can no longer be refreshed, or that the
+//!   pool marks as failing, raises an alert naming it. An account switched
+//!   off never does, whatever its sign-in: switching it off, like signing it
+//!   in again, ends its alert quietly.
+//!
+//! # How loud
+//!
+//! An alarm about the CLI is **critical** only while Claude work is affected
+//! here: a Claude turn failed for the sign-in, or a Claude Code session is
+//! open or connecting. It then goes along all the paths above, with the
+//! tone. A CLI found signed out while Claude is idle here is a **notice**:
+//! one quiet system notification and the banner, with no tone, no push, no
+//! chat message and no reminder. The notice becomes critical, with a new
+//! alert, the moment a Claude session opens or a turn fails. (Before this,
+//! an idle Mac whose CLI was signed out raised a critical alert every 30
+//! minutes all night.)
 //!
 //! # One alert per outage
 //!
 //! The first failure fires the alert; later failures only raise the count it
-//! shows. While the sign-in stays broken it fires again every 30 minutes. A
-//! Claude turn that succeeds ends the outage, and so does a check that finds
-//! the CLI signed in again — except for an outage raised while the CLI said
-//! it was signed in, which only a working turn ends. An outage that a turn
-//! ended comes back as the same outage, with no new alert, if another failure
-//! follows within 10 minutes. Dismissing the banner hides it until the next
-//! reminder.
+//! shows. While a critical outage lasts, reminders back off: 30 minutes after
+//! the first alert, 2 hours after that, then once a day. A reminder that
+//! comes due while nothing is affected any more (no session open, no turn
+//! failed since the last alert) is not sent: the outage calms down to a
+//! notice until a session opens or a turn fails again. A pool account
+//! reminds 2 hours after its first alert, then once a day, as long as it
+//! stays enabled and dropped out. Only the first alert, an escalation and
+//! these reminders reach the iPhones.
+//!
+//! A Claude turn that succeeds ends the outage, and so does a check that
+//! finds the CLI signed in again — except for an outage raised while the CLI
+//! said it was signed in, which only a working turn ends. An outage that a
+//! turn ended comes back as the same outage, with no new alert, if another
+//! failure follows within 10 minutes.
+//!
+//! Dismissing an alert hides its banner and holds its reminders until
+//! something changes: another failed turn, or a notice turning critical.
+//! Another pool account is an alert of its own.
+//!
+//! The alerts already announced are remembered in `app_metadata`
+//! ([`ANNOUNCED_KEY`]), so a restart resumes them, dismissed or not, with
+//! their reminders where they were, instead of announcing them again. The
+//! CLI's are resumed once the first check finds it still signed out; a pool
+//! account's until the pool's next reading. The record of one goes once its
+//! trouble ends.
 //!
 //! The decisions live in [`SignInAlarm`], a pure state machine fed with
 //! observations and instants, so they are tested without a clock or a CLI;
@@ -69,7 +101,7 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use crate::acp::claude_auth::{self, ClaudeAuthMethod, ClaudeCli};
 use crate::acp::critical_watch;
 use crate::acp::manager::ConnectionManager;
-use crate::acp::types::AcpEvent;
+use crate::acp::types::{AcpEvent, ConnectionStatus};
 use crate::acp::InternalEventBus;
 use crate::chat_channel::i18n::Lang;
 use crate::chat_channel::types::{MessageLevel, RichMessage};
@@ -89,7 +121,13 @@ pub const SIGN_IN_ALERTS_EVENT: &str = "app://sign-in-alerts";
 /// ([`TokenSeen`]).
 pub const TOKEN_SEEN_KEY: &str = "claude_sign_in_token_seen";
 
-/// How often the watch looks at its timers and the pool's latest reading.
+/// `app_metadata` key of the alerts already announced
+/// ([`AnnouncedRecord`]): a restart resumes them instead of announcing them
+/// again.
+pub const ANNOUNCED_KEY: &str = "claude_sign_in_announced";
+
+/// How often the watch looks at its timers, the sessions and the pool's
+/// latest reading.
 const TICK: Duration = Duration::from_secs(15);
 /// The first check waits this long after start-up: time for the windows to
 /// connect and hear it.
@@ -104,12 +142,25 @@ const CHECK_REUSE: Duration = Duration::from_secs(60);
 /// A check that has not answered by then is given up.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The reminder of a broken sign-in.
-const REPEAT_FAILED: Duration = Duration::from_secs(30 * 60);
-/// The reminder of a sign-in about to expire.
-const REPEAT_EXPIRING: Duration = Duration::from_secs(24 * 60 * 60);
-/// The reminder of a pool account that dropped out.
-const REPEAT_POOL: Duration = Duration::from_secs(2 * 60 * 60);
+const HOUR: u64 = 60 * 60;
+/// The reminders of a sign-in that breaks Claude work: 30 minutes after the
+/// first alert, 2 hours after the second, then once a day.
+const REMIND_FAILED: [Duration; 3] = [
+    Duration::from_secs(HOUR / 2),
+    Duration::from_secs(2 * HOUR),
+    Duration::from_secs(24 * HOUR),
+];
+/// The reminders of a sign-in about to expire: once a day.
+const REMIND_EXPIRING: [Duration; 1] = [Duration::from_secs(24 * HOUR)];
+/// The reminders of a pool account that dropped out: 2 hours after the
+/// first alert, then once a day.
+const REMIND_POOL: [Duration; 2] = [
+    Duration::from_secs(2 * HOUR),
+    Duration::from_secs(24 * HOUR),
+];
+/// After a restart, nothing remembered reminds sooner than this: time for
+/// the first check, the pool's first reading and the sessions to reconnect.
+const RESTORE_GRACE: Duration = Duration::from_secs(5 * 60);
 /// A failure this soon after a working turn ended the outage resumes it.
 const REOPEN_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// A failure seen while the CLI said it was signed in waits this long for a
@@ -142,11 +193,25 @@ pub enum SignInAlertKind {
     PoolAccountFailed,
 }
 
+/// How far an alert goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInAlertSeverity {
+    /// The CLI is signed out but Claude is idle here: one quiet system
+    /// notification and the banner, and nothing more. No tone, no push, no
+    /// chat channel, no reminder.
+    Notice,
+    /// Claude work is affected: the critical alerts' paths (the tone, the
+    /// iPhones, the chat channels), with reminders that back off.
+    #[default]
+    Critical,
+}
+
 /// One alert, as clients see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SignInAlert {
-    /// Unique per firing (process instance, outage, count): the windows of one
-    /// machine claim it to post one system notification.
+    /// Unique per firing (process instance, outage, firing): the windows of
+    /// one machine claim it to post one system notification.
     pub id: String,
     /// Stable for the outage: what Dismiss names.
     pub key: String,
@@ -165,14 +230,24 @@ pub struct SignInAlert {
     /// 1 for the first alert, 2+ for reminders.
     pub count: u32,
     pub fired_at: DateTime<Utc>,
-    /// Play the alert tone (the critical sessions' setting).
+    /// Play the alert tone (the critical sessions' setting). Never for a
+    /// notice, so a window that predates `severity` stays quiet too.
     pub sound: bool,
+    /// `notice`: nothing is failing yet, so the alert goes no further than
+    /// this server's windows.
+    pub severity: SignInAlertSeverity,
 }
 
 /// Payload of [`SIGN_IN_ALERTS_EVENT`] and of `get_sign_in_alerts`.
 #[derive(Debug, Clone, Serialize)]
 pub struct SignInAlertsSnapshot {
     pub alerts: Vec<SignInAlert>,
+}
+
+/// Whether a fired alert also goes to the iPhones and the chat channels:
+/// only a critical one. A notice stays in the windows.
+pub fn reaches_beyond_windows(alert: &SignInAlert) -> bool {
+    alert.severity == SignInAlertSeverity::Critical
 }
 
 /// When a sign-in stops working, as far as it can be known.
@@ -194,6 +269,28 @@ pub enum Health {
     Unknown,
 }
 
+/// An alert already announced, as remembered across a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Announced {
+    pub since: DateTime<Utc>,
+    pub fired_at: DateTime<Utc>,
+    #[serde(default)]
+    pub severity: SignInAlertSeverity,
+    #[serde(default)]
+    pub firings: u32,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub failed_turns: u32,
+    #[serde(default)]
+    pub dismissed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// The alerts already announced, by key ([`ANNOUNCED_KEY`]).
+pub type AnnouncedRecord = BTreeMap<String, Announced>;
+
 const KEY_FAILED: &str = "sign_in";
 const KEY_EXPIRING: &str = "expiring";
 const POOL_KEY_PREFIX: &str = "pool:";
@@ -209,11 +306,20 @@ struct Episode {
     /// in proves nothing, only a working turn ends it.
     turns_only: bool,
     expires_at: Option<DateTime<Utc>>,
-    alerts: u32,
-    /// When the next alert is due.
-    next_due: Instant,
+    severity: SignInAlertSeverity,
+    /// Alerts fired, each its own system notification.
+    firings: u32,
+    /// Critical alerts fired: where the reminders stand. 0 while only a
+    /// notice went out.
+    count: u32,
+    /// `failed_turns` when it last fired: more since then means Claude work
+    /// is still breaking.
+    turns_at_fire: u32,
+    /// When the next reminder is due; none for a notice.
+    next_due: Option<Instant>,
     fired_at: DateTime<Utc>,
-    /// The banner is hidden until the next reminder.
+    /// The banner is hidden, and the reminders held, until something
+    /// changes.
     dismissed: bool,
 }
 
@@ -226,7 +332,12 @@ struct Ctx {
 }
 
 impl Episode {
-    fn new(kind: SignInAlertKind, seq: u64, since: DateTime<Utc>, now: Instant) -> Self {
+    fn new(
+        kind: SignInAlertKind,
+        seq: u64,
+        since: DateTime<Utc>,
+        severity: SignInAlertSeverity,
+    ) -> Self {
         Self {
             kind,
             account: None,
@@ -235,10 +346,57 @@ impl Episode {
             failed_turns: 0,
             turns_only: false,
             expires_at: None,
-            alerts: 0,
-            next_due: now,
+            severity,
+            firings: 0,
+            count: 0,
+            turns_at_fire: 0,
+            next_due: None,
             fired_at: since,
             dismissed: false,
+        }
+    }
+
+    /// An alert announced before a restart, picked up where it was: no new
+    /// announcement, and the next reminder as far after the last alert as it
+    /// would have been (but not before [`RESTORE_GRACE`]).
+    fn resumed(
+        kind: SignInAlertKind,
+        account: Option<String>,
+        seq: u64,
+        record: &Announced,
+        now: Instant,
+        wall: DateTime<Utc>,
+    ) -> Self {
+        let mut ep = Self::new(kind, seq, record.since, record.severity);
+        ep.account = account;
+        ep.failed_turns = record.failed_turns;
+        ep.turns_at_fire = record.failed_turns;
+        ep.expires_at = record.expires_at;
+        ep.firings = record.firings.max(1);
+        ep.count = record.count;
+        ep.fired_at = record.fired_at;
+        ep.dismissed = record.dismissed;
+        ep.next_due = ep.reminder_after().map(|after| {
+            let left = chrono::Duration::from_std(after)
+                .ok()
+                .and_then(|after| record.fired_at.checked_add_signed(after))
+                .and_then(|due| (due - wall).to_std().ok())
+                .unwrap_or(Duration::ZERO);
+            now + left.max(RESTORE_GRACE)
+        });
+        ep
+    }
+
+    fn announced(&self) -> Announced {
+        Announced {
+            since: self.since,
+            fired_at: self.fired_at,
+            severity: self.severity,
+            firings: self.firings,
+            count: self.count,
+            failed_turns: self.failed_turns,
+            dismissed: self.dismissed,
+            expires_at: self.expires_at,
         }
     }
 
@@ -253,27 +411,63 @@ impl Episode {
         }
     }
 
-    fn repeat(&self) -> Duration {
-        match self.kind {
-            SignInAlertKind::SignInFailed => REPEAT_FAILED,
-            SignInAlertKind::SignInExpiring => REPEAT_EXPIRING,
-            SignInAlertKind::PoolAccountFailed => REPEAT_POOL,
+    /// How long after the latest critical alert the next one is due: the
+    /// reminders back off, step by step. None for a notice.
+    fn reminder_after(&self) -> Option<Duration> {
+        if self.severity == SignInAlertSeverity::Notice || self.count == 0 {
+            return None;
         }
+        let ladder: &[Duration] = match self.kind {
+            SignInAlertKind::SignInFailed => &REMIND_FAILED,
+            SignInAlertKind::SignInExpiring => &REMIND_EXPIRING,
+            SignInAlertKind::PoolAccountFailed => &REMIND_POOL,
+        };
+        let step = (self.count as usize - 1).min(ladder.len() - 1);
+        Some(ladder[step])
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.next_due.is_some_and(|due| now >= due)
     }
 
     fn fire(&mut self, ctx: &Ctx, now: Instant, wall: DateTime<Utc>) -> SignInAlert {
-        self.alerts += 1;
-        self.next_due = now + self.repeat();
+        self.firings = self.firings.saturating_add(1);
+        if self.severity == SignInAlertSeverity::Critical {
+            self.count = self.count.saturating_add(1);
+        }
+        self.turns_at_fire = self.failed_turns;
         self.fired_at = wall;
         self.dismissed = false;
+        self.next_due = self.reminder_after().map(|after| now + after);
         self.alert(ctx)
+    }
+
+    /// Claude work is affected now: a critical alert, at once.
+    fn escalate(&mut self, ctx: &Ctx, now: Instant, wall: DateTime<Utc>) -> SignInAlert {
+        self.severity = SignInAlertSeverity::Critical;
+        self.fire(ctx, now, wall)
+    }
+
+    /// Another Claude turn failed for the sign-in during this outage: it is
+    /// counted, the banner shows again, and a notice becomes critical.
+    fn turn_failed(
+        &mut self,
+        signed_out: bool,
+        ctx: &Ctx,
+        now: Instant,
+        wall: DateTime<Utc>,
+    ) -> Option<SignInAlert> {
+        self.failed_turns = self.failed_turns.saturating_add(1);
+        self.turns_only &= !signed_out;
+        self.dismissed = false;
+        (self.severity == SignInAlertSeverity::Notice).then(|| self.escalate(ctx, now, wall))
     }
 
     /// The alert as it last fired, with what is known now (the count of
     /// failed turns keeps rising between reminders).
     fn alert(&self, ctx: &Ctx) -> SignInAlert {
         SignInAlert {
-            id: format!("{}-signin-{}-{}", ctx.instance, self.seq, self.alerts),
+            id: format!("{}-signin-{}-{}", ctx.instance, self.seq, self.firings),
             key: self.key(),
             kind: self.kind,
             server: ctx.server.clone(),
@@ -281,14 +475,15 @@ impl Episode {
             failed_turns: self.failed_turns,
             expires_at: self.expires_at,
             account: self.account.clone(),
-            count: self.alerts,
+            count: self.count.max(1),
             fired_at: self.fired_at,
-            sound: ctx.sound,
+            sound: ctx.sound && self.severity == SignInAlertSeverity::Critical,
+            severity: self.severity,
         }
     }
 
     fn shown(&self) -> bool {
-        self.alerts > 0 && !self.dismissed
+        self.firings > 0 && !self.dismissed
     }
 }
 
@@ -307,6 +502,12 @@ pub struct SignInAlarm {
     /// A sign-in failure seen while the CLI said it was signed in, waiting
     /// for a second one: when (wall clock, and for the window).
     suspect: Option<(DateTime<Utc>, Instant)>,
+    /// A Claude Code session is open or connecting here.
+    active: bool,
+    /// The CLI's alerts announced before a restart, waiting for a check to
+    /// say whether their trouble goes on (pool accounts resume at once: the
+    /// pool's next reading settles them).
+    pending: AnnouncedRecord,
 }
 
 impl SignInAlarm {
@@ -323,6 +524,8 @@ impl SignInAlarm {
             expiring: None,
             pool: BTreeMap::new(),
             suspect: None,
+            active: false,
+            pending: AnnouncedRecord::new(),
         }
     }
 
@@ -344,6 +547,70 @@ impl SignInAlarm {
         self.failed.is_some()
     }
 
+    /// Whether the watch needs to know about the sessions: an outage is up.
+    pub fn watching_sessions(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    /// Whether a notice is up, which a session starting would make critical.
+    pub fn notice_up(&self) -> bool {
+        self.failed
+            .as_ref()
+            .is_some_and(|ep| ep.severity == SignInAlertSeverity::Notice)
+    }
+
+    /// Whether a Claude Code session is open or connecting here: then Claude
+    /// work hangs on the sign-in, and a notice becomes critical the moment
+    /// one is. Returns the alert to raise now, if any.
+    pub fn set_active(
+        &mut self,
+        active: bool,
+        now: Instant,
+        wall: DateTime<Utc>,
+    ) -> Option<SignInAlert> {
+        self.active = active;
+        if !active {
+            return None;
+        }
+        let ep = self
+            .failed
+            .as_mut()
+            .filter(|ep| ep.severity == SignInAlertSeverity::Notice)?;
+        Some(ep.escalate(&self.ctx, now, wall))
+    }
+
+    /// What the CLI says settles the alerts a restart left pending: signed
+    /// out resumes the outage, signed in ends it.
+    fn settle_pending(&mut self, cli: Health, now: Instant, wall: DateTime<Utc>) {
+        if self.pending.is_empty() {
+            return;
+        }
+        match cli {
+            Health::Unknown => {}
+            Health::SignedOut => {
+                if let Some(record) = self.pending.remove(KEY_FAILED) {
+                    if self.failed.is_none() {
+                        let seq = self.next_seq();
+                        self.failed = Some(Episode::resumed(
+                            SignInAlertKind::SignInFailed,
+                            None,
+                            seq,
+                            &record,
+                            now,
+                            wall,
+                        ));
+                    }
+                }
+                self.pending.remove(KEY_EXPIRING);
+            }
+            // The expiry's record waits for `health_checked` to see whether
+            // the warning is still due.
+            Health::SignedIn { .. } => {
+                self.pending.remove(KEY_FAILED);
+            }
+        }
+    }
+
     /// A Claude turn failed for its sign-in; `cli` is what the CLI said about
     /// it. Returns the alert to raise now, if any.
     pub fn turn_failed(
@@ -352,18 +619,16 @@ impl SignInAlarm {
         now: Instant,
         wall: DateTime<Utc>,
     ) -> Option<SignInAlert> {
+        self.settle_pending(cli, now, wall);
         let signed_out = cli == Health::SignedOut;
         if let Some(ep) = self.failed.as_mut() {
-            ep.failed_turns = ep.failed_turns.saturating_add(1);
-            ep.turns_only &= !signed_out;
-            return None;
+            return ep.turn_failed(signed_out, &self.ctx, now, wall);
         }
         if let Some((mut ep, closed_at)) = self.closed.take() {
             if now.saturating_duration_since(closed_at) < REOPEN_WINDOW {
-                ep.failed_turns = ep.failed_turns.saturating_add(1);
-                ep.turns_only &= !signed_out;
+                let fired = ep.turn_failed(signed_out, &self.ctx, now, wall);
                 self.failed = Some(ep);
-                return None;
+                return fired;
             }
         }
         let signed_in = matches!(cli, Health::SignedIn { .. });
@@ -380,7 +645,12 @@ impl SignInAlarm {
             None => (wall, 1),
         };
         let seq = self.next_seq();
-        let mut ep = Episode::new(SignInAlertKind::SignInFailed, seq, since, now);
+        let mut ep = Episode::new(
+            SignInAlertKind::SignInFailed,
+            seq,
+            since,
+            SignInAlertSeverity::Critical,
+        );
         ep.failed_turns = failed_turns;
         ep.turns_only = signed_in;
         let alert = ep.fire(&self.ctx, now, wall);
@@ -398,7 +668,9 @@ impl SignInAlarm {
 
     /// A sign-in check answered. `in_use`: Claude Code is used on this
     /// server, so a broken sign-in found with no failed turn is worth an
-    /// alert. Returns the alerts to raise now.
+    /// alert — a notice while Claude is idle here, a critical alert while a
+    /// session is open ([`Self::set_active`]). Returns the alerts to raise
+    /// now.
     pub fn health_checked(
         &mut self,
         health: Health,
@@ -406,14 +678,19 @@ impl SignInAlarm {
         now: Instant,
         wall: DateTime<Utc>,
     ) -> Vec<SignInAlert> {
+        self.settle_pending(health, now, wall);
         let mut fired = Vec::new();
         match health {
             Health::Unknown => {}
             Health::SignedOut => {
                 self.expiring = None;
+                let active = self.active;
                 if let Some(ep) = self.failed.as_mut() {
                     ep.turns_only = false;
-                } else if in_use {
+                    if active && ep.severity == SignInAlertSeverity::Notice {
+                        fired.push(ep.escalate(&self.ctx, now, wall));
+                    }
+                } else if in_use || active {
                     let (since, failed_turns) = match self.suspect.take() {
                         Some((at, seen))
                             if now.saturating_duration_since(seen) < SUSPECT_WINDOW =>
@@ -423,8 +700,14 @@ impl SignInAlarm {
                         _ => (wall, 0),
                     };
                     self.closed = None;
+                    // Nothing failing and nobody using Claude here: a notice.
+                    let severity = if active || failed_turns > 0 {
+                        SignInAlertSeverity::Critical
+                    } else {
+                        SignInAlertSeverity::Notice
+                    };
                     let seq = self.next_seq();
-                    let mut ep = Episode::new(SignInAlertKind::SignInFailed, seq, since, now);
+                    let mut ep = Episode::new(SignInAlertKind::SignInFailed, seq, since, severity);
                     ep.failed_turns = failed_turns;
                     fired.push(ep.fire(&self.ctx, now, wall));
                     self.failed = Some(ep);
@@ -437,20 +720,45 @@ impl SignInAlarm {
                     self.closed = None;
                 }
                 match expiry.filter(|e| in_use && wall >= e.warn_from) {
-                    None => self.expiring = None,
+                    None => {
+                        self.expiring = None;
+                        self.pending.remove(KEY_EXPIRING);
+                    }
                     Some(e) => {
                         if let Some(ep) = self.expiring.as_mut() {
                             ep.expires_at = Some(e.at);
                         } else {
                             let seq = self.next_seq();
-                            let mut ep =
-                                Episode::new(SignInAlertKind::SignInExpiring, seq, wall, now);
-                            ep.expires_at = Some(e.at);
-                            // A broken sign-in says more: the warning waits
-                            // for it to end (see `tick`).
-                            if self.failed.is_none() {
-                                fired.push(ep.fire(&self.ctx, now, wall));
-                            }
+                            let ep = match self.pending.remove(KEY_EXPIRING) {
+                                // Announced before a restart.
+                                Some(record) => {
+                                    let mut ep = Episode::resumed(
+                                        SignInAlertKind::SignInExpiring,
+                                        None,
+                                        seq,
+                                        &record,
+                                        now,
+                                        wall,
+                                    );
+                                    ep.expires_at = Some(e.at);
+                                    ep
+                                }
+                                None => {
+                                    let mut ep = Episode::new(
+                                        SignInAlertKind::SignInExpiring,
+                                        seq,
+                                        wall,
+                                        SignInAlertSeverity::Critical,
+                                    );
+                                    ep.expires_at = Some(e.at);
+                                    // A broken sign-in says more: the warning
+                                    // waits for it to end (see `tick`).
+                                    if self.failed.is_none() {
+                                        fired.push(ep.fire(&self.ctx, now, wall));
+                                    }
+                                    ep
+                                }
+                            };
                             self.expiring = Some(ep);
                         }
                     }
@@ -461,7 +769,9 @@ impl SignInAlarm {
     }
 
     /// A fresh reading of the account pool: the accounts that dropped out
-    /// (none with no pool). Returns the alerts to raise now.
+    /// (none with no pool). An account switched off is never among them
+    /// (`PoolAccount::dropped_out`), so switching one off, like signing it
+    /// in again, ends its alert quietly. Returns the alerts to raise now.
     pub fn pool_read(
         &mut self,
         failing: &[String],
@@ -475,7 +785,12 @@ impl SignInAlarm {
                 continue;
             }
             let seq = self.next_seq();
-            let mut ep = Episode::new(SignInAlertKind::PoolAccountFailed, seq, wall, now);
+            let mut ep = Episode::new(
+                SignInAlertKind::PoolAccountFailed,
+                seq,
+                wall,
+                SignInAlertSeverity::Critical,
+            );
             ep.account = Some(name.clone());
             fired.push(ep.fire(&self.ctx, now, wall));
             self.pool.insert(name.clone(), ep);
@@ -483,22 +798,31 @@ impl SignInAlarm {
         fired
     }
 
-    /// The reminders due by `now`.
+    /// The reminders due by `now`. A broken sign-in reminds only while Claude
+    /// work is still affected — a session open here, or a turn failed since
+    /// the last alert; otherwise it calms down to a notice, which a session
+    /// starting or a turn failing makes critical again. A dismissed alert
+    /// holds its reminders until something changes.
     pub fn tick(&mut self, now: Instant, wall: DateTime<Utc>) -> Vec<SignInAlert> {
         let mut fired = Vec::new();
         let ctx = &self.ctx;
         if let Some(ep) = self.failed.as_mut() {
-            if now >= ep.next_due {
-                fired.push(ep.fire(ctx, now, wall));
+            if ep.due(now) {
+                if !self.active && ep.failed_turns == ep.turns_at_fire {
+                    ep.severity = SignInAlertSeverity::Notice;
+                    ep.next_due = None;
+                } else if !ep.dismissed {
+                    fired.push(ep.fire(ctx, now, wall));
+                }
             }
         } else if let Some(ep) = self.expiring.as_mut() {
             // Held back while the sign-in was broken: due at once after.
-            if now >= ep.next_due {
+            if ep.firings == 0 || (ep.due(now) && !ep.dismissed) {
                 fired.push(ep.fire(ctx, now, wall));
             }
         }
         for ep in self.pool.values_mut() {
-            if now >= ep.next_due {
+            if ep.due(now) && !ep.dismissed {
                 fired.push(ep.fire(ctx, now, wall));
             }
         }
@@ -512,8 +836,9 @@ impl SignInAlarm {
         fired
     }
 
-    /// Hide an alert's banner until its next reminder. Returns whether it was
-    /// on show.
+    /// Hide an alert's banner, and hold its reminders, until something
+    /// changes: another failed turn, an escalation to critical. Another
+    /// account is another alert. Returns whether it was on show.
     pub fn dismiss(&mut self, key: &str) -> bool {
         let ep = match key {
             KEY_FAILED => self.failed.as_mut(),
@@ -550,6 +875,48 @@ impl SignInAlarm {
                 .map(|ep| ep.alert(&self.ctx)),
         );
         alerts
+    }
+
+    /// What to remember across a restart: every alert already announced and
+    /// still up, with those a restart left pending.
+    pub fn record(&self) -> AnnouncedRecord {
+        let mut record = self.pending.clone();
+        let announced = self
+            .failed
+            .iter()
+            .chain(self.expiring.iter())
+            .chain(self.pool.values())
+            .filter(|ep| ep.firings > 0);
+        for ep in announced {
+            record.insert(ep.key(), ep.announced());
+        }
+        record
+    }
+
+    /// Pick up the alerts announced before a restart ([`Self::record`]):
+    /// they are not announced again. A pool account's shows at once, until
+    /// the pool's next reading says otherwise; the CLI's wait for the first
+    /// check.
+    pub fn restore(&mut self, record: AnnouncedRecord, now: Instant, wall: DateTime<Utc>) {
+        for (key, announced) in record {
+            if let Some(name) = key.strip_prefix(POOL_KEY_PREFIX).map(str::to_string) {
+                if name.is_empty() || self.pool.contains_key(&name) {
+                    continue;
+                }
+                let seq = self.next_seq();
+                let ep = Episode::resumed(
+                    SignInAlertKind::PoolAccountFailed,
+                    Some(name.clone()),
+                    seq,
+                    &announced,
+                    now,
+                    wall,
+                );
+                self.pool.insert(name, ep);
+            } else if key == KEY_FAILED || key == KEY_EXPIRING {
+                self.pending.insert(key, announced);
+            }
+        }
     }
 }
 
@@ -965,6 +1332,60 @@ async fn claude_in_use(db: &DatabaseConnection) -> bool {
             .unwrap_or(true)
 }
 
+/// A Claude Code session is open or connecting here, so its work hangs on
+/// the sign-in. An open Claude tab keeps its connection, so it counts.
+async fn claude_session_open(manager: &ConnectionManager) -> bool {
+    manager.list_connections().await.iter().any(|connection| {
+        connection.agent_type == AgentType::ClaudeCode
+            && matches!(
+                connection.status,
+                ConnectionStatus::Connecting
+                    | ConnectionStatus::Connected
+                    | ConnectionStatus::Prompting
+            )
+    })
+}
+
+/// A bus event that may be a Claude Code session starting.
+fn session_starting(event: &AcpEvent) -> bool {
+    matches!(
+        event,
+        AcpEvent::StatusChanged {
+            status: ConnectionStatus::Connecting
+        }
+    )
+}
+
+/// The alerts announced before the last restart ([`ANNOUNCED_KEY`]).
+async fn load_announced(db: &DatabaseConnection) -> AnnouncedRecord {
+    app_metadata_service::get_value(db, ANNOUNCED_KEY)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Remember the alerts announced; none removes the record. Whether it was
+/// stored.
+async fn store_announced(db: &DatabaseConnection, record: &AnnouncedRecord) -> bool {
+    let result = if record.is_empty() {
+        app_metadata_service::delete_value(db, ANNOUNCED_KEY).await
+    } else {
+        match serde_json::to_string(record) {
+            Ok(raw) => app_metadata_service::upsert_value(db, ANNOUNCED_KEY, &raw).await,
+            Err(_) => return false,
+        }
+    };
+    match result {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("[sign-in] could not store the announced alerts: {e}");
+            false
+        }
+    }
+}
+
 // ── Runtime ──
 
 static ALARM: LazyLock<StdMutex<SignInAlarm>> = LazyLock::new(|| {
@@ -1017,7 +1438,7 @@ pub fn sign_in_alerts() -> SignInAlertsSnapshot {
     }
 }
 
-/// Hide an alert's banner until its next reminder.
+/// Hide an alert's banner, and hold its reminders, until something changes.
 pub fn dismiss_sign_in_alert_core(emitter: &EventEmitter, key: &str) -> SignInAlertsSnapshot {
     SignInAlertsSnapshot {
         alerts: mutate_and_publish(emitter, |alarm| {
@@ -1029,7 +1450,8 @@ pub fn dismiss_sign_in_alert_core(emitter: &EventEmitter, key: &str) -> SignInAl
 
 /// Push what fired to the iPhones, then to the chat channels: the first alert
 /// of an outage always (it is the one nobody may be watching for), the rest
-/// as the critical alerts go (`critical_watch::channel_wants`).
+/// as the critical alerts go (`critical_watch::channel_wants`). Only critical
+/// alerts come here ([`reaches_beyond_windows`]).
 async fn deliver_fired(
     manager: ConnectionManager,
     db: DatabaseConnection,
@@ -1092,6 +1514,8 @@ struct Runner {
     waiting: Vec<DateTime<Utc>>,
     /// The pool reading already read.
     pool_seen: Option<Instant>,
+    /// The announced alerts as last stored.
+    stored: Option<AnnouncedRecord>,
 }
 
 impl Runner {
@@ -1116,29 +1540,58 @@ impl Runner {
         });
     }
 
-    /// Raise what fired: the notification event to every window now, the
-    /// iPhones and the chat channels off the watch's loop.
+    /// Raise what fired: the notification event to every window now (a
+    /// notice's is a quiet one), and a critical alert to the iPhones and the
+    /// chat channels off the watch's loop.
     fn raise(&self, fired: Vec<SignInAlert>) {
         if fired.is_empty() {
             return;
         }
         for alert in &fired {
             tracing::warn!(
-                "[sign-in] alert {} ({:?}, #{}, {} failed turn(s))",
+                "[sign-in] alert {} ({:?}, {:?}, #{}, {} failed turn(s))",
                 alert.id,
                 alert.kind,
+                alert.severity,
                 alert.count,
                 alert.failed_turns
             );
             emit_event(&self.emitter, SIGN_IN_ALERT_EVENT, alert);
         }
+        let critical: Vec<SignInAlert> = fired.into_iter().filter(reaches_beyond_windows).collect();
+        if critical.is_empty() {
+            return;
+        }
         let send_to_channel = critical_watch::current_settings().send_to_channel;
         tokio::spawn(deliver_fired(
             self.manager.clone_ref(),
             self.db.clone(),
-            fired,
+            critical,
             send_to_channel,
         ));
+    }
+
+    /// Remember the alerts announced, when that changed.
+    async fn persist(&mut self) {
+        let record = with_alarm(|alarm| alarm.record());
+        if self.stored.as_ref() == Some(&record) {
+            return;
+        }
+        if store_announced(&self.db, &record).await {
+            self.stored = Some(record);
+        }
+    }
+
+    /// Look at the sessions now: a Claude Code session opening makes a
+    /// notice critical at once.
+    async fn on_session_starting(&mut self) {
+        if !with_alarm(|alarm| alarm.notice_up()) {
+            return;
+        }
+        let active = claude_session_open(&self.manager).await;
+        let (now, wall) = (Instant::now(), Utc::now());
+        let fired = mutate_and_publish(&self.emitter, |alarm| alarm.set_active(active, now, wall));
+        self.raise(fired.into_iter().collect());
     }
 
     fn on_turn(&mut self, outcome: TurnOutcome) {
@@ -1172,16 +1625,20 @@ impl Runner {
 
     async fn on_answer(&mut self, health: Health) {
         self.checking_since = None;
+        let in_use = claude_in_use(&self.db).await;
+        let active = claude_session_open(&self.manager).await;
         let now = Instant::now();
         self.last = Some((now, health));
-        let in_use = claude_in_use(&self.db).await;
         let failures = std::mem::take(&mut self.waiting);
         let wall = Utc::now();
         let (fired, broken) = mutate_and_publish(&self.emitter, |alarm| {
-            let mut fired: Vec<SignInAlert> = failures
-                .iter()
-                .filter_map(|at| alarm.turn_failed(health, now, *at))
-                .collect();
+            let mut fired: Vec<SignInAlert> =
+                alarm.set_active(active, now, wall).into_iter().collect();
+            fired.extend(
+                failures
+                    .iter()
+                    .filter_map(|at| alarm.turn_failed(health, now, *at)),
+            );
             fired.extend(alarm.health_checked(health, in_use, now, wall));
             (fired, alarm.broken())
         });
@@ -1195,15 +1652,23 @@ impl Runner {
             tracing::info!("[sign-in] check: {health:?}");
         }
         self.raise(fired);
+        self.persist().await;
     }
 
-    fn on_tick(&mut self) {
-        let now = Instant::now();
-        if now >= self.next_check && !self.checking() {
+    async fn on_tick(&mut self) {
+        if Instant::now() >= self.next_check && !self.checking() {
             // Set again by the answer.
-            self.next_check = now + CHECK_INTERVAL;
+            self.next_check = Instant::now() + CHECK_INTERVAL;
             self.start_check();
         }
+        // Whether Claude work hangs on a broken sign-in decides how loud it
+        // is: asked only while one is up.
+        let active = if with_alarm(|alarm| alarm.watching_sessions()) {
+            Some(claude_session_open(&self.manager).await)
+        } else {
+            None
+        };
+        let now = Instant::now();
         // The pool's reading, as the usage screen's poll left it: no ask of
         // the pool here. Not before the windows had time to connect.
         let pool = if now.saturating_duration_since(self.started) >= STARTUP_DELAY {
@@ -1219,14 +1684,18 @@ impl Runner {
         let wall = Utc::now();
         let fired = mutate_and_publish(&self.emitter, |alarm| {
             alarm.set_sound(sound);
-            let mut fired = match failing {
-                Some(failing) => alarm.pool_read(&failing, now, wall),
-                None => Vec::new(),
-            };
+            let mut fired: Vec<SignInAlert> = active
+                .and_then(|active| alarm.set_active(active, now, wall))
+                .into_iter()
+                .collect();
+            if let Some(failing) = failing {
+                fired.extend(alarm.pool_read(&failing, now, wall));
+            }
             fired.extend(alarm.tick(now, wall));
             fired
         });
         self.raise(fired);
+        self.persist().await;
     }
 }
 
@@ -1248,6 +1717,13 @@ pub fn sign_in_watch_task(
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| "codeg".to_string());
             with_alarm(|alarm| alarm.set_server(server));
+            // What was announced before the restart is not announced again.
+            let announced = load_announced(&db).await;
+            if !announced.is_empty() {
+                let (now, wall) = (Instant::now(), Utc::now());
+                let restored = announced.clone();
+                mutate_and_publish(&emitter, |alarm| alarm.restore(restored, now, wall));
+            }
             let (answers, mut answered) = mpsc::channel::<Health>(4);
             let started = Instant::now();
             let mut runner = Runner {
@@ -1262,6 +1738,7 @@ pub fn sign_in_watch_task(
                 last: None,
                 waiting: Vec::new(),
                 pool_seen: None,
+                stored: Some(announced),
             };
             let mut tick = tokio::time::interval(TICK);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1271,6 +1748,8 @@ pub fn sign_in_watch_task(
                         Ok(envelope) => {
                             if let Some(outcome) = turn_outcome(&envelope.payload) {
                                 runner.on_turn(outcome);
+                            } else if session_starting(&envelope.payload) {
+                                runner.on_session_starting().await;
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -1278,7 +1757,7 @@ pub fn sign_in_watch_task(
                     },
                     Some(health) = answered.recv() => runner.on_answer(health).await,
                     _ = CHECK_NOW.notified() => runner.start_check(),
-                    _ = tick.tick() => runner.on_tick(),
+                    _ = tick.tick() => runner.on_tick().await,
                 }
             }
         },
@@ -1305,6 +1784,10 @@ mod tests {
     const IN: Health = Health::SignedIn { expiry: None };
     const OUT: Health = Health::SignedOut;
 
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
     #[test]
     fn one_alert_per_outage_while_the_count_rises() {
         let (t0, w0) = (Instant::now(), Utc::now());
@@ -1328,18 +1811,50 @@ mod tests {
     }
 
     #[test]
-    fn the_reminder_comes_every_half_hour_while_broken() {
+    fn critical_reminders_back_off_to_once_a_day() {
         let (t0, w0) = (Instant::now(), Utc::now());
         let mut a = alarm();
+        // A session stays open here: Claude work stays affected.
+        assert_eq!(a.set_active(true, t0, w0), None, "nothing to raise yet");
         let first = a.turn_failed(OUT, t0, w0).unwrap();
-        assert!(a.tick(t0 + secs(29 * 60), wall(w0, 29 * 60)).is_empty());
-        let again = a.tick(t0 + secs(30 * 60), wall(w0, 30 * 60));
+        assert_eq!(first.severity, SignInAlertSeverity::Critical);
+        let mut ids = vec![first.id.clone()];
+        let mut at = 0;
+        for (gap, count) in [(30 * 60, 2), (2 * 3600, 3), (24 * 3600, 4), (24 * 3600, 5)] {
+            let early = at + gap - 1;
+            assert!(
+                a.tick(t0 + secs(early), wall(w0, early as i64)).is_empty(),
+                "nothing before {gap} s"
+            );
+            at += gap;
+            let fired = a.tick(t0 + secs(at), wall(w0, at as i64));
+            assert_eq!(fired.len(), 1, "a reminder after {gap} s");
+            assert_eq!(fired[0].count, count);
+            assert_eq!(fired[0].since, w0, "the same outage");
+            assert_eq!(fired[0].severity, SignInAlertSeverity::Critical);
+            assert!(!ids.contains(&fired[0].id), "each its own notification");
+            ids.push(fired[0].id.clone());
+        }
+    }
+
+    /// 2026-12-08 on the box: every Claude turn failed for the sign-in.
+    #[test]
+    fn failing_turns_are_critical_at_once_and_keep_reminding() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        let first = a.turn_failed(OUT, t0, w0).expect("at once");
+        assert_eq!(first.severity, SignInAlertSeverity::Critical);
+        assert!(first.sound);
+        assert!(
+            reaches_beyond_windows(&first),
+            "the iPhones and the chat channels"
+        );
+        // No session left open, but turns keep failing: still affected.
+        a.turn_failed(OUT, t0 + secs(600), wall(w0, 600));
+        let again = a.tick(t0 + secs(1800), wall(w0, 1800));
         assert_eq!(again.len(), 1);
-        assert_eq!(again[0].count, 2);
-        assert_ne!(again[0].id, first.id, "each firing is its own notification");
-        assert_eq!(again[0].since, w0, "the same outage");
-        assert!(a.tick(t0 + secs(31 * 60), wall(w0, 31 * 60)).is_empty());
-        assert_eq!(a.tick(t0 + secs(60 * 60), wall(w0, 3600))[0].count, 3);
+        assert_eq!(again[0].severity, SignInAlertSeverity::Critical);
+        assert_eq!(again[0].failed_turns, 2);
     }
 
     #[test]
@@ -1418,8 +1933,10 @@ mod tests {
         assert!(a.turn_failed(Health::Unknown, t0, w0).is_some());
     }
 
+    /// 2026-12-13/15 on the Mac: signed out, nobody using Claude there, a
+    /// critical alert every 30 minutes all night.
     #[test]
-    fn the_check_finds_a_sign_out_before_any_turn_fails() {
+    fn an_idle_signed_out_cli_is_one_quiet_notice() {
         let (t0, w0) = (Instant::now(), Utc::now());
         let mut a = alarm();
         assert!(
@@ -1427,14 +1944,114 @@ mod tests {
             "not in use here: no alarm"
         );
         let fired = a.health_checked(OUT, true, t0, w0);
+        assert_eq!(fired.len(), 1, "one notification");
+        let notice = &fired[0];
+        assert_eq!(notice.kind, SignInAlertKind::SignInFailed);
+        assert_eq!(notice.severity, SignInAlertSeverity::Notice);
+        assert_eq!((notice.count, notice.failed_turns), (1, 0));
+        assert!(!notice.sound, "no tone");
+        assert!(!reaches_beyond_windows(notice), "no push, no chat channel");
+        assert_eq!(a.active(), [notice.clone()], "the banner shows it");
+        // The checks every 5 minutes and the ticks, for three days: nothing.
+        for minutes in (5..=3 * 24 * 60).step_by(5) {
+            let (t, w) = (t0 + secs(minutes * 60), wall(w0, minutes as i64 * 60));
+            assert!(a.health_checked(OUT, true, t, w).is_empty());
+            assert!(a.tick(t, w).is_empty(), "no reminder at {minutes} min");
+        }
+        assert_eq!(a.active().len(), 1);
+    }
+
+    #[test]
+    fn a_notice_turns_critical_the_moment_a_session_opens() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        let notice = a.health_checked(OUT, true, t0, w0).remove(0);
+        assert_eq!(a.set_active(false, t0 + secs(60), wall(w0, 60)), None);
+        let critical = a
+            .set_active(true, t0 + secs(120), wall(w0, 120))
+            .expect("escalates at once");
+        assert_eq!(critical.severity, SignInAlertSeverity::Critical);
+        assert!(critical.sound);
+        assert!(reaches_beyond_windows(&critical));
+        assert_eq!(critical.count, 1, "the first critical alert, no reminder");
+        assert_ne!(critical.id, notice.id, "a notification of its own");
+        assert_eq!(critical.since, w0, "the same outage");
+        assert_eq!(
+            a.set_active(true, t0 + secs(135), wall(w0, 135)),
+            None,
+            "once"
+        );
+        assert!(a.tick(t0 + secs(120 + 1799), wall(w0, 1919)).is_empty());
+        assert_eq!(a.tick(t0 + secs(120 + 1800), wall(w0, 1920)).len(), 1);
+    }
+
+    #[test]
+    fn a_notice_turns_critical_when_a_turn_fails() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        a.health_checked(OUT, true, t0, w0);
+        let critical = a
+            .turn_failed(OUT, t0 + secs(60), wall(w0, 60))
+            .expect("escalates at once");
+        assert_eq!(critical.severity, SignInAlertSeverity::Critical);
+        assert_eq!(critical.failed_turns, 1);
+        assert_eq!(
+            a.turn_failed(OUT, t0 + secs(70), wall(w0, 70)),
+            None,
+            "then only counted"
+        );
+        assert_eq!(a.active()[0].failed_turns, 2);
+    }
+
+    #[test]
+    fn a_check_with_a_session_open_is_critical_at_once() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        a.set_active(true, t0, w0);
+        let fired = a.health_checked(OUT, true, t0, w0);
         assert_eq!(fired.len(), 1);
-        assert_eq!(fired[0].failed_turns, 0);
+        assert_eq!(fired[0].severity, SignInAlertSeverity::Critical);
+        // Claude Code with no recent conversation, but a session open now.
+        let mut b = alarm();
+        b.set_active(true, t0, w0);
+        assert_eq!(
+            b.health_checked(OUT, false, t0, w0)[0].severity,
+            SignInAlertSeverity::Critical
+        );
+    }
+
+    #[test]
+    fn reminders_stop_once_claude_goes_idle_and_go_on_when_it_is_used() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        a.health_checked(OUT, true, t0, w0);
+        a.set_active(true, t0 + secs(10), wall(w0, 10)).unwrap();
+        // The session is closed again.
+        a.set_active(false, t0 + secs(20), wall(w0, 20));
+        assert!(
+            a.tick(t0 + secs(10 + 1800), wall(w0, 1810)).is_empty(),
+            "nothing affected: no reminder"
+        );
+        assert_eq!(a.active()[0].severity, SignInAlertSeverity::Notice);
+        assert!(!a.active()[0].sound);
         assert!(a
-            .health_checked(OUT, true, t0 + secs(300), wall(w0, 300))
+            .tick(t0 + secs(3 * 86_400), wall(w0, 3 * 86_400))
             .is_empty());
-        // A turn failing on it now counts, without a second alert.
-        assert_eq!(a.turn_failed(OUT, t0 + secs(400), wall(w0, 400)), None);
-        assert_eq!(a.active()[0].failed_turns, 1);
+        let day = 4 * 86_400;
+        let again = a
+            .set_active(true, t0 + secs(day), wall(w0, day as i64))
+            .expect("a session opens: critical again");
+        assert_eq!(again.count, 2, "the reminders go on where they were");
+        assert!(
+            a.tick(t0 + secs(day + 1800), wall(w0, day as i64 + 1800))
+                .is_empty(),
+            "two hours now, not thirty minutes"
+        );
+        assert_eq!(
+            a.tick(t0 + secs(day + 7200), wall(w0, day as i64 + 7200))
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -1563,7 +2180,6 @@ mod tests {
     fn pool_accounts_alert_once_each_and_clear_when_back() {
         let (t0, w0) = (Instant::now(), Utc::now());
         let mut a = alarm();
-        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let fired = a.pool_read(&names(&["backup"]), t0, w0);
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].kind, SignInAlertKind::PoolAccountFailed);
@@ -1585,18 +2201,286 @@ mod tests {
     }
 
     #[test]
-    fn dismissing_hides_the_banner_until_the_next_reminder() {
+    fn a_pool_account_reminds_after_two_hours_then_once_a_day() {
         let (t0, w0) = (Instant::now(), Utc::now());
         let mut a = alarm();
+        let first = a.pool_read(&names(&["backup"]), t0, w0);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].severity, SignInAlertSeverity::Critical);
+        // The pool is read every minute: still out, no new alert.
+        for minute in 1..120 {
+            let (t, w) = (t0 + secs(minute * 60), wall(w0, minute as i64 * 60));
+            assert!(a.pool_read(&names(&["backup"]), t, w).is_empty());
+            assert!(a.tick(t, w).is_empty(), "nothing at {minute} min");
+        }
+        let hour = |h: u64| (t0 + secs(h * 3600), wall(w0, h as i64 * 3600));
+        let (t, w) = hour(2);
+        assert_eq!(a.tick(t, w)[0].count, 2);
+        let (t, w) = hour(25);
+        assert!(a.tick(t, w).is_empty());
+        let (t, w) = hour(26);
+        assert_eq!(a.tick(t, w)[0].count, 3);
+        let (t, w) = hour(50);
+        assert_eq!(a.tick(t, w)[0].count, 4);
+    }
+
+    /// 2026-12-14 on the box: two accounts with dead sign-ins, switched off
+    /// from codeg, alerted every 2 hours all night. Switched off, an account
+    /// is no longer among those that dropped out (`PoolAccount::dropped_out`).
+    #[test]
+    fn switching_a_pool_account_off_ends_its_alert_quietly() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        a.pool_read(&names(&["eliamarlaw", "eliamarlawoffice"]), t0, w0);
+        assert_eq!(a.active().len(), 2);
+        // Both switched off.
+        assert!(a.pool_read(&[], t0 + secs(60), wall(w0, 60)).is_empty());
+        assert!(a.active().is_empty());
+        assert!(a.record().is_empty(), "nothing left to remember");
+        for hour in 1..=72u64 {
+            let (t, w) = (t0 + secs(hour * 3600), wall(w0, hour as i64 * 3600));
+            assert!(a.pool_read(&[], t, w).is_empty());
+            assert!(a.tick(t, w).is_empty(), "no reminder at {hour} h");
+        }
+        // Switched on again while still dead: an enabled account that dropped
+        // out, announced once.
+        let t = t0 + secs(73 * 3600);
+        let back = a.pool_read(&names(&["eliamarlaw"]), t, wall(w0, 73 * 3600));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].count, 1);
+    }
+
+    #[test]
+    fn dismissing_holds_the_alert_until_something_changes() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        a.set_active(true, t0, w0);
         a.turn_failed(OUT, t0, w0).unwrap();
         assert!(!a.dismiss("pool:nobody"));
         assert!(a.dismiss("sign_in"));
         assert!(a.active().is_empty());
         assert!(a.broken(), "still broken");
         assert!(!a.dismiss("sign_in"), "already hidden");
-        let again = a.tick(t0 + REPEAT_FAILED, wall(w0, 1800));
-        assert_eq!(again.len(), 1);
-        assert_eq!(a.active().len(), 1, "the reminder shows it again");
+        for hour in 1..=72u64 {
+            let (t, w) = (t0 + secs(hour * 3600), wall(w0, hour as i64 * 3600));
+            assert!(a.tick(t, w).is_empty(), "no reminder at {hour} h");
+        }
+        assert!(a.active().is_empty(), "still hidden");
+        // Another failed turn: the banner is back, and the reminder that was
+        // held goes out.
+        let t = t0 + secs(73 * 3600);
+        assert_eq!(a.turn_failed(OUT, t, wall(w0, 73 * 3600)), None);
+        assert_eq!(a.active().len(), 1);
+        assert_eq!(a.active()[0].failed_turns, 2);
+        let reminder = a.tick(t + TICK, wall(w0, 73 * 3600 + 15));
+        assert_eq!(reminder.len(), 1);
+        assert_eq!(reminder[0].count, 2);
+    }
+
+    #[test]
+    fn a_dismissed_notice_comes_back_when_it_turns_critical() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        a.health_checked(OUT, true, t0, w0);
+        assert!(a.dismiss("sign_in"));
+        assert!(a
+            .health_checked(OUT, true, t0 + secs(300), wall(w0, 300))
+            .is_empty());
+        assert!(a.active().is_empty(), "the checks leave it hidden");
+        let critical = a
+            .set_active(true, t0 + secs(600), wall(w0, 600))
+            .expect("an escalation");
+        assert_eq!(a.active(), [critical]);
+    }
+
+    #[test]
+    fn a_dismissed_pool_account_stays_quiet_and_another_still_alerts() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        a.pool_read(&names(&["backup"]), t0, w0);
+        assert!(a.dismiss("pool:backup"));
+        for hour in 1..=72u64 {
+            let (t, w) = (t0 + secs(hour * 3600), wall(w0, hour as i64 * 3600));
+            assert!(a.pool_read(&names(&["backup"]), t, w).is_empty());
+            assert!(a.tick(t, w).is_empty(), "no reminder at {hour} h");
+        }
+        let t = t0 + secs(73 * 3600);
+        let other = a.pool_read(&names(&["backup", "primary"]), t, wall(w0, 73 * 3600));
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].account.as_deref(), Some("primary"));
+        let shown: Vec<_> = a.active().into_iter().map(|alert| alert.key).collect();
+        assert_eq!(shown, ["pool:primary"]);
+    }
+
+    #[test]
+    fn a_restart_does_not_announce_a_pool_account_again() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut before = alarm();
+        before.pool_read(&names(&["backup"]), t0, w0);
+        let record = before.record();
+        assert_eq!(record.keys().collect::<Vec<_>>(), ["pool:backup"]);
+        // Kept as JSON in app_metadata.
+        let stored: AnnouncedRecord =
+            serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        assert_eq!(stored, record);
+        // An hour later, codeg restarts.
+        let (t1, w1) = (t0 + secs(3600), wall(w0, 3600));
+        let mut after = SignInAlarm::new("inst2", "box");
+        after.restore(stored, t1, w1);
+        let shown = after.active();
+        assert_eq!(shown.len(), 1, "the banner shows it");
+        assert_eq!(shown[0].since, w0);
+        assert!(
+            after
+                .pool_read(&names(&["backup"]), t1 + secs(20), wall(w1, 20))
+                .is_empty(),
+            "not announced again"
+        );
+        // The reminder keeps its time: two hours after the first alert.
+        assert!(after.tick(t1 + secs(3599), wall(w1, 3599)).is_empty());
+        let reminder = after.tick(t1 + secs(3600), wall(w1, 3600));
+        assert_eq!(reminder.len(), 1);
+        assert_eq!(reminder[0].count, 2);
+        // Back in service: its record goes.
+        after.pool_read(&[], t1 + secs(4000), wall(w1, 4000));
+        assert!(after.record().is_empty());
+    }
+
+    #[test]
+    fn a_restart_keeps_a_dismissed_alert_hidden() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut before = alarm();
+        before.pool_read(&names(&["backup"]), t0, w0);
+        before.dismiss("pool:backup");
+        let mut after = SignInAlarm::new("inst2", "box");
+        let (t1, w1) = (t0 + secs(60), wall(w0, 60));
+        after.restore(before.record(), t1, w1);
+        assert!(after.active().is_empty());
+        for hour in 1..=48u64 {
+            let (t, w) = (t1 + secs(hour * 3600), wall(w1, hour as i64 * 3600));
+            assert!(after.pool_read(&names(&["backup"]), t, w).is_empty());
+            assert!(after.tick(t, w).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_restart_resumes_the_notice_once_the_check_confirms_it() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut before = alarm();
+        before.health_checked(OUT, true, t0, w0);
+        let record = before.record();
+        assert_eq!(record["sign_in"].severity, SignInAlertSeverity::Notice);
+        let (t1, w1) = (t0 + secs(3 * 3600), wall(w0, 3 * 3600));
+        let mut after = SignInAlarm::new("inst2", "box");
+        after.restore(record.clone(), t1, w1);
+        assert!(after.active().is_empty(), "not before a check says so");
+        assert_eq!(after.record(), record, "still remembered meanwhile");
+        assert!(after
+            .health_checked(Health::Unknown, true, t1 + secs(20), wall(w1, 20))
+            .is_empty());
+        assert!(
+            after
+                .health_checked(OUT, true, t1 + secs(40), wall(w1, 40))
+                .is_empty(),
+            "not announced again"
+        );
+        let shown = after.active();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].severity, SignInAlertSeverity::Notice);
+        assert_eq!(shown[0].since, w0);
+        // It still turns critical when a session opens.
+        assert!(after
+            .set_active(true, t1 + secs(60), wall(w1, 60))
+            .is_some());
+    }
+
+    #[test]
+    fn a_restart_forgets_an_outage_that_ended_meanwhile() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut before = alarm();
+        before.health_checked(OUT, true, t0, w0);
+        let mut after = SignInAlarm::new("inst2", "box");
+        let (t1, w1) = (t0 + secs(3600), wall(w0, 3600));
+        after.restore(before.record(), t1, w1);
+        assert!(after
+            .health_checked(IN, true, t1 + secs(20), wall(w1, 20))
+            .is_empty());
+        assert!(after.active().is_empty());
+        assert!(after.record().is_empty());
+    }
+
+    #[test]
+    fn a_restarted_critical_outage_keeps_its_reminders_where_they_were() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut before = alarm();
+        before.set_active(true, t0, w0);
+        before.turn_failed(OUT, t0, w0).unwrap();
+        assert_eq!(before.tick(t0 + secs(1800), wall(w0, 1800))[0].count, 2);
+        // codeg restarts; the sessions come back.
+        let (t1, w1) = (t0 + secs(2000), wall(w0, 2000));
+        let mut after = SignInAlarm::new("inst2", "box");
+        after.restore(before.record(), t1, w1);
+        assert_eq!(after.set_active(true, t1 + secs(20), wall(w1, 20)), None);
+        assert!(after
+            .health_checked(OUT, true, t1 + secs(20), wall(w1, 20))
+            .is_empty());
+        assert_eq!(after.active()[0].severity, SignInAlertSeverity::Critical);
+        // The next reminder, two hours after the second alert.
+        assert!(after.tick(t0 + secs(8999), wall(w0, 8999)).is_empty());
+        assert_eq!(after.tick(t0 + secs(9000), wall(w0, 9000))[0].count, 3);
+    }
+
+    #[tokio::test]
+    async fn the_announced_alerts_are_kept_in_app_metadata() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        assert!(load_announced(&db.conn).await.is_empty());
+        let mut a = alarm();
+        a.pool_read(&names(&["backup"]), Instant::now(), Utc::now());
+        let record = a.record();
+        assert!(store_announced(&db.conn, &record).await);
+        assert_eq!(load_announced(&db.conn).await, record);
+        assert!(store_announced(&db.conn, &AnnouncedRecord::new()).await);
+        assert_eq!(
+            app_metadata_service::get_value(&db.conn, ANNOUNCED_KEY)
+                .await
+                .unwrap(),
+            None,
+            "an empty record is removed"
+        );
+    }
+
+    #[test]
+    fn the_alert_payload_only_gains_fields() {
+        let (t0, w0) = (Instant::now(), Utc::now());
+        let mut a = alarm();
+        let notice = a.health_checked(OUT, true, t0, w0).remove(0);
+        let json = serde_json::to_value(&notice).unwrap();
+        for field in [
+            "id",
+            "key",
+            "kind",
+            "server",
+            "since",
+            "failed_turns",
+            "count",
+            "fired_at",
+            "sound",
+        ] {
+            assert!(json.get(field).is_some(), "{field}");
+        }
+        assert_eq!(json["kind"], "sign_in_failed");
+        assert_eq!(json["key"], "sign_in");
+        assert_eq!(json["count"], 1);
+        assert_eq!(json["severity"], "notice");
+        assert_eq!(
+            json["sound"], false,
+            "a window that predates severity plays no tone for a notice"
+        );
+        let critical = a.set_active(true, t0, w0).unwrap();
+        assert_eq!(
+            serde_json::to_value(&critical).unwrap()["severity"],
+            "critical"
+        );
     }
 
     fn turn_end(agent: AgentType, stop_reason: &str) -> AcpEvent {
@@ -1648,6 +2532,7 @@ mod tests {
             count: 1,
             fired_at: since,
             sound: true,
+            severity: SignInAlertSeverity::Critical,
         }
     }
 

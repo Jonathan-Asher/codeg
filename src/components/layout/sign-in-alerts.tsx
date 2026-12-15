@@ -6,16 +6,19 @@
  *
  * The backend (`src-tauri/crates/codeg-lib/src/acp/sign_in_watch.rs`) decides
  * when Claude Code can't sign in on the server, when its sign-in is about to
- * run out, and when a pool account dropped out; this component only reports.
- * Every connected window shows the banner for each alert on show (read on
- * mount and after a reconnect, then kept live); for each alert as it fires,
- * one window of this machine — whichever claims its id first — posts the
- * system notification and plays the tone.
+ * run out, and when a pool account dropped out, and how loud each is; this
+ * component only reports. Every connected window shows the banner for each
+ * alert on show (read on mount and after a reconnect, then kept live); for
+ * each alert as it fires, one window of this machine — whichever claims its
+ * id first — posts the system notification, and for a critical alert plays
+ * the tone. A notice (signed out, nothing failing yet) is a quiet amber
+ * banner with no tone.
  *
  * "Sign in" opens Claude Code's sign-in in Settings (on the server this
  * window shows); a pool account's alert opens the account pool instead.
- * Dismiss hides the banner until the next reminder. The alert clears by
- * itself once a Claude turn works again.
+ * Dismiss hides the banner until something changes (another failed turn, a
+ * notice turning critical). The alert clears by itself once a Claude turn
+ * works again.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -33,12 +36,13 @@ import { playCriticalAlertSound } from "@/lib/notification-sound"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import {
   SIGN_IN_ALERT_EVENT,
-  SIGN_IN_ALERT_TITLE_KEYS,
   SIGN_IN_ALERTS_EVENT,
   claimSignInAlert,
+  isSignInNotice,
   postSignInNotification,
   signInAlertAction,
   signInAlertBodyKey,
+  signInAlertTitleKey,
   signInAlertValues,
 } from "@/lib/sign-in-alerts"
 import type { SignInAlert, SignInAlertsSnapshot } from "@/lib/types"
@@ -53,7 +57,7 @@ export function signInAlertText(
   locale?: string
 ): { title: string; body: string } {
   return {
-    title: t(SIGN_IN_ALERT_TITLE_KEYS[alert.kind]),
+    title: t(signInAlertTitleKey(alert)),
     body: t(signInAlertBodyKey(alert), signInAlertValues(alert, now, locale)),
   }
 }
@@ -76,12 +80,14 @@ function SignInAlertBanner({
   const locale = useLocale()
   const text = signInAlertText(t, alert, now, locale)
   const action = signInAlertAction(alert)
-  const broken = alert.kind === "sign_in_failed"
+  const notice = isSignInNotice(alert)
+  const broken = alert.kind === "sign_in_failed" && !notice
   return (
     <div
-      role="alert"
+      role={notice ? "status" : "alert"}
       data-sign-in-alert={alert.key}
       data-sign-in-alert-kind={alert.kind}
+      data-sign-in-alert-severity={notice ? "notice" : "critical"}
       className={
         broken
           ? "pointer-events-auto w-[480px] max-w-[calc(100vw-2rem)] rounded-lg border border-red-500/60 bg-popover p-3 text-popover-foreground shadow-lg"
@@ -101,7 +107,7 @@ function SignInAlertBanner({
           <p className="text-sm font-medium leading-snug">{text.title}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {text.body}
-            {alert.count > 1 ? (
+            {alert.count > 1 && !notice ? (
               <span className="ml-1">
                 {t("reminder", { count: alert.count })}
               </span>
@@ -183,7 +189,7 @@ export function SignInAlerts() {
         if (!(await claimSignInAlert(alert.id))) return
         const { t: translate, locale: lang } = textRef.current
         const text = signInAlertText(translate, alert, Date.now(), lang)
-        if (alert.sound) playCriticalAlertSound()
+        if (alert.sound && !isSignInNotice(alert)) playCriticalAlertSound()
         await postSignInNotification(text.title, text.body)
       })()
     })
@@ -226,10 +232,11 @@ export function SignInAlerts() {
   )
 
   if (alerts.length === 0) return null
+  const urgent = alerts.some((alert) => !isSignInNotice(alert))
   return (
     <div
       data-sign-in-alerts
-      aria-live="assertive"
+      aria-live={urgent ? "assertive" : "polite"}
       className="pointer-events-none flex w-full flex-col items-center gap-2"
     >
       {alerts.map((alert) => (

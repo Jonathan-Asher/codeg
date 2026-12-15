@@ -9140,6 +9140,12 @@ export type SignInAlertKind =
   | "sign_in_expiring"
   | "pool_account_failed"
 
+/** How far a sign-in alert goes (Rust `SignInAlertSeverity`). `notice`: the
+ *  CLI is signed out but Claude is idle there, so one quiet notification and
+ *  the banner, no tone, no push, no reminder. `critical`: Claude work is
+ *  affected. */
+export type SignInAlertSeverity = "notice" | "critical"
+
 /** One alert of the server's sign-in alarm (Rust `SignInAlert`,
  *  `acp/sign_in_watch.rs`). `id` is unique per firing; `key` names the outage
  *  (what Dismiss takes). */
@@ -9161,6 +9167,8 @@ export interface SignInAlert {
   count: number
   fired_at: string
   sound: boolean
+  /** Absent from servers that predate it: read as `critical`. */
+  severity?: SignInAlertSeverity
 }
 
 /** The sign-in alerts on show (Rust `SignInAlertsSnapshot`). */

@@ -785,9 +785,9 @@ fn several_blockers_hold_until_the_last_clears() {
     assert_eq!(account(&pool, "beta").blocked_until, Some(NOW + 3 * HOUR));
 }
 
-/// What the sign-in alarm names (`acp::sign_in_watch`): an account whose
-/// sign-in died, switched off for it or not, or one the pool holds in error;
-/// never one merely switched off.
+/// What the sign-in alarm names (`acp::sign_in_watch`): an enabled account
+/// whose sign-in died, or one the pool holds in error; never one switched
+/// off, whatever its sign-in.
 #[test]
 fn an_account_drops_out_on_a_dead_sign_in_or_an_error() {
     let fixture = fixture_pool();
@@ -798,13 +798,25 @@ fn an_account_drops_out_on_a_dead_sign_in_or_an_error() {
     ));
     assert!(account(&dead, "alpha").dropped_out());
     assert!(!account(&dead, "gamma").dropped_out(), "only switched off");
-    let benched = pool_from(with_account(
-        "gamma",
-        json!({ "enabled": false, "refreshDead": true }),
-    ));
-    assert!(account(&benched, "gamma").dropped_out());
     let erroring = pool_from(with_account("beta", json!({ "status": "error" })));
     assert!(account(&erroring, "beta").dropped_out());
+    let dead_sign_in = pool_from(with_account("beta", json!({ "refreshDead": true })));
+    assert!(account(&dead_sign_in, "beta").dropped_out());
+}
+
+/// 2026-12-14: two accounts with dead sign-ins, switched off from codeg,
+/// alerted every 2 hours all night. Switched off, an account is out of the
+/// alarm's sight whatever its sign-in says.
+#[test]
+fn a_switched_off_account_never_drops_out() {
+    for state in [
+        json!({ "enabled": false, "refreshDead": true }),
+        json!({ "enabled": false, "status": "error" }),
+        json!({ "enabled": false, "status": "error", "refreshDead": true }),
+    ] {
+        let pool = pool_from(with_account("gamma", state.clone()));
+        assert!(!account(&pool, "gamma").dropped_out(), "{state}");
+    }
 }
 
 #[test]
