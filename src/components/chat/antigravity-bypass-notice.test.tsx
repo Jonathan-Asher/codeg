@@ -26,13 +26,18 @@ vi.mock("sonner", () => ({
 
 import { AntigravityBypassNotice } from "./antigravity-bypass-notice"
 
-function renderNotice(info: AntigravityBypassInfo | null, turnRunning = true) {
+function renderNotice(
+  info: AntigravityBypassInfo | null,
+  turnRunning = true,
+  canRestart = true
+) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <AntigravityBypassNotice
         connectionId="conn-agy"
         info={info}
         turnRunning={turnRunning}
+        canRestart={canRestart}
       />
     </NextIntlClientProvider>
   )
@@ -87,6 +92,12 @@ describe("AntigravityBypassNotice", () => {
     expect(
       screen.getByText("Restarting the agent with Bypass permissions…")
     ).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull()
+  })
+
+  it("leaves Restart now to the owner, as Stop is", () => {
+    renderNotice({ pending: { entering: true } }, true, false)
+    expect(screen.getByTestId("antigravity-bypass-notice")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull()
   })
 

@@ -26,11 +26,14 @@ export function AntigravityBypassNotice({
   connectionId,
   info,
   turnRunning,
+  canRestart = true,
 }: {
   connectionId: string
   info: AntigravityBypassInfo | null | undefined
   /** A turn runs on the connection. */
   turnRunning: boolean
+  /** Whether this client may stop the turn (a viewer may not, as with Stop). */
+  canRestart?: boolean
 }) {
   const t = useTranslations("Folder.chat.antigravityBypass")
   const [requesting, setRequesting] = useState(false)
@@ -93,7 +96,7 @@ export function AntigravityBypassNotice({
         <ShieldCheck aria-hidden className="h-4 w-4 shrink-0" />
       )}
       <span className="min-w-40 flex-1 leading-snug">{text}</span>
-      {!restarting && (
+      {!restarting && canRestart && (
         <Button
           size="xs"
           variant="outline"

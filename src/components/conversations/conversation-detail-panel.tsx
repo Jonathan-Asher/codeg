@@ -3982,6 +3982,8 @@ const ConversationTabView = memo(function ConversationTabView({
         connectionId={conn.connectionId}
         info={agyBypassInfo}
         turnRunning={connStatus === "prompting"}
+        // Stopping the turn is the owner's, as with Stop.
+        canRestart={!conn.isViewer}
       />
     ) : null
   const antigravityBypassBanner =
