@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -1298,6 +1305,101 @@ describe("PlanUsagePage account pool management", () => {
       "primary",
       "backup",
     ])
+  })
+
+  /** A machine whose rows all mirror another machine's pool (`<name> ☁`),
+   *  placed in that pool's order: backup first, then primary. */
+  async function mountMirrored() {
+    manage.usagePoolManageInfo.mockImplementation(() =>
+      Promise.resolve({ available: true, reload: "idle" })
+    )
+    const mirrored = pool({
+      current_account: "backup ☁",
+      preferred_account: "backup ☁",
+    })
+    mirrored.accounts = mirrored.accounts.map((a) => ({
+      ...a,
+      name: `${a.name} ☁`,
+      linked: true,
+      owner: "Johnnysclawd",
+      preferred: a.name === "backup",
+      priority: a.name === "backup" ? 0 : a.name === "primary" ? 1 : null,
+    }))
+    getPlanUsage.mockResolvedValue(
+      report([claudeSnapshot()], { pool: mirrored })
+    )
+    await mount()
+    await screen.findByRole("button", { name: "Add account" })
+  }
+
+  it("lists another machine's accounts in its pool's order, says whose they are, and leaves sign-in, rename and remove to it", async () => {
+    await mountMirrored()
+    expect(
+      card("Claude Code").querySelector('[data-slot="pool-owner"]')
+    ).toHaveTextContent(
+      "These accounts belong to Johnnysclawd's pool: changing their order, pause or reserve here changes it there, for every machine that uses that pool."
+    )
+    expect(accountRow("backup ☁")).toHaveAttribute("data-position", "1")
+    expect(accountRow("primary ☁")).toHaveAttribute("data-position", "2")
+    expect(accountRow("spare ☁")).toHaveAttribute("data-position", "3")
+
+    const user = await openActions("primary ☁")
+    expect(
+      screen.getByText(
+        "This account belongs to Johnnysclawd's pool; change it there."
+      )
+    ).toBeInTheDocument()
+    for (const name of ["Sign in again", "Rename", "Remove"]) {
+      expect(screen.getByRole("menuitem", { name })).toHaveAttribute(
+        "data-disabled"
+      )
+    }
+    // Ordering goes on as before: the backend takes it to the owner.
+    await user.click(screen.getByRole("menuitem", { name: "Move to top" }))
+    expect(manage.usagePoolSetOrder).toHaveBeenLastCalledWith([
+      "primary ☁",
+      "backup ☁",
+      "spare ☁",
+    ])
+    // And so does pausing.
+    fireEvent.click(
+      within(accountRow("backup ☁")).getByRole("button", { name: "Pause" })
+    )
+    expect(manage.usagePoolSetEnabled).toHaveBeenCalledWith("backup ☁", false)
+  })
+
+  it("names the owner when a change can't reach its pool", async () => {
+    await mountMirrored()
+    manage.usagePoolSetOrder.mockRejectedValueOnce({
+      code: "network_error",
+      message: "Johnnysclawd isn't answering (English from the server).",
+      i18n_key: "pool.manage.error.ownerUnreachable",
+      i18n_params: { owner: "Johnnysclawd" },
+    })
+    const user = userEvent.setup()
+    await user.click(
+      within(accountRow("primary ☁")).getByRole("button", {
+        name: "Move primary ☁ up",
+      })
+    )
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "That didn't work: Johnnysclawd isn't answering, so the change can't reach the pool that holds these accounts. Try again once it's back."
+      )
+    )
+    // The order snaps back to the owner's.
+    expect(accountRow("backup ☁")).toHaveAttribute("data-position", "1")
+  })
+
+  it("shows no owner line where every account is the pool's own", async () => {
+    await mountManaged()
+    expect(
+      card("Claude Code").querySelector('[data-slot="pool-owner"]')
+    ).toBeNull()
+    await openActions("backup")
+    expect(
+      screen.getByRole("menuitem", { name: "Rename" })
+    ).not.toHaveAttribute("data-disabled")
   })
 
   it("pauses and resumes an account from its row", async () => {

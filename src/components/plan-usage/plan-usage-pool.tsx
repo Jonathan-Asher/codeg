@@ -167,6 +167,32 @@ export function PoolRoutingLine({
   )
 }
 
+/** Accounts another machine's pool holds (mirrored here as `<name> ☁`):
+ *  whose they are, and that changing them here changes them there. Nothing
+ *  when every account is this pool's own. */
+export function PoolOwnerLine({
+  pool,
+  className,
+}: {
+  pool: PlanUsagePool
+  className?: string
+}) {
+  const t = useTranslations("PlanUsage.pool")
+  const linked = pool.accounts.filter((a) => a.linked)
+  if (linked.length === 0) return null
+  const owners = [...new Set(linked.flatMap((a) => (a.owner ? [a.owner] : [])))]
+  return (
+    <p
+      data-slot="pool-owner"
+      className={cn("text-xs text-muted-foreground", className)}
+    >
+      {owners.length > 0
+        ? t("ownerLine", { owner: owners.join(", ") })
+        : t("ownerLineUnnamed")}
+    </p>
+  )
+}
+
 /** Every account held back, or the pool not answering. */
 export function PoolNotices({
   pool,

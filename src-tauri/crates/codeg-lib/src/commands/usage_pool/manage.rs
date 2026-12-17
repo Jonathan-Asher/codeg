@@ -33,6 +33,14 @@
 //! launchd job or a systemd unit (or `CODEG_MAXPOOL_SUPERVISED=1`); otherwise
 //! it says a restart is needed instead of stopping the pool.
 //!
+//! # Accounts another machine's pool holds
+//!
+//! A row this pool mirrors from a pool it links to (`<name> ☁`) is that
+//! pool's account: its order, pause, reserve, the preferred account and a
+//! recheck go to the codeg next to that pool, and signing it in, renaming,
+//! removing it or using its resets are refused with a line naming the owner
+//! ([`super::owner`]).
+//!
 //! # Secrets
 //!
 //! The pool's API key stays where `usage_pool` keeps it. Accounts are named
@@ -303,6 +311,11 @@ pub(crate) async fn login_start(
     reconnect: Option<String>,
 ) -> Result<PoolLoginStart, AppCommandError> {
     let pool = Maxpool::locate()?;
+    if let Some(existing) = &reconnect {
+        // `maxpool login --name "x ☁"` would add a new account of this
+        // pool's own under the mirrored row's name.
+        super::owner::refuse_if_linked(existing).await?;
+    }
     let name = match (reconnect, name) {
         (Some(existing), _) => Some(existing_account(&existing).await?),
         (None, Some(name)) if !name.trim().is_empty() => Some(valid_new_name(&name)?),
@@ -467,8 +480,8 @@ pub(crate) async fn login_cancel(handle: &str) {
 
 // ─── Renaming, switching, removing ─────────────────────────────────────
 
-/// How a change reaches the running pool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// How a change reaches the running pool, the quickest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PoolApply {
     /// The server picks it up on its next config read (within ~15 s).
@@ -487,6 +500,7 @@ pub struct PoolChange {
 
 pub(crate) async fn rename(name: &str, new_name: &str) -> Result<PoolChange, AppCommandError> {
     let pool = Maxpool::locate()?;
+    super::owner::refuse_if_linked(name).await?;
     let name = existing_account(name).await?;
     let new_name = valid_new_name(new_name)?;
     if new_name == name {
@@ -512,6 +526,7 @@ pub(crate) async fn rename(name: &str, new_name: &str) -> Result<PoolChange, App
 
 pub(crate) async fn remove(name: &str) -> Result<PoolChange, AppCommandError> {
     let pool = Maxpool::locate()?;
+    super::owner::refuse_if_linked(name).await?;
     let name = existing_account(name).await?;
     let run = pool.run(&["remove", &name]).await?;
     if !run.ok {
@@ -622,6 +637,14 @@ async fn config_update(
 }
 
 pub(crate) async fn set_enabled(name: &str, enabled: bool) -> Result<PoolChange, AppCommandError> {
+    if let Some((owner, remote)) = super::owner::owned(name).await? {
+        return owner
+            .change(
+                "usage_pool_set_enabled",
+                serde_json::json!({ "name": remote, "enabled": enabled }),
+            )
+            .await;
+    }
     let pool = Maxpool::locate()?;
     let name = existing_account(name).await?;
     set_enabled_with(&pool, &name, enabled).await?;
@@ -681,8 +704,34 @@ await update((config) => {
 /// Make `name` the account the pool sends new requests to first, or (`None`)
 /// go back to automatic balancing.
 pub(crate) async fn set_preferred(name: Option<&str>) -> Result<PoolChange, AppCommandError> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty());
+    match name {
+        Some(name) => {
+            if let Some((owner, remote)) = super::owner::owned(name).await? {
+                return owner
+                    .change(
+                        "usage_pool_set_preferred",
+                        serde_json::json!({ "name": remote }),
+                    )
+                    .await;
+            }
+        }
+        // A pool that is all one linked pool's accounts routes as that one.
+        None => {
+            let reading = super::refresh(Duration::from_secs(5)).await;
+            if let Some(group) = reading.as_ref().and_then(super::owner::mirrors_only) {
+                return super::owner::owner_of(&group)
+                    .await?
+                    .change(
+                        "usage_pool_set_preferred",
+                        serde_json::json!({ "name": null }),
+                    )
+                    .await;
+            }
+        }
+    }
     let pool = Maxpool::locate()?;
-    let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
+    let name = match name {
         Some(name) => {
             let reading = super::refresh(Duration::from_secs(5))
                 .await
@@ -793,8 +842,12 @@ await update((config) => {
 /// (`None` = back to automatic balancing). The head of the order applies
 /// within seconds; maxpool reads priorities only when its server starts, so
 /// the rest waits for the same restart a rename does.
+///
+/// Accounts mirrored from a linked pool are ordered in that pool: their part
+/// of the order goes to its codeg ([`super::owner`]), and this pool's own
+/// accounts keep theirs here. A pool that is all one linked pool's accounts
+/// clears that pool's order on `None`.
 pub(crate) async fn set_order(names: Option<Vec<String>>) -> Result<PoolChange, AppCommandError> {
-    let pool = Maxpool::locate()?;
     if let Some(names) = &names {
         let unique: std::collections::HashSet<&String> = names.iter().collect();
         if names.is_empty() || unique.len() != names.len() || names.len() > super::MAX_ACCOUNTS {
@@ -803,6 +856,35 @@ pub(crate) async fn set_order(names: Option<Vec<String>>) -> Result<PoolChange, 
             ));
         }
     }
+    let reading = super::refresh(Duration::from_secs(5)).await;
+    let (local, linked) = match (&names, &reading) {
+        (Some(names), Some(reading)) => {
+            let plan = super::owner::plan_order(reading, names);
+            (Some(plan.local), plan.linked)
+        }
+        (None, Some(reading)) => match super::owner::mirrors_only(reading) {
+            Some(group) => {
+                return super::owner::owner_of(&group).await?.set_order(None).await;
+            }
+            None => (None, Vec::new()),
+        },
+        (names, None) => (names.clone(), Vec::new()),
+    };
+    // The linked pools' parts first: one that can't be reached leaves this
+    // pool's own order as it was.
+    let mut applied = PoolApply::Live;
+    for (group, part) in &linked {
+        let change = super::owner::owner_of(group)
+            .await?
+            .set_order(Some(part.as_slice()))
+            .await?;
+        applied = applied.max(change.applied);
+    }
+    if !linked.is_empty() && local.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(PoolChange { applied });
+    }
+    let pool = Maxpool::locate()?;
+    let names = local;
     set_order_with(&pool, names.as_deref()).await?;
     tracing::info!(
         "[usage-pool] {} from codeg",
@@ -814,7 +896,7 @@ pub(crate) async fn set_order(names: Option<Vec<String>>) -> Result<PoolChange, 
     );
     refresh_after_sync();
     Ok(PoolChange {
-        applied: schedule_restart(pool).await,
+        applied: schedule_restart(pool).await.max(applied),
     })
 }
 
@@ -886,9 +968,17 @@ pub(crate) async fn set_reserve(
     percent: Option<f64>,
     mode: super::PoolReserveMode,
 ) -> Result<PoolChange, AppCommandError> {
+    let cap = percent.map(reserve_cap).transpose()?;
+    if let Some((owner, remote)) = super::owner::owned(name).await? {
+        return owner
+            .change(
+                "usage_pool_set_reserve",
+                serde_json::json!({ "name": remote, "percent": percent, "mode": mode }),
+            )
+            .await;
+    }
     let pool = Maxpool::locate()?;
     let name = existing_account(name).await?;
-    let cap = percent.map(reserve_cap).transpose()?;
     set_reserve_with(&pool, &name, cap, mode).await?;
     tracing::info!(
         "[usage-pool] {} a pool account's reserve from codeg",

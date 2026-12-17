@@ -52,10 +52,10 @@ describe("sign-in alert wording", () => {
     )
   })
 
-  it("says signed out when the check found it before any turn failed", () => {
+  it("says when the check found it signed out, not since when", () => {
     expect(signInAlertBodyKey(alert({ failed_turns: 0 }))).toBe("signedOut")
     expect(sentence(alert({ failed_turns: 0 }))).toBe(
-      "Claude can't sign in on box: signed out since 10:24. Sign in again."
+      "Claude can't sign in on box: found signed out at 10:24. Sign in again."
     )
   })
 
@@ -101,7 +101,7 @@ describe("sign-in notices", () => {
     expect(t(signInAlertTitleKey(notice))).toBe("Claude is signed out")
     expect(signInAlertBodyKey(notice)).toBe("signedOutIdle")
     expect(sentence(notice)).toBe(
-      "Claude has been signed out on box since 10:24. Nothing has failed yet: sign in before you use it there."
+      "Claude was found signed out on box at 10:24. Nothing has failed yet: sign in before you use it there."
     )
   })
 

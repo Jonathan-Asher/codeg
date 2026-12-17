@@ -88,6 +88,16 @@ pub async fn usage_pool_manage_info() -> Result<Json<PoolManageInfo>, AppCommand
     Ok(Json(manage::manage_info()))
 }
 
+/// This server's reading of its account pool, alone (`null` with no pool):
+/// what another codeg that mirrors this pool's accounts shows of their
+/// order (`usage_pool::owner`). Read-only.
+pub async fn usage_pool_reading(
+) -> Result<Json<Option<crate::commands::usage_pool::PlanUsagePool>>, AppCommandError> {
+    Ok(Json(
+        crate::commands::usage_pool::report_reading(false).await,
+    ))
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PoolLoginStartParams {

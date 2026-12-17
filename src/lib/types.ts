@@ -6604,8 +6604,17 @@ export interface PlanUsagePoolAccount {
   /** An API provider the pool also routes to (GLM, Kimi), not a Claude
    *  subscription: it can't be the preferred account. Absent = false. */
   provider?: boolean
+  /** Mirrored from another machine's pool this one links to (`<name> ☁`):
+   *  that pool holds it. Its order, pause, reserve and recheck are sent
+   *  there; sign-in, rename, remove and resets are done there. Absent =
+   *  false. */
+  linked?: boolean
+  /** Who holds a linked account: the saved codeg server next to its pool,
+   *  else the link's name. Absent for this pool's own accounts. */
+  owner?: string | null
   /** Its place in the pool's order as configured (lower serves first);
-   *  absent or null when the pool has no order. */
+   *  absent or null when the pool has no order. For a linked account, its
+   *  place in the order of the pool that holds it. */
   priority?: number | null
   /** The part of each window (5h and weekly) it keeps back, if any. */
   reserve?: PlanUsagePoolReserve | null

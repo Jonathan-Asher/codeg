@@ -1884,6 +1884,7 @@ mod tauri_app {
                 // Mirrored in `bin/codeg_server.rs`.
                 tauri::async_runtime::spawn(crate::commands::usage_pool::run_usage_pool(
                     crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                    app.state::<crate::db::AppDatabase>().conn.clone(),
                 ));
 
                 // Alert on critical sessions that sit idle or go silent, with

@@ -911,6 +911,7 @@ async fn async_main(
     // is configured, and push each reading (mirrors lib.rs setup).
     tokio::spawn(codeg_lib::commands::usage_pool::run_usage_pool(
         state.emitter.clone(),
+        state.db.conn.clone(),
     ));
 
     // Alert on critical sessions that sit idle or go silent (mirrors lib.rs

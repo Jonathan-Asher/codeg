@@ -2682,6 +2682,10 @@ pub fn build_router_with_srn(
             post(handlers::plan_usage::usage_pool_manage_info),
         )
         .route(
+            "/usage_pool_reading",
+            post(handlers::plan_usage::usage_pool_reading),
+        )
+        .route(
             "/usage_pool_login_start",
             post(handlers::plan_usage::usage_pool_login_start),
         )

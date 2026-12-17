@@ -197,7 +197,7 @@ describe("SignInAlerts notices", () => {
     const banner = screen.getByRole("status")
     expect(banner.getAttribute("data-sign-in-alert-severity")).toBe("notice")
     expect(banner.textContent).toMatch(
-      /Claude has been signed out on box since .*10.24.*\. Nothing has failed yet/
+      /Claude was found signed out on box at .*10.24.*\. Nothing has failed yet/
     )
     expect(screen.queryByRole("alert")).toBeNull()
     expect(
@@ -220,7 +220,7 @@ describe("SignInAlerts notices", () => {
     )
     const [title, body] = h.deliverSystemNotification.mock.calls[0]
     expect(title).toBe("Claude is signed out")
-    expect(body).toMatch(/^Claude has been signed out on box since/)
+    expect(body).toMatch(/^Claude was found signed out on box at /)
     expect(h.playCriticalAlertSound).not.toHaveBeenCalled()
   })
 

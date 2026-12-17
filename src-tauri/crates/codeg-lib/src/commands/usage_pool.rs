@@ -408,6 +408,9 @@ struct RawStatus {
     routing: Option<RawRouting>,
     #[serde(deserialize_with = "lenient_list")]
     accounts: Vec<RawAccount>,
+    /// The pools this one links to, and the accounts each holds ([`owner`]).
+    #[serde(deserialize_with = "lenient_list")]
+    pools: Vec<owner::RawLink>,
 }
 
 #[derive(Default, Deserialize)]
@@ -438,6 +441,9 @@ struct RawAccount {
     cap_utilization: Option<f64>,
     #[serde(deserialize_with = "lenient")]
     cap_mode: Option<String>,
+    /// A row mirrored from a pool this one links to ([`owner`]).
+    #[serde(deserialize_with = "lenient")]
+    remote: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -657,6 +663,15 @@ pub struct PoolAccount {
     /// subscription: the pool can't prefer it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub provider: bool,
+    /// Mirrored from another machine's pool this one links to: that pool
+    /// holds the account, and its order and settings are changed there
+    /// ([`owner`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub linked: bool,
+    /// Who holds a linked account: the saved codeg server next to its pool,
+    /// else the link's own name. `None` for this pool's own accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// The reserve the pool keeps on the account, if any. Only the gate
     /// below reads it.
     #[serde(skip)]
@@ -792,6 +807,10 @@ pub struct PlanUsagePool {
     /// unless asked to go ahead (seconds), when it says ([`resets`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_claim_guard_secs: Option<i64>,
+    /// The pools this one links to, for telling whose its mirrored rows are
+    /// ([`owner`]). Not sent to clients.
+    #[serde(skip)]
+    pub(crate) links: Vec<owner::Link>,
 }
 
 fn usage_window(
@@ -1105,7 +1124,15 @@ impl PoolAccount {
         now: i64,
     ) -> Option<Self> {
         let name = clean_label(raw.name)?;
-        let settings = configured.get(&name).cloned();
+        let linked = raw.remote.unwrap_or(false);
+        // A linked account's settings live with the pool that holds it: this
+        // pool's config says nothing of it, and its place in the order is the
+        // owner's ([`owner::attach`]).
+        let settings = if linked {
+            None
+        } else {
+            configured.get(&name).cloned()
+        };
         let quota = raw.quota.unwrap_or_default();
         let weekly = raw.weekly.unwrap_or_default();
         let observed_at = quota.last_probe_ok_at.max(quota.last_header_quota_at);
@@ -1165,6 +1192,8 @@ impl PoolAccount {
             refresh_failed: raw.refresh_dead.unwrap_or(false),
             observed_at,
             provider: raw.account_type.as_deref() == Some("provider"),
+            linked,
+            owner: None,
             reserve: PoolReserve::from_raw(raw.cap_utilization, raw.cap_mode.as_deref()),
             priority: settings.as_ref().and_then(|s| s.priority),
             reserve_setting: match &settings {
@@ -1274,6 +1303,7 @@ fn build_pool(raw: RawStatus, config: &PoolConfig, now: i64) -> PlanUsagePool {
         error_status: None,
         resets_supported: false,
         reset_claim_guard_secs: None,
+        links: owner::links_from(raw.pools),
     };
     if let Some(PoolLimit::Exhausted { resumes_at }) = pool_limit(&pool, now, None) {
         pool.exhausted = true;
@@ -1316,6 +1346,7 @@ impl PlanUsagePool {
             error_status: error.status,
             resets_supported: false,
             reset_claim_guard_secs: None,
+            links: Vec::new(),
         }
     }
 }
@@ -1456,6 +1487,11 @@ async fn next_reading(previous: Option<PlanUsagePool>, now: i64) -> Option<PlanU
                 );
                 resets::attach(&mut pool, read, previous.as_ref());
                 sources::attach(&mut pool, split, previous.as_ref());
+                // The order of the accounts another machine's pool holds is
+                // that pool's: laid over from what its codeg said last, and
+                // asked again off this path when due.
+                owner::attach(&mut pool);
+                owner::refresh_if_due(&pool);
                 Some(pool)
             }
             Err(error) => Some(match previous.filter(|p| !p.accounts.is_empty()) {
@@ -1506,6 +1542,23 @@ async fn refresh(min_age: Duration) -> Option<PlanUsagePool> {
     reading
 }
 
+/// Lay what is known of the linked pools' owners over the held reading again
+/// and send it to every client: an owner's order came in after the reading
+/// was taken ([`owner`]).
+fn reapply_owners() {
+    let reading = with_store(|store| {
+        let pool = store.reading.as_mut()?;
+        if !pool.accounts.iter().any(|a| a.linked) {
+            return None;
+        }
+        owner::attach(pool);
+        Some(pool.clone())
+    });
+    if let (Some(reading), Some(emitter)) = (reading, EMITTER.get()) {
+        publish(emitter, Some(&reading));
+    }
+}
+
 /// The pool for the plan-usage report: re-read when `force` (the screen's
 /// refresh), otherwise the held reading while it's recent.
 pub(crate) async fn report_reading(force: bool) -> Option<PlanUsagePool> {
@@ -1545,9 +1598,11 @@ fn log_state(reading: Option<&PlanUsagePool>) -> Option<Option<PoolError>> {
 
 /// Keep the pool's reading fresh while one is configured; each new reading
 /// goes to the clients ([`publish`]). Runs for the life of the app (desktop
-/// and server alike).
-pub async fn run_usage_pool(emitter: EventEmitter) {
+/// and server alike). `db` holds the saved remote servers, among which the
+/// owner of a linked pool's accounts is looked for ([`owner`]).
+pub async fn run_usage_pool(emitter: EventEmitter, db: sea_orm::DatabaseConnection) {
     let _ = EMITTER.set(emitter);
+    owner::set_database(db);
     with_store(|store| store.polled = true);
     let mut logged: Option<Option<PoolError>> = None;
     let mut exhausted = false;
@@ -1688,6 +1743,7 @@ pub(crate) fn resume_at_from(
 }
 
 pub(crate) mod manage;
+pub(crate) mod owner;
 pub(crate) mod records;
 pub mod resets;
 pub mod sources;

@@ -76,9 +76,14 @@
 //! something changes: another failed turn, or a notice turning critical.
 //! Another pool account is an alert of its own.
 //!
+//! A sign-out the check finds has no known start: the CLI doesn't say when
+//! it was signed out. Its alert says when codeg found it ("found signed out
+//! at 14:09"), never "signed out since".
+//!
 //! The alerts already announced are remembered in `app_metadata`
 //! ([`ANNOUNCED_KEY`]), so a restart resumes them, dismissed or not, with
-//! their reminders where they were, instead of announcing them again. The
+//! their reminders where they were and the time they began (or were found),
+//! instead of announcing them again. The
 //! CLI's are resumed once the first check finds it still signed out; a pool
 //! account's until the pool's next reading. The record of one goes once its
 //! trouble ends.
@@ -219,7 +224,8 @@ pub struct SignInAlert {
     /// This server's name (`instance_identity`).
     pub server: String,
     /// When the outage began: the first failed turn, or the check that found
-    /// it.
+    /// it (with no failed turn, the sign-out itself may be older: the wording
+    /// says "found signed out at", not "since").
     pub since: DateTime<Utc>,
     /// Claude turns that failed for the sign-in since then.
     pub failed_turns: u32,
@@ -943,7 +949,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "A pool account dropped out",
             failed_one: "Claude can't sign in on {server}: 1 turn failed since {time}. Sign in again.",
             failed_many: "Claude can't sign in on {server}: {count} turns failed since {time}. Sign in again.",
-            signed_out: "Claude can't sign in on {server}: signed out since {time}. Sign in again.",
+            signed_out: "Claude can't sign in on {server}: found signed out at {time}. Sign in again.",
             expiring: "Claude's sign-in on {server} expires around {date}. Renew it before then.",
             pool_account: "Pool account {account} on {server} dropped out: its sign-in failed. Sign it in again.",
         },
@@ -953,7 +959,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "账号池中有账号掉线",
             failed_one: "Claude 无法在 {server} 上登录：自 {time} 起已有 1 个回合失败。请重新登录。",
             failed_many: "Claude 无法在 {server} 上登录：自 {time} 起已有 {count} 个回合失败。请重新登录。",
-            signed_out: "Claude 无法在 {server} 上登录：自 {time} 起处于未登录状态。请重新登录。",
+            signed_out: "Claude 无法在 {server} 上登录：于 {time} 发现处于未登录状态。请重新登录。",
             expiring: "Claude 在 {server} 上的登录将于 {date} 前后过期。请在此之前续期。",
             pool_account: "{server} 上的账号池账号 {account} 已掉线：登录失败。请重新登录该账号。",
         },
@@ -963,7 +969,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "帳號池中有帳號離線",
             failed_one: "Claude 無法在 {server} 上登入：自 {time} 起已有 1 個回合失敗。請重新登入。",
             failed_many: "Claude 無法在 {server} 上登入：自 {time} 起已有 {count} 個回合失敗。請重新登入。",
-            signed_out: "Claude 無法在 {server} 上登入：自 {time} 起處於未登入狀態。請重新登入。",
+            signed_out: "Claude 無法在 {server} 上登入：於 {time} 發現處於未登入狀態。請重新登入。",
             expiring: "Claude 在 {server} 上的登入將於 {date} 前後過期。請在此之前續期。",
             pool_account: "{server} 上的帳號池帳號 {account} 已離線：登入失敗。請重新登入該帳號。",
         },
@@ -973,7 +979,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "アカウントプールのアカウントが離脱しました",
             failed_one: "{server} で Claude にサインインできません：{time} 以降、1 件のターンが失敗しました。もう一度サインインしてください。",
             failed_many: "{server} で Claude にサインインできません：{time} 以降、{count} 件のターンが失敗しました。もう一度サインインしてください。",
-            signed_out: "{server} で Claude にサインインできません：{time} からサインアウトしています。もう一度サインインしてください。",
+            signed_out: "{server} で Claude にサインインできません：{time} にサインアウト状態であることを確認しました。もう一度サインインしてください。",
             expiring: "{server} の Claude のサインインは {date} ごろに期限切れになります。それまでに更新してください。",
             pool_account: "{server} のプールアカウント {account} が離脱しました：サインインに失敗しています。もう一度サインインしてください。",
         },
@@ -983,7 +989,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "계정 풀의 계정이 이탈했습니다",
             failed_one: "{server}에서 Claude에 로그인할 수 없습니다: {time} 이후 턴 1개가 실패했습니다. 다시 로그인하세요.",
             failed_many: "{server}에서 Claude에 로그인할 수 없습니다: {time} 이후 턴 {count}개가 실패했습니다. 다시 로그인하세요.",
-            signed_out: "{server}에서 Claude에 로그인할 수 없습니다: {time}부터 로그아웃 상태입니다. 다시 로그인하세요.",
+            signed_out: "{server}에서 Claude에 로그인할 수 없습니다: {time}에 로그아웃 상태로 확인되었습니다. 다시 로그인하세요.",
             expiring: "{server}의 Claude 로그인이 {date}쯤 만료됩니다. 그 전에 갱신하세요.",
             pool_account: "{server}의 풀 계정 {account}이(가) 이탈했습니다: 로그인에 실패했습니다. 다시 로그인하세요.",
         },
@@ -993,7 +999,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "Una cuenta del grupo dejó de funcionar",
             failed_one: "Claude no puede iniciar sesión en {server}: 1 turno ha fallado desde {time}. Vuelve a iniciar sesión.",
             failed_many: "Claude no puede iniciar sesión en {server}: {count} turnos han fallado desde {time}. Vuelve a iniciar sesión.",
-            signed_out: "Claude no puede iniciar sesión en {server}: sin sesión desde {time}. Vuelve a iniciar sesión.",
+            signed_out: "Claude no puede iniciar sesión en {server}: sin sesión (detectado: {time}). Vuelve a iniciar sesión.",
             expiring: "La sesión de Claude en {server} caduca hacia el {date}. Renuévala antes.",
             pool_account: "La cuenta {account} del grupo de cuentas en {server} dejó de funcionar: falló su inicio de sesión. Vuelve a iniciar sesión con ella.",
         },
@@ -1003,7 +1009,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "Ein Pool-Konto ist ausgefallen",
             failed_one: "Claude kann sich auf {server} nicht anmelden: seit {time} ist 1 Runde fehlgeschlagen. Melde dich erneut an.",
             failed_many: "Claude kann sich auf {server} nicht anmelden: seit {time} sind {count} Runden fehlgeschlagen. Melde dich erneut an.",
-            signed_out: "Claude kann sich auf {server} nicht anmelden: seit {time} abgemeldet. Melde dich erneut an.",
+            signed_out: "Claude kann sich auf {server} nicht anmelden: abgemeldet vorgefunden ({time}). Melde dich erneut an.",
             expiring: "Claudes Anmeldung auf {server} läuft um den {date} ab. Erneuere sie vorher.",
             pool_account: "Das Pool-Konto {account} auf {server} ist ausgefallen: seine Anmeldung ist fehlgeschlagen. Melde es erneut an.",
         },
@@ -1013,7 +1019,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "Un compte du pool est hors service",
             failed_one: "Claude ne peut pas se connecter sur {server} : 1 tour a échoué depuis {time}. Reconnectez-vous.",
             failed_many: "Claude ne peut pas se connecter sur {server} : {count} tours ont échoué depuis {time}. Reconnectez-vous.",
-            signed_out: "Claude ne peut pas se connecter sur {server} : déconnecté depuis {time}. Reconnectez-vous.",
+            signed_out: "Claude ne peut pas se connecter sur {server} : déconnexion constatée ({time}). Reconnectez-vous.",
             expiring: "La connexion de Claude sur {server} expire vers le {date}. Renouvelez-la avant.",
             pool_account: "Le compte {account} du pool de comptes sur {server} est hors service : sa connexion a échoué. Reconnectez-le.",
         },
@@ -1023,7 +1029,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "Uma conta do pool parou de funcionar",
             failed_one: "O Claude não consegue entrar em {server}: 1 turno falhou desde {time}. Entre novamente.",
             failed_many: "O Claude não consegue entrar em {server}: {count} turnos falharam desde {time}. Entre novamente.",
-            signed_out: "O Claude não consegue entrar em {server}: sem login desde {time}. Entre novamente.",
+            signed_out: "O Claude não consegue entrar em {server}: encontrado sem login ({time}). Entre novamente.",
             expiring: "O login do Claude em {server} expira por volta de {date}. Renove antes disso.",
             pool_account: "A conta {account} do pool de contas em {server} parou de funcionar: o login dela falhou. Entre nela novamente.",
         },
@@ -1033,7 +1039,7 @@ fn templates(lang: Lang) -> Templates {
             title_pool: "توقف حساب في مجموعة الحسابات",
             failed_one: "يتعذر على Claude تسجيل الدخول على {server}: فشلت جولة واحدة منذ {time}. سجّل الدخول من جديد.",
             failed_many: "يتعذر على Claude تسجيل الدخول على {server}: فشلت {count} جولات منذ {time}. سجّل الدخول من جديد.",
-            signed_out: "يتعذر على Claude تسجيل الدخول على {server}: تم تسجيل الخروج منذ {time}. سجّل الدخول من جديد.",
+            signed_out: "يتعذر على Claude تسجيل الدخول على {server}: وُجد مسجَّل الخروج ({time}). سجّل الدخول من جديد.",
             expiring: "ينتهي تسجيل دخول Claude على {server} في حدود {date}. جدّده قبل ذلك.",
             pool_account: "توقف الحساب {account} في مجموعة الحسابات على {server}: فشل تسجيل دخوله. سجّل دخوله من جديد.",
         },
@@ -2549,7 +2555,10 @@ mod tests {
         let (_, one) = alert_text(Lang::En, &sample(SignInAlertKind::SignInFailed, 1), now);
         assert!(one.contains(": 1 turn failed since"), "{one}");
         let (_, out) = alert_text(Lang::En, &sample(SignInAlertKind::SignInFailed, 0), now);
-        assert!(out.contains("signed out since"), "{out}");
+        assert_eq!(
+            out,
+            format!("Claude can't sign in on box: found signed out at {time}. Sign in again.")
+        );
         let (_, pool) = alert_text(
             Lang::En,
             &sample(SignInAlertKind::PoolAccountFailed, 0),
@@ -2570,6 +2579,30 @@ mod tests {
         assert!(alert_text(Lang::En, &odd, now)
             .1
             .contains("account {server} on box"));
+    }
+
+    /// The CLI doesn't say when it was signed out: the alert says when the
+    /// check found it, and keeps that time across a restart.
+    #[test]
+    fn a_found_sign_out_says_when_it_was_found_even_after_a_restart() {
+        let (t0, w0) = (Instant::now(), Utc::now() - chrono::Duration::days(2));
+        let mut before = alarm();
+        let fired = before.health_checked(OUT, true, t0, w0);
+        assert_eq!(fired.len(), 1);
+        let record = before.record();
+        let (t1, w1) = (t0 + secs(3600), Utc::now());
+        let mut after = SignInAlarm::new("inst2", "box");
+        after.restore(record, t1, w1);
+        after.health_checked(OUT, true, t1 + secs(20), wall(w1, 20));
+        let shown = after.active();
+        assert_eq!(shown[0].since, w0, "the first finding, not the restart");
+        for lang in [Lang::En, Lang::De, Lang::Ja] {
+            let (_, body) = alert_text(lang, &shown[0], w1);
+            assert!(body.contains(&local_time(w0, w1)), "{body}");
+        }
+        let (_, body) = alert_text(Lang::En, &shown[0], w1);
+        assert!(body.contains(": found signed out at "), "{body}");
+        assert!(!body.contains("since"), "{body}");
     }
 
     #[test]

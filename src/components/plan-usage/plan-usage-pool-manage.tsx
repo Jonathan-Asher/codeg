@@ -39,6 +39,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
@@ -61,7 +62,11 @@ import {
   usagePoolSetOrder,
   usagePoolSetReserve,
 } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  toErrorMessage,
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
 import { moveInList, poolOrder } from "@/lib/plan-usage"
 import type {
   PlanUsagePool,
@@ -239,9 +244,12 @@ function PoolSignInDialog({
 }
 
 /** Run one change to the pool: a toast saying how it applies, the page read
- *  again, or the error. Resolves whether it went through. */
+ *  again, or the error. Resolves whether it went through. A change to an
+ *  account another machine's pool holds goes to that pool's codeg; the
+ *  backend names the owner when that fails. */
 function useRunChange(onChanged?: () => void) {
   const t = useTranslations("PlanUsage.pool.manage")
+  const tErrors = useTranslations("PlanUsage")
   const applyToast = useApplyToast()
   const [busy, setBusy] = useState(false)
   const run = useCallback(
@@ -256,13 +264,22 @@ function useRunChange(onChanged?: () => void) {
         onChanged?.()
         return true
       } catch (err) {
-        toast.error(t("failed", { message: toErrorMessage(err) }))
+        toast.error(
+          t("failed", {
+            // Keys under `PlanUsage` the backend names (an owner that
+            // doesn't answer, …); anything else reads as sent.
+            message: toLocalizedErrorMessage(
+              err,
+              tErrors as unknown as AppErrorTranslator
+            ),
+          })
+        )
         return false
       } finally {
         setBusy(false)
       }
     },
-    [applyToast, onChanged, t]
+    [applyToast, onChanged, t, tErrors]
   )
   return { busy, run }
 }
@@ -541,8 +558,21 @@ function PoolReserveDialog({
   )
 }
 
+/** "This account belongs to Johnnysclawd's pool; change it there." */
+export function useOwnedElsewhereText(
+  account: PlanUsagePoolAccount
+): string | null {
+  const t = useTranslations("PlanUsage.pool.manage")
+  if (!account.linked) return null
+  return account.owner
+    ? t("ownedElsewhere", { owner: account.owner })
+    : t("ownedElsewhereUnnamed")
+}
+
 /** Per-account actions: sign in again, rename, move to the top of the
- *  order, go back to automatic balancing, remove. */
+ *  order, go back to automatic balancing, remove. An account another
+ *  machine's pool holds is signed in, renamed and removed there: those
+ *  stay greyed out under a line saying where. */
 export function PoolAccountActions({
   account,
   onChanged,
@@ -564,6 +594,7 @@ export function PoolAccountActions({
   >(null)
   const { busy, run: runChange } = useRunChange(onChanged)
   const [newName, setNewName] = useState(account.name)
+  const elsewhere = useOwnedElsewhereText(account)
   const run = async (
     action: () => Promise<{ applied: PoolApply }>,
     done: string
@@ -597,8 +628,20 @@ export function PoolAccountActions({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {elsewhere && (
+            <>
+              <DropdownMenuLabel
+                data-slot="pool-owned-elsewhere"
+                className="max-w-64 text-[0.6875rem] leading-snug font-normal whitespace-normal text-muted-foreground"
+              >
+                {elsewhere}
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+            </>
+          )}
           <DropdownMenuItem
             data-slot="pool-action-reconnect"
+            disabled={elsewhere != null}
             onSelect={() => setDialog("reconnect")}
           >
             <RefreshCw className="size-3.5" aria-hidden="true" />
@@ -606,6 +649,7 @@ export function PoolAccountActions({
           </DropdownMenuItem>
           <DropdownMenuItem
             data-slot="pool-action-rename"
+            disabled={elsewhere != null}
             onSelect={() => {
               setNewName(account.name)
               setDialog("rename")
@@ -636,6 +680,7 @@ export function PoolAccountActions({
           <DropdownMenuItem
             data-slot="pool-action-remove"
             variant="destructive"
+            disabled={elsewhere != null}
             onSelect={() => setDialog("remove")}
           >
             <Trash2 className="size-3.5" aria-hidden="true" />

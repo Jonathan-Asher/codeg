@@ -924,6 +924,8 @@ pub async fn redeem_reset(
     if grant_id.as_deref().is_some_and(grant_id_is_bad) {
         return Err(AppCommandError::invalid_input("Unknown reset."));
     }
+    // A mirrored account's resets are its own pool's to use.
+    super::owner::refuse_if_linked(&name).await?;
     let config = pool_with_routes().await?;
     let outcome = redeem_with(&config, &name, grant_id.as_deref(), force).await?;
     tracing::info!("[usage-pool] a pool reset was used from codeg: {outcome:?} (force: {force})");
@@ -954,6 +956,17 @@ fn grant_id_is_bad(id: &str) -> bool {
 /// longer justifies is lifted. Never uses a reset.
 pub async fn recheck_account(name: &str) -> Result<PoolRecheckResult, AppCommandError> {
     let name = checked_name(name)?;
+    // A mirrored account is read by the pool that holds it.
+    if let Some((owner, remote)) = super::owner::owned(&name).await? {
+        let (read, lifted) = owner.recheck(&remote).await?;
+        let pool = super::refresh(Duration::ZERO).await;
+        return Ok(PoolRecheckResult {
+            account: name,
+            read,
+            lifted,
+            pool,
+        });
+    }
     let config = pool_with_routes().await?;
     let (read, lifted) = recheck_with(&config, &name).await?;
     let pool = super::refresh(Duration::ZERO).await;

@@ -65,6 +65,7 @@ import {
 import {
   PoolAccountList,
   PoolNotices,
+  PoolOwnerLine,
   PoolRoutingLine,
   PoolSummaryLine,
   UnansweredPoolNotice,
@@ -694,6 +695,7 @@ function PoolProviderCard({
       </header>
       <PoolSummaryLine pool={pool} now={now} className="mt-1.5" />
       <PoolRoutingLine pool={pool} className="mt-0.5" />
+      <PoolOwnerLine pool={pool} className="mt-0.5" />
       <div className="mt-3 space-y-2 empty:hidden">
         {managed && (
           <PoolResetRecommendations pool={pool} now={now} onChanged={managed} />
