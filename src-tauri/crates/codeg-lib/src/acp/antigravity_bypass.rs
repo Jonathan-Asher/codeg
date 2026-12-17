@@ -547,8 +547,9 @@ pub(crate) fn prepare_ask_guard_dir(gemini_home: &Path) -> std::io::Result<()> {
             // agy use another method than the handshake expects.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 match std::fs::remove_file(guard_cache.join(name)) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-                    _ => {}
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
                 }
             }
             Err(error) => return Err(error),
