@@ -1198,6 +1198,32 @@ pub(crate) fn subagent_launches(sessions_dir: &Path, session_id: &str) -> Vec<(S
         .collect()
 }
 
+/// Whether `session_id` has launched a sub-agent: a row of the CLI's
+/// `conversation_summaries.db` beside `sessions_dir` names it as its parent
+/// (agy writes the row when it creates the sub-agent). When that index cannot
+/// be read, its trajectory's launches ([`subagent_launches`]) decide.
+pub(crate) fn has_subagents(sessions_dir: &Path, session_id: &str) -> bool {
+    if !crate::parsers::is_safe_subagent_id(session_id) {
+        return false;
+    }
+    let indexed = sessions_dir
+        .parent()
+        .map(|cli| cli.join(SUMMARY_DB_NAME))
+        .and_then(|path| open_summary_db(&path))
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_summaries WHERE parent_conversation_id = ?1)",
+                [session_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .ok()
+        });
+    match indexed {
+        Some(found) => found,
+        None => !subagent_launches(sessions_dir, session_id).is_empty(),
+    }
+}
+
 /// Write a trajectory that launched `child` with call `call_id`, as agy 1.5.20
 /// records it — for the live path's tests, which cannot build a [`Step`].
 #[cfg(test)]
@@ -5858,5 +5884,47 @@ mod tests {
             vec![("call_invoke".to_string(), CHILD.to_string())]
         );
         assert!(subagent_launches(dir.path(), "../escape").is_empty());
+    }
+
+    /// The CLI's own index answers whether a session has sub-agents, as agy
+    /// 1.5.30 writes it (`parent_conversation_id` on the child's row); a tree
+    /// without the index falls back to the trajectory's launches.
+    #[test]
+    fn has_subagents_reads_the_index_and_falls_back_to_the_trajectory() {
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("antigravity-cli");
+        let conv = cli.join("conversations");
+        std::fs::create_dir_all(&conv).unwrap();
+        let conn = Connection::open(cli.join(SUMMARY_DB_NAME)).unwrap();
+        conn.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, \
+             parent_conversation_id TEXT NOT NULL DEFAULT '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?1, ''), (?2, ?1), ('lonely', '')",
+            [PARENT, CHILD],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(has_subagents(&conv, PARENT));
+        assert!(!has_subagents(&conv, CHILD), "a sub-agent of none of its own");
+        assert!(!has_subagents(&conv, "lonely"));
+        assert!(!has_subagents(&conv, "../escape"));
+
+        // No index beside the trajectories: the launches recorded in them.
+        let bare = tempfile::tempdir().unwrap();
+        let call = invoke_call();
+        write_steps(
+            bare.path(),
+            PARENT,
+            &[
+                planner(1, "", vec![call.clone()]),
+                generic_step(2, &call, "Created", Some(launched(CHILD))),
+            ],
+        );
+        assert!(has_subagents(bare.path(), PARENT));
+        assert!(!has_subagents(bare.path(), "lonely"));
     }
 }

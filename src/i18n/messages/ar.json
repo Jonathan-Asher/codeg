@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "اتباع وضع الجلسة (افتراضي)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
       "permissionModeDefaultHint": "يشغّل `agy acp` بشكل اعتيادي بحيث يتحكم محدد وضع الجلسة (default / accept-edits / auto / plan) وقواعد الأذونات لديك في الموافقات.",
-      "permissionModeTurboHint": "يشغّل `agy acp --dangerously-skip-permissions`: يوافق تلقائيًا على جميع طلبات أذونات الأدوات دون مطالبة (تبقى قواعد deny الصريحة وقائمة الحظر للنظام سارية). يسري على الجلسات الجديدة.",
+      "permissionModeTurboHint": "يشغّل `agy acp --dangerously-skip-permissions`: يوافق تلقائيًا على جميع طلبات أذونات الأدوات دون مطالبة (تبقى قواعد deny الصريحة وقائمة الحظر للنظام سارية). الوكلاء الفرعيون الذين بدأتهم المحادثة قبل ذلك ما زالوا يطلبون الإذن، ويوافق codeg عليها نيابةً عنك. يسري على الجلسات الجديدة.",
       "sandboxLabel": "بيئة معزولة للطرفية",
       "sandboxHint": "يشغّل `agy acp --sandbox`: تُنفَّذ أوامر الطرفية التي يشغّلها الوكيل ضمن قيود البيئة المعزولة في CLI. يسري على الجلسات الجديدة.",
       "telemetryTitle": "تعطيل القياس عن بُعد",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "ضبط {agent} {option} على {actual} بدلاً من {requested}",
         "noticeTitle": "{agent}: {title}",
+        "antigravityBypassCancelled": "أُلغي تجاوز الأذونات",
+        "antigravityBypassCancelledDescription": "اخترت وضعًا آخر قبل إعادة تشغيل الوكيل، لذا سيواصل طلب الأذونات كما كان.",
         "openSession": "فتح هذه الجلسة",
         "sessionUnavailable": "لم تعد هذه الجلسة متاحة",
         "pluginLoadFailedTitle": "تعذّر على {agent} تحميل {count} من الإضافات"
@@ -5495,6 +5497,19 @@
         "keep": "الإبقاء على {actual}",
         "stillFailing": "لا يزال يتعذّر التبديل إلى {wanted}. أعد المحاولة بعد قليل.",
         "unavailable": "لم تعد هذه الجلسة متصلة."
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "يبدأ تجاوز الأذونات عند انتهاء هذه الدورة: يجب إعادة تشغيل الوكيل لتفعيله. حتى ذلك الحين يوافق codeg على طلبات الأذونات في هذه المحادثة.",
+        "leavingAfterTurn": "يبقى تجاوز الأذونات مفعّلًا حتى تنتهي هذه الدورة: يجب إعادة تشغيل الوكيل للخروج منه.",
+        "restartingInto": "جارٍ إعادة تشغيل الوكيل مع تجاوز الأذونات…",
+        "restartingOut": "جارٍ إعادة تشغيل الوكيل دون تجاوز الأذونات…",
+        "restartNow": "أعد التشغيل الآن",
+        "restartNowHint": "يوقف هذه الدورة ويعيد تشغيل الوكيل ثم يواصل المحادثة",
+        "restartFailed": "تعذّرت إعادة تشغيل الوكيل",
+        "askGuard": "الوكلاء الفرعيون الذين بدأوا أثناء تجاوز الأذونات سيظلون يتخطّون طلبات الإذن، لذلك تسأل هذه المحادثة قبل كل أمر وتعديل واستدعاء ويب وMCP.",
+        "dismiss": "إغلاق",
+        "afterTurnMarker": "بعد هذه الدورة",
+        "restartingMarker": "جارٍ إعادة التشغيل"
       },
       "sessionBusy": {
         "codex": "مفتوحة في تطبيق ChatGPT (أو عميل Codex آخر): أغلقها هناك. سيتصل codeg بها فور أن تصبح متاحة.",

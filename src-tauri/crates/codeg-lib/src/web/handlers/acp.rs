@@ -709,6 +709,25 @@ pub async fn acp_resolve_config_restore(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpAntigravityBypassRestartNowParams {
+    pub connection_id: String,
+}
+
+/// See `commands::acp::acp_antigravity_bypass_restart_now`.
+pub async fn acp_antigravity_bypass_restart_now(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpAntigravityBypassRestartNowParams>,
+) -> Result<Json<bool>, AppCommandError> {
+    let waiting = state
+        .connection_manager
+        .antigravity_bypass_restart_now(&state.db, &params.connection_id)
+        .await
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(waiting))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpGoalControlParams {
     pub connection_id: String,
     pub action: crate::acp::connection::GoalControlAction,

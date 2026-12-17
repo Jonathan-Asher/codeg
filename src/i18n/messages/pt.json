@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "Seguir modo da sessão (padrão)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
       "permissionModeDefaultHint": "Inicia `agy acp` normalmente para que o seletor de modo de sessão (default, accept-edits, auto, plan) e suas regras de permissão controlem as aprovações.",
-      "permissionModeTurboHint": "Inicia `agy acp --dangerously-skip-permissions`: aprova automaticamente todas as solicitações de permissão de ferramentas sem perguntar (regras deny explícitas e a lista de bloqueio do sistema continuam válidas). Vale para novas sessões.",
+      "permissionModeTurboHint": "Inicia `agy acp --dangerously-skip-permissions`: aprova automaticamente todas as solicitações de permissão de ferramentas sem perguntar (regras deny explícitas e a lista de bloqueio do sistema continuam válidas). Subagentes que um chat iniciou antes ainda perguntam; o codeg permite por você. Vale para novas sessões.",
       "sandboxLabel": "Sandbox do terminal",
       "sandboxHint": "Inicia `agy acp --sandbox`: os comandos de terminal do agente são executados com as restrições de sandbox da CLI. Vale para novas sessões.",
       "telemetryTitle": "Desativar telemetria",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "O {agent} definiu {option} como {actual} em vez de {requested}",
         "noticeTitle": "{agent}: {title}",
+        "antigravityBypassCancelled": "Ignorar permissões cancelado",
+        "antigravityBypassCancelledDescription": "Você escolheu outro modo antes de o agente reiniciar, então ele continua perguntando como antes.",
         "openSession": "Abrir esta sessão",
         "sessionUnavailable": "Essa sessão não está mais disponível",
         "pluginLoadFailedTitle": "{agent} não conseguiu carregar {count, plural, one {# plugin} other {# plugins}}"
@@ -5495,6 +5497,19 @@
         "keep": "Manter {actual}",
         "stillFailing": "Ainda não foi possível mudar para {wanted}. Tente novamente em instantes.",
         "unavailable": "Esta sessão não está mais conectada."
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "Ignorar permissões começa quando este turno terminar: o agente precisa reiniciar para isso. Até lá, o codeg permite as solicitações de permissão deste chat.",
+        "leavingAfterTurn": "Ignorar permissões continua ativo até este turno terminar: o agente precisa reiniciar para sair.",
+        "restartingInto": "Reiniciando o agente com Ignorar permissões…",
+        "restartingOut": "Reiniciando o agente sem Ignorar permissões…",
+        "restartNow": "Reiniciar agora",
+        "restartNowHint": "Interrompe este turno, reinicia o agente e continua o chat",
+        "restartFailed": "Não foi possível reiniciar o agente",
+        "askGuard": "Subagentes iniciados com Ignorar permissões continuariam pulando as confirmações, então este chat pergunta antes de cada comando, edição e chamada web ou MCP.",
+        "dismiss": "Dispensar",
+        "afterTurnMarker": "após este turno",
+        "restartingMarker": "reiniciando"
       },
       "sessionBusy": {
         "codex": "Aberta no app do ChatGPT (ou em outro cliente do Codex): feche-a lá. O codeg se conecta assim que ela estiver livre.",

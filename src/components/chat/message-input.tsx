@@ -112,6 +112,7 @@ import {
 import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
 import { SessionSettingsPicker } from "@/components/chat/session-settings-picker"
+import { markPendingMode } from "@/lib/antigravity-bypass"
 import {
   buildSessionSettings,
   type SessionSettingTarget,
@@ -249,6 +250,12 @@ interface MessageInputProps {
   onCancel?: () => void
   modes?: SessionModeInfo[]
   configOptions?: SessionConfigOptionInfo[]
+  /**
+   * Appended to the Mode selector's current row, which the agent does not run
+   * yet: Google Antigravity's Bypass permissions switch that waits for the
+   * agent's restart ("after this turn", see `lib/antigravity-bypass`).
+   */
+  modePendingNote?: string | null
   modeLoading?: boolean
   configOptionsLoading?: boolean
   /**
@@ -510,6 +517,7 @@ export function MessageInput({
   onCancel,
   modes,
   configOptions,
+  modePendingNote = null,
   modeLoading = false,
   configOptionsLoading = false,
   selectorsAwaitConnection = false,
@@ -1197,8 +1205,12 @@ export function MessageInput({
     [modes, vocabulary]
   )
   const availableConfigOptions = useMemo(
-    () => vocabulary.configOptions(configOptions ?? []),
-    [configOptions, vocabulary]
+    () =>
+      markPendingMode(
+        vocabulary.configOptions(configOptions ?? []),
+        modePendingNote
+      ),
+    [configOptions, vocabulary, modePendingNote]
   )
   const hasConfigOptions = availableConfigOptions.length > 0
   const hasModes = availableModes.length > 0

@@ -352,17 +352,50 @@ pub(crate) fn antigravity_knob_args(runtime_env: &BTreeMap<String, String>) -> V
 
 /// Everything an Antigravity launch appends after `acp`, in one place so a
 /// managed copy and a system install cannot drift apart: the panel's knobs
-/// ([`antigravity_knob_args`]) and the `--gemini-dir` that carries a relocated
-/// tree (see [`antigravity_gemini_dir_arg`]; the CLI rejects `GEMINI_HOME`).
+/// ([`antigravity_knob_args`]), the `--gemini-dir` that carries a relocated
+/// tree (see [`antigravity_gemini_dir_arg`]; the CLI rejects `GEMINI_HOME`),
+/// and the ask guard's settings folder ([`antigravity_ask_guard_args`]).
 ///
-/// Both distribution branches call this. `--gemini-dir` is a flag of the `acp`
-/// subcommand in the release codeg pins (1.5.20), same as the knobs, so the
-/// order it is appended in does not matter to the CLI.
+/// Both distribution branches call this. `--gemini-dir` and `--cli_dir_name`
+/// are flags of the `acp` subcommand in the release codeg pins (1.5.30), same
+/// as the knobs, so the order they are appended in does not matter to the CLI.
 fn antigravity_launch_args(cmd_args: &mut Vec<String>, runtime_env: &BTreeMap<String, String>) {
     cmd_args.extend(antigravity_knob_args(runtime_env));
     if let Some(dir) = antigravity_gemini_dir_arg(runtime_env) {
         cmd_args.push("--gemini-dir".to_string());
         cmd_args.push(dir);
+    }
+    cmd_args.extend(antigravity_ask_guard_args(runtime_env));
+}
+
+/// `--cli_dir_name <guard folder>` for a launch marked with the ask guard (see
+/// `acp::antigravity_bypass`), after writing the folder's settings for it;
+/// nothing for any other launch. A folder that cannot be written launches
+/// without the guard — the way every launch ran before it existed — and says
+/// so in the log.
+fn antigravity_ask_guard_args(runtime_env: &BTreeMap<String, String>) -> Vec<String> {
+    use crate::acp::antigravity_bypass::{
+        ask_guard_for_launch, prepare_ask_guard_dir, ASK_GUARD_CLI_DIR,
+    };
+    if !ask_guard_for_launch(runtime_env) {
+        return Vec::new();
+    }
+    let Some(gemini_home) = resolve_antigravity_launch_gemini_home(runtime_env) else {
+        tracing::warn!(
+            "[ACP] Google Antigravity: no Gemini home for the ask guard; launching without it"
+        );
+        return Vec::new();
+    };
+    match prepare_ask_guard_dir(&gemini_home) {
+        Ok(()) => vec!["--cli_dir_name".to_string(), ASK_GUARD_CLI_DIR.to_string()],
+        Err(error) => {
+            tracing::warn!(
+                "[ACP] Google Antigravity: could not write the ask guard's settings under {} \
+                 ({error}); launching without it",
+                gemini_home.display()
+            );
+            Vec::new()
+        }
     }
 }
 
@@ -3787,8 +3820,50 @@ async fn prepare_auth_restart(
 /// `acp::antigravity_bypass`).
 struct AntigravityBypassRestart {
     skip: bool,
+    /// The relaunch reads the ask guard's settings (see
+    /// `acp::antigravity_bypass`).
+    ask_guard: bool,
     session_id: String,
     config_values: BTreeMap<String, String>,
+}
+
+/// Whether a Google Antigravity launch with this environment gets the ask
+/// guard (see `acp::antigravity_bypass::wants_ask_guard`): it runs without
+/// the bypass, a turn of the conversation `ran` under it, and the session it
+/// resumes has sub-agents. A new session has none.
+async fn antigravity_launch_wants_ask_guard(
+    runtime_env: &BTreeMap<String, String>,
+    session_id: Option<&str>,
+    ran: bool,
+) -> bool {
+    let skip = crate::acp::antigravity_bypass::skip_permissions_for_launch(runtime_env);
+    let Some(session_id) = session_id.map(str::to_string) else {
+        return false;
+    };
+    let sessions_dir = crate::parsers::antigravity::resolve_antigravity_sessions_dir_for_env(
+        &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
+    );
+    antigravity_wants_ask_guard(sessions_dir, session_id, skip, ran).await
+}
+
+/// [`antigravity_launch_wants_ask_guard`] with the sessions directory known.
+/// A read that fails counts as having sub-agents: the guard costs prompts,
+/// its absence a sub-agent that acts unasked.
+async fn antigravity_wants_ask_guard(
+    sessions_dir: PathBuf,
+    session_id: String,
+    skip: bool,
+    ran: bool,
+) -> bool {
+    if skip || !ran {
+        return false;
+    }
+    let has_subagents = tokio::task::spawn_blocking(move || {
+        crate::parsers::antigravity::has_subagents(&sessions_dir, &session_id)
+    })
+    .await
+    .unwrap_or(true);
+    crate::acp::antigravity_bypass::wants_ask_guard(skip, ran, || has_subagents)
 }
 
 /// How long an in-place restart waits for the stopped process to exit.
@@ -3841,15 +3916,28 @@ async fn prepare_antigravity_bypass_restart(
         tracing::info!("[ACP] conn={conn_id} closed before its Bypass permissions switch could run");
         return None;
     }
-    let s = state.read().await;
-    let session_id = s.external_id.clone()?;
-    let current = s
-        .config_options
-        .as_deref()
-        .map(current_config_option_values)
-        .unwrap_or_default();
+    let (session_id, current, ran, sessions_dir) = {
+        let s = state.read().await;
+        let session_id = s.external_id.clone()?;
+        let current = s
+            .config_options
+            .as_deref()
+            .map(current_config_option_values)
+            .unwrap_or_default();
+        (
+            session_id,
+            current,
+            s.antigravity_bypass.ran,
+            s.antigravity_sessions_dir.clone(),
+        )
+    };
+    let ask_guard = match sessions_dir {
+        Some(dir) => antigravity_wants_ask_guard(dir, session_id.clone(), switch.skip, ran).await,
+        None => false,
+    };
     Some(AntigravityBypassRestart {
         skip: switch.skip,
+        ask_guard,
         session_id,
         config_values: crate::acp::antigravity_bypass::restart_values(current, &switch),
     })
@@ -3941,15 +4029,24 @@ pub async fn spawn_agent_connection(
     let mut runtime_env = runtime_env;
     let mut preferred_mode_id = preferred_mode_id;
     let mut preferred_config_values = preferred_config_values;
-    let antigravity_bypass_pick = if agent_type == AgentType::Antigravity {
-        let pick = crate::acp::antigravity_bypass::take_launch_pick(
+    // A launch without it after a turn ran under it gets the ask guard when
+    // the conversation has sub-agents, which may still skip their prompts.
+    let antigravity_launch_record = if agent_type == AgentType::Antigravity {
+        let record = crate::acp::antigravity_bypass::take_launch_record(
             &mut preferred_mode_id,
             &mut preferred_config_values,
         );
-        crate::acp::antigravity_bypass::stamp_launch(&mut runtime_env, pick);
-        pick
+        crate::acp::antigravity_bypass::stamp_launch(&mut runtime_env, record.pick);
+        let guard = antigravity_launch_wants_ask_guard(
+            &runtime_env,
+            session_id.as_deref(),
+            record.ran,
+        )
+        .await;
+        crate::acp::antigravity_bypass::stamp_ask_guard(&mut runtime_env, guard);
+        record
     } else {
-        None
+        Default::default()
     };
     // Use the same cwd for launch settings, the subprocess and session/new.
     let launch_cwd = resolve_working_dir(working_dir.as_deref());
@@ -4013,7 +4110,7 @@ pub async fn spawn_agent_connection(
         );
         initial_state.antigravity_bypass = crate::acp::antigravity_bypass::SessionBypass::at_launch(
             &runtime_env,
-            antigravity_bypass_pick,
+            antigravity_launch_record,
         );
     }
     // A `codeg-cli` run's root: marked before anything can look, the codeg-mcp
@@ -4059,6 +4156,12 @@ pub async fn spawn_agent_connection(
         },
     )
     .await;
+    // A launch with Google Antigravity's ask guard says so from the start.
+    if agent_type == AgentType::Antigravity
+        && session_state.read().await.antigravity_bypass.info().is_some()
+    {
+        emit_antigravity_bypass_state(&session_state, &emitter, false).await;
+    }
 
     // Align ~/.hermes/.env's base-URL var with config.yaml's model.base_url so
     // Hermes' auxiliary tasks (title generation, compression, …) resolve the
@@ -4337,6 +4440,10 @@ pub async fn spawn_agent_connection(
                         &mut restart_runtime_env,
                         Some(bypass.skip),
                     );
+                    crate::acp::antigravity_bypass::stamp_ask_guard(
+                        &mut restart_runtime_env,
+                        bypass.ask_guard,
+                    );
                 }
             }
             match build_connection_agent(
@@ -4370,16 +4477,23 @@ pub async fn spawn_agent_connection(
                         InPlaceRestart::AntigravityBypass(restart) => {
                             tracing::info!(
                                 "[ACP] restarting the Google Antigravity agent for conn={conn_id} session={} {} \
-                                 --dangerously-skip-permissions (Bypass permissions {})",
+                                 --dangerously-skip-permissions (Bypass permissions {}){}",
                                 restart.session_id,
                                 if restart.skip { "with" } else { "without" },
                                 if restart.skip { "picked" } else { "left" },
+                                if restart.ask_guard {
+                                    ", asking before what its sub-agents do"
+                                } else {
+                                    ""
+                                },
                             );
                             state_clone
                                 .write()
                                 .await
                                 .antigravity_bypass
                                 .relaunched(&restart_runtime_env);
+                            emit_antigravity_bypass_state(&state_clone, &emitter_clone, false)
+                                .await;
                             session_id = Some(restart.session_id);
                             preferred_mode_id = None;
                             preferred_config_values = restart.config_values;
@@ -4863,6 +4977,25 @@ impl<R: PermissionResponder> PermissionQueue<R> {
     /// The tool calls the parked cards ask about: the one on screen first,
     /// then the waiting ones in order, each once. A card that names no tool
     /// call adds nothing.
+    /// Each card's `allow_once` option, in screen order (cards without one
+    /// left out): what a switch into Google Antigravity's Bypass permissions
+    /// answers the cards already waiting with.
+    fn allow_once_answers(&self) -> Vec<(String, String)> {
+        self.showing
+            .iter()
+            .chain(self.waiting.iter().map(|card| &card.request_id))
+            .filter_map(|request_id| {
+                let option = self
+                    .responders
+                    .get(request_id)?
+                    .options
+                    .iter()
+                    .find(|option| option.kind == "allow_once")?;
+                Some((request_id.clone(), option.option_id.clone()))
+            })
+            .collect()
+    }
+
     fn parked_tool_call_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
         for request_id in self
@@ -10854,6 +10987,19 @@ async fn run_connection(
                         Ok(()) => return Ok(()),
                         Err(responder) => responder,
                     };
+                    // Google Antigravity's Bypass permissions, where agy's own
+                    // flag does not reach (see `acp::antigravity_bypass`).
+                    let responder = match try_auto_allow_antigravity_bypass(
+                        agent_type,
+                        &state_inner,
+                        &req,
+                        responder,
+                    )
+                    .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(responder) => responder,
+                    };
                     // A planning Claude Code session that was in Auto or Bypass
                     // before planning: answer what the terminal would not ask.
                     let responder = match try_auto_approve_while_planning(
@@ -14458,8 +14604,16 @@ async fn take_antigravity_bypass_pick(
     let outcome = state.write().await.antigravity_bypass.pick(value);
     let answer = match outcome {
         PickOutcome::Forward => {
-            // A switch this pick called off still shows on the selector until
-            // the agent's answer re-emits it.
+            return None;
+        }
+        PickOutcome::Cancelled => {
+            // The selector moves to the pick once the agent answers it; the
+            // switch it called off is said once, so it is not lost silently.
+            tracing::info!(
+                "[ACP] Google Antigravity Mode '{value}': the Bypass permissions switch that waited \
+                 for the running turn is called off"
+            );
+            emit_antigravity_bypass_state(state, emitter, true).await;
             return None;
         }
         PickOutcome::Holds => SetterOutcome::Confirmed {
@@ -14490,7 +14644,131 @@ async fn take_antigravity_bypass_pick(
         Some(AcpEvent::SessionConfigOptions { config_options })
     })
     .await;
+    emit_antigravity_bypass_state(state, emitter, false).await;
     Some(answer)
+}
+
+/// Tell clients Google Antigravity's Bypass permissions state (see
+/// `AcpEvent::AntigravityBypass`): a switch waiting for the restart, the ask
+/// guard, and — `cancelled` — that a pick just called a waiting switch off.
+pub(crate) async fn emit_antigravity_bypass_state(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    cancelled: bool,
+) {
+    let info = {
+        let s = state.read().await;
+        if s.agent_type != AgentType::Antigravity {
+            return;
+        }
+        s.antigravity_bypass.info()
+    };
+    emit_with_state(
+        state,
+        emitter,
+        AcpEvent::AntigravityBypass {
+            state: info,
+            cancelled,
+        },
+    )
+    .await;
+}
+
+/// Answer a Google Antigravity permission prompt that Bypass permissions
+/// should have covered (see `acp::antigravity_bypass::AutoAllow`): while a
+/// switch into it waits for the running turn, and in it, a prompt of a
+/// sub-agent made before it. `allow_once` only — `allow_always` would write a
+/// rule into the user's own settings. `Err(responder)` hands every other
+/// request back for its card. (`result_large_err`: see
+/// `try_auto_allow_codeg_ask`.)
+#[allow(clippy::result_large_err)]
+async fn try_auto_allow_antigravity_bypass(
+    agent_type: AgentType,
+    state: &Arc<RwLock<SessionState>>,
+    req: &RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+) -> Result<(), Responder<RequestPermissionResponse>> {
+    if agent_type != AgentType::Antigravity {
+        return Err(responder);
+    }
+    let decision = antigravity_bypass_auto_allow_option(
+        agent_type,
+        &state.read().await.antigravity_bypass,
+        req,
+    );
+    let Some((option_id, reason)) = decision else {
+        return Err(responder);
+    };
+    let scope = permission_log_scope(state).await;
+    tracing::info!(
+        "[ACP] Google Antigravity: allowed a permission request {scope} ({})",
+        reason.describe()
+    );
+    let _ = responder.respond(RequestPermissionResponse::new(
+        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
+    ));
+    Ok(())
+}
+
+/// Answer the permission cards already waiting on a Google Antigravity
+/// connection once a switch into Bypass permissions is picked during the turn
+/// they hold up: the pick says yes to what they ask, as it does to every
+/// later prompt until the restart (see [`try_auto_allow_antigravity_bypass`]).
+/// `allow_once` only; a card without one stays. Answered as the user, whose
+/// pick it is.
+async fn allow_waiting_for_antigravity_bypass(
+    perms: &PendingPermissions,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+) {
+    let entering = {
+        let s = state.read().await;
+        s.agent_type == AgentType::Antigravity
+            && s.antigravity_bypass.auto_allow(false)
+                == Some(crate::acp::antigravity_bypass::AutoAllow::PendingBypass)
+    };
+    if !entering {
+        return;
+    }
+    let answers = perms.lock().await.allow_once_answers();
+    if !answers.is_empty() {
+        tracing::info!(
+            "[ACP] Google Antigravity: Bypass permissions picked; allowing the {} waiting \
+             permission request(s)",
+            answers.len()
+        );
+    }
+    for (request_id, option_id) in answers {
+        resolve_permission(
+            perms,
+            state,
+            emitter,
+            request_id,
+            option_id,
+            PermissionAnswerOrigin::User,
+        )
+        .await;
+    }
+}
+
+/// The option [`try_auto_allow_antigravity_bypass`] answers `req` with, and
+/// why: the request's `allow_once`, when the connection's bypass state says
+/// codeg answers it (a request for a sub-agent's call names the sub-agent's
+/// conversation in its tool call id, see `antigravity_child_conversation`).
+fn antigravity_bypass_auto_allow_option(
+    agent_type: AgentType,
+    bypass: &crate::acp::antigravity_bypass::SessionBypass,
+    req: &RequestPermissionRequest,
+) -> Option<(String, crate::acp::antigravity_bypass::AutoAllow)> {
+    let tool_call_id = req.tool_call.tool_call_id.to_string();
+    let from_subagent = antigravity_child_conversation(agent_type, &tool_call_id).is_some();
+    let reason = bypass.auto_allow(from_subagent)?;
+    let option_id = req
+        .options
+        .iter()
+        .find(|opt| opt.kind == PermissionOptionKind::AllowOnce)
+        .map(|opt| opt.option_id.to_string())?;
+    Some((option_id, reason))
 }
 
 /// Whether the conversation loop has to end for an Antigravity Bypass
@@ -20229,6 +20507,10 @@ async fn run_conversation_loop(
                                     .await
                                     {
                                         send_setter_reply(reply, Ok(outcome));
+                                        allow_waiting_for_antigravity_bypass(
+                                            perms, state, emitter,
+                                        )
+                                        .await;
                                         continue;
                                     }
                                     let req = SetSessionModeRequest::new(sid.clone(), mode_id.clone());
@@ -20283,6 +20565,10 @@ async fn run_conversation_loop(
                                     .await
                                     {
                                         send_setter_reply(reply, Ok(outcome));
+                                        allow_waiting_for_antigravity_bypass(
+                                            perms, state, emitter,
+                                        )
+                                        .await;
                                         continue;
                                     }
                                     let set_result = set_config_option_for_agent(
@@ -33978,6 +34264,46 @@ mod tests {
         assert_eq!(q.waiting_len(), 2);
         assert_eq!(q.showing.as_deref(), Some("a"));
         assert!(log.lock().unwrap().is_empty(), "nothing settled yet");
+    }
+
+    /// A switch into Google Antigravity's Bypass permissions answers the cards
+    /// already waiting with each one's `allow_once`, screen order first; a
+    /// card offering none is left for the user.
+    #[test]
+    fn permission_queue_lists_each_cards_allow_once() {
+        let (mut q, log) = stub_queue();
+        let option = |id: &str, kind: &str| PermissionOptionInfo {
+            option_id: id.to_string(),
+            name: id.to_string(),
+            kind: kind.to_string(),
+            meta: None,
+        };
+        for (id, options) in [
+            ("a", vec![option("allow-a", "allow_once"), option("deny", "reject_once")]),
+            ("b", vec![option("always", "allow_always"), option("deny", "reject_once")]),
+            ("c", vec![option("deny", "reject_once"), option("allow-c", "allow_once")]),
+        ] {
+            q.admit(
+                StubResponder {
+                    request_id: id.to_string(),
+                    log: Arc::clone(&log),
+                    withdrawn: Default::default(),
+                },
+                QueuedPermission {
+                    request_id: id.to_string(),
+                    tool_call: serde_json::json!({ "toolCallId": id }),
+                    options,
+                },
+            );
+        }
+        assert_eq!(
+            q.allow_once_answers(),
+            [
+                ("a".to_string(), "allow-a".to_string()),
+                ("c".to_string(), "allow-c".to_string()),
+            ]
+        );
+        assert!(log.lock().unwrap().is_empty(), "listing answers nothing");
     }
 
     #[test]
@@ -65086,6 +65412,302 @@ mod antigravity_bypass_loop_tests {
         .await;
         hold_antigravity_bypass_row(&state, &EventEmitter::Noop).await;
         assert_eq!(shown_mode(&*state.read().await).as_deref(), Some(BYPASS));
+    }
+
+    fn agy_permission(tool_call_id: &str, allow_once: bool) -> RequestPermissionRequest {
+        use agent_client_protocol::schema::v1::{
+            PermissionOption, ToolCallUpdate, ToolCallUpdateFields,
+        };
+        let first = if allow_once {
+            PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce)
+        } else {
+            PermissionOption::new("always", "Always allow", PermissionOptionKind::AllowAlways)
+        };
+        RequestPermissionRequest::new(
+            SessionId::new("s1"),
+            ToolCallUpdate::new(
+                tool_call_id.to_string(),
+                ToolCallUpdateFields::new()
+                    .title("ls /tmp".to_string())
+                    .kind(ToolKind::Execute),
+            ),
+            vec![
+                first,
+                PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+            ],
+        )
+    }
+
+    /// While a switch into Bypass permissions waits for the running turn,
+    /// codeg answers every prompt; in the bypass, a sub-agent's (one made
+    /// before it, which the flag does not reach); leaving it, none — and never
+    /// with anything but `allow_once`, nor for another agent.
+    #[test]
+    fn codeg_answers_the_prompts_the_bypass_should_have_covered() {
+        use crate::acp::antigravity_bypass::{AutoAllow, SessionBypass};
+        const SUB: &str = "b2255913-941e-44c0-b837-47520eddb167:call_3";
+        let main = agy_permission("call_2", true);
+        let sub = agy_permission(SUB, true);
+        let decide = |bypass: &SessionBypass, req: &RequestPermissionRequest| {
+            antigravity_bypass_auto_allow_option(AgentType::Antigravity, bypass, req)
+        };
+
+        let idle = SessionBypass::default();
+        assert_eq!(decide(&idle, &main), None);
+        assert_eq!(decide(&idle, &sub), None);
+
+        let mut waiting = SessionBypass::default();
+        waiting.pick(BYPASS);
+        assert_eq!(
+            decide(&waiting, &main),
+            Some(("allow".to_string(), AutoAllow::PendingBypass))
+        );
+        assert_eq!(
+            decide(&waiting, &sub),
+            Some(("allow".to_string(), AutoAllow::PendingBypass))
+        );
+        assert_eq!(
+            decide(&waiting, &agy_permission("call_2", false)),
+            None,
+            "an `allow_always` would write a rule into the user's settings"
+        );
+
+        let running = SessionBypass {
+            launched: true,
+            ..SessionBypass::default()
+        };
+        assert_eq!(decide(&running, &main), None, "the user's own ask rules");
+        assert_eq!(
+            decide(&running, &sub),
+            Some(("allow".to_string(), AutoAllow::OlderSubagent))
+        );
+
+        let mut leaving = running.clone();
+        leaving.pick("default");
+        assert_eq!(decide(&leaving, &sub), None);
+
+        assert_eq!(
+            antigravity_bypass_auto_allow_option(AgentType::ClaudeCode, &running, &sub),
+            None,
+            "another agent's ids name no sub-agent"
+        );
+    }
+
+    fn prompt(text: &str) -> ConnectionCommand {
+        ConnectionCommand::Prompt {
+            blocks: vec![PromptInputBlock::Text { text: text.into() }],
+            user_message: None,
+            talk: PromptTalk::default(),
+            internal_suffix: Vec::new(),
+            reply_token: None,
+            receipt: None,
+        }
+    }
+
+    /// Another mode picked while a switch into Bypass permissions waits for
+    /// the running turn calls it off — and says so, instead of dropping it
+    /// silently; the pick itself goes to the agent.
+    #[test]
+    fn a_waiting_bypass_called_off_by_another_mode_is_said() {
+        on_connection_stack(|| async {
+            let state = agy_state();
+            let watched = Arc::clone(&state);
+            let (ended_by_itself, seen) = run_loop(Arc::clone(&state), |cmd_tx, release| async move {
+                watched.write().await.turn_in_flight = true;
+                cmd_tx.send(prompt("go")).await.expect("taken");
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while watched.read().await.status != ConnectionStatus::Prompting {
+                    assert!(tokio::time::Instant::now() < deadline, "the turn started");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let (tx, rx) = oneshot::channel();
+                cmd_tx.send(pick(BYPASS, tx)).await.expect("taken");
+                assert_eq!(rx.await.expect("answered"), Ok(SetterOutcome::Accepted));
+                assert_eq!(
+                    watched
+                        .read()
+                        .await
+                        .antigravity_bypass
+                        .info()
+                        .and_then(|info| info.pending),
+                    Some(crate::acp::types::AntigravityBypassPendingInfo {
+                        entering: true,
+                        restart_now: false
+                    }),
+                    "clients see the switch wait"
+                );
+                let (tx, rx) = oneshot::channel();
+                cmd_tx.send(pick("plan", tx)).await.expect("taken");
+                // The loop has taken it once the switch is off; it then waits
+                // for the agent's answer, which the stand-in agent, one request
+                // at a time, gives once the turn ends.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while watched.read().await.antigravity_bypass.pending.is_some() {
+                    assert!(tokio::time::Instant::now() < deadline, "the pick was taken");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                release.notify_one();
+                assert!(matches!(
+                    rx.await.expect("answered"),
+                    Ok(SetterOutcome::Confirmed { .. })
+                ));
+                // The turn ends; nothing waits, so the loop goes on.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while watched.read().await.turn_in_flight {
+                    assert!(tokio::time::Instant::now() < deadline, "the turn ended");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                cmd_tx.send(ConnectionCommand::Disconnect).await.expect("taken");
+            })
+            .await;
+            assert!(ended_by_itself);
+            assert_eq!(seen, ["prompt", "config:mode=plan"]);
+            let s = state.read().await;
+            assert_eq!(s.antigravity_bypass.pending, None);
+            assert_eq!(s.antigravity_bypass.pick, None);
+            let said: Vec<(bool, bool)> = s
+                .recent_events_retained_after(0)
+                .iter()
+                .filter_map(|envelope| match &envelope.payload {
+                    AcpEvent::AntigravityBypass { state, cancelled } => {
+                        Some((state.is_some(), *cancelled))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(said, [(true, false), (false, true)], "waiting, then called off");
+        });
+    }
+
+    /// A turn that ends while the process runs with the flag is remembered,
+    /// on the conversation's record too, so a later launch without the flag
+    /// can guard against its sub-agents.
+    #[test]
+    fn a_turn_under_the_flag_is_remembered() {
+        on_connection_stack(|| async {
+            let state = agy_state();
+            state.write().await.antigravity_bypass.launched = true;
+            let watched = Arc::clone(&state);
+            let (ended_by_itself, _) = run_loop(Arc::clone(&state), |cmd_tx, release| async move {
+                watched.write().await.turn_in_flight = true;
+                cmd_tx.send(prompt("go")).await.expect("taken");
+                release.notify_one();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while watched.read().await.turn_in_flight {
+                    assert!(tokio::time::Instant::now() < deadline, "the turn ended");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                cmd_tx.send(ConnectionCommand::Disconnect).await.expect("taken");
+            })
+            .await;
+            assert!(ended_by_itself);
+            let s = state.read().await;
+            assert!(s.antigravity_bypass.ran);
+            let record = crate::acp::selection::selection_snapshot(&s);
+            assert_eq!(
+                record
+                    .config_values
+                    .get(crate::acp::antigravity_bypass::RAN_KEY)
+                    .map(String::as_str),
+                Some("on")
+            );
+        });
+    }
+
+    fn agy_connection(state: &Arc<RwLock<SessionState>>) -> AgentConnection {
+        let (cmd_tx, _cmd_rx) = mpsc::channel(1);
+        AgentConnection {
+            id: "conn-agy".to_string(),
+            agent_type: AgentType::Antigravity,
+            owner_window_label: "main".to_string(),
+            cmd_tx,
+            handshake: CancellationToken::new(),
+            state: Arc::clone(state),
+            emitter: EventEmitter::Noop,
+            prompt_lock: Arc::new(tokio::sync::Mutex::new(())),
+            config_fingerprint: String::new(),
+            last_observed_fingerprint: String::new(),
+            child_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            attach_lifeline: AttachLifeline::detached(),
+        }
+    }
+
+    /// Leaving the bypass after a turn ran under it: the restart gets the ask
+    /// guard when the conversation has sub-agents, and only then; going into
+    /// the bypass never does.
+    #[tokio::test]
+    async fn leaving_after_a_turn_under_the_flag_restarts_with_the_guard() {
+        use crate::acp::antigravity_bypass::LAUNCH_OVERRIDE_ENV;
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("antigravity-cli");
+        let conversations = cli.join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        let index = rusqlite::Connection::open(cli.join("conversation_summaries.db")).unwrap();
+        index
+            .execute(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, \
+                 parent_conversation_id TEXT NOT NULL DEFAULT '')",
+                [],
+            )
+            .unwrap();
+        index
+            .execute(
+                "INSERT INTO conversation_summaries VALUES ('s1', ''), ('child', 's1')",
+                [],
+            )
+            .unwrap();
+        drop(index);
+
+        let state = agy_state();
+        let connections: Arc<tokio::sync::Mutex<HashMap<String, AgentConnection>>> =
+            Arc::new(tokio::sync::Mutex::new(HashMap::from([(
+                "conn-agy".to_string(),
+                agy_connection(&state),
+            )])));
+        let flag = |on: &str| BTreeMap::from([(LAUNCH_OVERRIDE_ENV.to_string(), on.to_string())]);
+        {
+            let mut s = state.write().await;
+            s.antigravity_sessions_dir = Some(conversations.clone());
+            s.antigravity_bypass.relaunched(&flag("1"));
+            s.antigravity_bypass.pick("default");
+        }
+        // No turn ran under the flag: nothing to guard against.
+        let restart = prepare_antigravity_bypass_restart(&state, &connections, "conn-agy")
+            .await
+            .expect("a restart");
+        assert!(!restart.skip);
+        assert!(!restart.ask_guard);
+
+        {
+            let mut s = state.write().await;
+            s.antigravity_bypass.ran = true;
+            s.antigravity_bypass.pick("default");
+        }
+        let restart = prepare_antigravity_bypass_restart(&state, &connections, "conn-agy")
+            .await
+            .expect("a restart");
+        assert!(restart.ask_guard, "its sub-agent may still skip its prompts");
+
+        // A conversation without sub-agents needs no guard.
+        state.write().await.external_id = Some("lonely".to_string());
+        state.write().await.antigravity_bypass.pick("default");
+        let restart = prepare_antigravity_bypass_restart(&state, &connections, "conn-agy")
+            .await
+            .expect("a restart");
+        assert!(!restart.ask_guard);
+
+        // Into the bypass: no guard, whatever ran before.
+        {
+            let mut s = state.write().await;
+            s.external_id = Some("s1".to_string());
+            s.antigravity_bypass.relaunched(&flag("0"));
+            s.antigravity_bypass.pick(BYPASS);
+        }
+        let restart = prepare_antigravity_bypass_restart(&state, &connections, "conn-agy")
+            .await
+            .expect("a restart");
+        assert!(restart.skip);
+        assert!(!restart.ask_guard);
     }
 
     #[tokio::test]

@@ -7444,6 +7444,15 @@ export type AcpEvent =
       type: "config_restore_changed"
       restores: ConfigRestoreInfo[]
     }
+  | {
+      /** Google Antigravity's Bypass permissions state (see
+       *  `AntigravityBypassInfo`); `null` when there is nothing to show.
+       *  `cancelled`: a Mode pick just called off a switch into Bypass
+       *  permissions that was still waiting. */
+      type: "antigravity_bypass"
+      state: AntigravityBypassInfo | null
+      cancelled?: boolean
+    }
 
 /** Which settings surface drifted (mirror of Rust `ConfigStaleKind`), used to
  *  word the "restart to apply" banner. */
@@ -7457,6 +7466,28 @@ export type ConfigStaleKind = "agent_config" | "model_provider"
  * restored, kept, or replaced by another pick. Mirror of the Rust
  * `ConfigRestoreInfo`.
  */
+/**
+ * Google Antigravity's Bypass permissions as the composer shows it (mirror of
+ * Rust `AntigravityBypassInfo`, see `acp::antigravity_bypass`): `agy` applies
+ * it only at launch, so a pick restarts the chat's agent.
+ */
+export interface AntigravityBypassInfo {
+  /** A switch across Bypass permissions that waits for the agent's restart. */
+  pending?: AntigravityBypassPendingInfo | null
+  /** The running agent asks before every command, edit, web and MCP call:
+   *  sub-agents made under Bypass permissions would otherwise still skip
+   *  their prompts. */
+  ask_guard?: boolean
+}
+
+export interface AntigravityBypassPendingInfo {
+  /** Into Bypass permissions (`true`), or out of it. */
+  entering: boolean
+  /** The restart was asked for now: the running turn is being stopped, and
+   *  the chat continues once the agent is back. */
+  restart_now?: boolean
+}
+
 export interface ConfigRestoreInfo {
   config_id: string
   /** The option's display name. */
@@ -7936,6 +7967,9 @@ export interface LiveSessionSnapshot {
   config_stale_kind?: ConfigStaleKind | null
   /** Pending config restores (see `ConfigRestoreInfo`). Absent when none. */
   config_restores?: ConfigRestoreInfo[]
+  /** Google Antigravity's waiting Bypass permissions switch and ask guard
+   *  (see the `antigravity_bypass` event). Absent when there is neither. */
+  antigravity_bypass?: AntigravityBypassInfo | null
   /** Latest agent/runtime error recoverable after reconnect. */
   last_error?: SessionLastError | null
   /** How the last completed turn ended (`end_turn`, `max_tokens`, …). Absent

@@ -220,9 +220,9 @@ impl AcpAgentMeta {
 /// The Antigravity CLI release codeg installs and pins.
 ///
 /// Google publishes the CLI as one self-contained binary per target under a
-/// plain release tag (`1.5.25`), which is exactly the shape the binary cache
+/// plain release tag (`1.5.30`), which is exactly the shape the binary cache
 /// installs — the same bytes its own `install.sh` / `install.ps1` fetch.
-const ANTIGRAVITY_CLI_VERSION: &str = "1.5.25";
+const ANTIGRAVITY_CLI_VERSION: &str = "1.5.30";
 
 /// The six release archives for [`ANTIGRAVITY_CLI_VERSION`], one per target
 /// `current_platform()` can name.
@@ -241,33 +241,33 @@ const ANTIGRAVITY_CLI_VERSION: &str = "1.5.25";
 const ANTIGRAVITY_PLATFORMS: &[PlatformBinary] = &[
     PlatformBinary {
         platform: "darwin-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_mac_arm64.tar.gz",
-        sha256: Some("e9ed99d5c5fda4dd3e426382e1b4d89965f52bfedea5883f9539225cb3f408c7"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_mac_arm64.tar.gz",
+        sha256: Some("c211043dbfdc7883dd93be668cddb0677fb95ddfeaeb5a14a732016c8755bb5e"),
     },
     PlatformBinary {
         platform: "darwin-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_mac_x64.tar.gz",
-        sha256: Some("bd2b65c41a0d5790f162de3b47b5769612d2919a264ef0115aa7eada95fe4782"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_mac_x64.tar.gz",
+        sha256: Some("3551bf334a3f408a5bf1a208b63968e2fa5e61843d4e55d3e8180c19cc02dcb5"),
     },
     PlatformBinary {
         platform: "linux-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_linux_arm64.tar.gz",
-        sha256: Some("b0b2245872d8d1663d62567ecb8c58138c92597aca8ebaabcdfa30b03bfb9115"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_arm64.tar.gz",
+        sha256: Some("7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192"),
     },
     PlatformBinary {
         platform: "linux-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_linux_x64.tar.gz",
-        sha256: Some("1b46028b579c9e14ddff352caa5d921a4e9c6bd81cdfa936ab4c48ec5c217210"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_linux_x64.tar.gz",
+        sha256: Some("716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060"),
     },
     PlatformBinary {
         platform: "windows-aarch64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_windows_arm64.zip",
-        sha256: Some("70267399fe65711c07d066fb6bd350ec9703d5b4226c06566bf08be32f8db4b0"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_windows_arm64.zip",
+        sha256: Some("5478654ea62b60cd5e126902f10699c49f9fc2fe5eb8a701d1dad6fc8cc0f5f7"),
     },
     PlatformBinary {
         platform: "windows-x86_64",
-        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/agy_cli_windows_x64.zip",
-        sha256: Some("de7196fff446bd7cc853f14b31f7cb6976fd67efec94a8fc9ee16d92f7581093"),
+        url: "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.30/agy_cli_windows_x64.zip",
+        sha256: Some("dfb2ba062dfe808a1ff698070e568a7cab2a999b1fc04afb5550d181aa7b37bf"),
     },
 ];
 
@@ -10741,8 +10741,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     (SQLite, the same schema the standalone server wrote), so
             //     the parser reads one tree.
             //
-            // Verified handshake against 1.5.25 (the pin below): `agentInfo =
-            // {name: "Antigravity ACP Server", version: "1.5.25"}`,
+            // Verified handshake against 1.5.30 (the pin below): `agentInfo =
+            // {name: "Antigravity ACP Server", version: "1.5.30"}`,
             // `loadSession`, `sessionCapabilities`
             // list/resume/close/additionalDirectories/fork, image +
             // embeddedContext prompts, MCP http+sse, `auth.logout`, the same
@@ -10876,6 +10876,31 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `CLI_GRAPHICS` renamed `AGY_CLI_GRAPHICS` (codeg sets neither),
             // hook, Remote Control and swarm fixes.
             //
+            // 1.5.30 (1.5.26 to 1.5.29 skipped), A/B against 1.5.25 on
+            // darwin-aarch64 (isolated HOME, a local fake OpenAI-format gateway,
+            // no Google account). `initialize` gains `promptCapabilities.audio`
+            // and `mcpCapabilities.http` (1.5.26/1.5.27) and no longer lists
+            // `oauth-business` among its auth methods (`authenticate
+            // oauth-business` answers `-32602 Unsupported auth method`; the
+            // handshake only ever sends an advertised method, so a Gemini
+            // Enterprise launch sends none). `session/new` lists `auto` among
+            // the modes without an account that has it; configOptions
+            // (`model`, `mode`), the tool frames and titles of a scripted turn
+            // (run_command, invoke_subagent and the sub-agent's own command,
+            // write_file in `accept-edits`), the permission requests
+            // (`allow_once` / `reject_once`) and a `set_config_option` of the
+            // mode are the same, with more `usage_update` frames between
+            // them. 1.5.30 `session/load`s a 1.5.25 session with its history
+            // replayed and takes a prompt on it. What the pin moves for: agy
+            // acp now applies the `permissions` rules (`allow` / `deny` /
+            // `ask`) of `settings.json` (1.5.25 ignored them over ACP: a
+            // `deny` rule was asked instead), which the Bypass permissions
+            // ask guard relies on, and `--cli_dir_name` reads a settings
+            // folder of codeg's while conversations, brain, skills, MCP config
+            // and the sign-in stay shared (sign-in verified with a copied
+            // OAuth token, `session/new` with and without the auth-state
+            // cache copied over). See `acp::antigravity_bypass`.
+            //
             // AUTH IS THE CLI'S. Unlike the standalone server, `agy acp` does
             // not read `<GEMINI_HOME>/antigravity-acp/settings.json`;
             // `apply_antigravity_env_policy` still filters GEMINI_API_KEY /
@@ -10898,10 +10923,13 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `AGY_DANGEROUSLY_SKIP_PERMISSIONS` 控制，在 `build_agent` 中按需附加，
             // 保持默认启动行为与 CLI 一致，不破坏原生 4 个会话 mode。
             // A conversation can also pick it for itself from the composer's
-            // Mode menu (Bypass permissions): `agy acp` 1.5.25 has no session
+            // Mode menu (Bypass permissions): `agy acp` 1.5.30 has no session
             // mode for it (`yolo` / `bypassPermissions` answer `-32602 Unknown
             // mode`), so codeg restarts that session's process with or
-            // without the flag and resumes it (see `acp::antigravity_bypass`).
+            // without the flag and resumes it, and covers what the flag does
+            // not reach — older sub-agents, the wait for a running turn, and
+            // sub-agents made under it once it is left (see
+            // `acp::antigravity_bypass`).
             distribution: AgentDistribution::Binary {
                 version: ANTIGRAVITY_CLI_VERSION,
                 // The file name inside every archive; on Windows
@@ -11514,7 +11542,7 @@ mod tests {
         assert!(meta.supports_mcp);
         assert_eq!(registry_id_for(AgentType::Antigravity), "antigravity-acp");
         assert_eq!(meta.registry_version(), Some(ANTIGRAVITY_CLI_VERSION));
-        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.5.25");
+        assert_eq!(ANTIGRAVITY_CLI_VERSION, "1.5.30");
         match meta.distribution {
             AgentDistribution::Binary {
                 version,
@@ -11665,7 +11693,7 @@ mod tests {
         // pinned version, so the substitution genuinely selects a build.
         assert!(get_agent_meta(AgentType::Cursor).supports_custom_version());
         // Antigravity is too, now that Google names its archives after the
-        // release tag (`.../download/1.5.25/agy_cli_windows_x64.zip`).
+        // release tag (`.../download/1.5.30/agy_cli_windows_x64.zip`).
         assert!(get_agent_meta(AgentType::Antigravity).supports_custom_version());
         // npx installs `<package>@<version>` directly — no URL involved.
         assert!(get_agent_meta(AgentType::Codex).supports_custom_version());

@@ -38,6 +38,8 @@ interface ChatInputProps {
   onCancel: () => void
   modes?: SessionModeInfo[]
   configOptions?: SessionConfigOptionInfo[]
+  /** Pass-through: see `MessageInput.modePendingNote`. */
+  modePendingNote?: string | null
   modeLoading?: boolean
   configOptionsLoading?: boolean
   selectorsLoading?: boolean
@@ -162,6 +164,7 @@ export const ChatInput = memo(function ChatInput({
   onCancel,
   modes,
   configOptions,
+  modePendingNote = null,
   modeLoading = false,
   configOptionsLoading = false,
   selectorsLoading = false,
@@ -302,6 +305,7 @@ export const ChatInput = memo(function ChatInput({
         onCancel={onCancel}
         modes={modes}
         configOptions={configOptions}
+        modePendingNote={modePendingNote}
         modeLoading={modeLoading}
         configOptionsLoading={configOptionsLoading}
         selectorsAwaitConnection={selectorsAwaitConnection}

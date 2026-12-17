@@ -658,6 +658,19 @@ export async function acpResolveConfigRestore(
   })
 }
 
+/**
+ * Apply a Google Antigravity Bypass permissions switch that waits for the
+ * running turn now: the backend stops the turn, restarts the chat's agent and
+ * continues the conversation. Resolves to whether a switch was waiting.
+ */
+export async function acpAntigravityBypassRestartNow(
+  connectionId: string
+): Promise<boolean> {
+  return getTransport().call("acp_antigravity_bypass_restart_now", {
+    connectionId,
+  })
+}
+
 /** Pause or clear the session's active Codex goal (codex-acp #293). The backend
  *  sources the sessionId from the live session, so only the connection + action
  *  are needed here. */

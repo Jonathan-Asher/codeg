@@ -122,6 +122,11 @@ import { useAdvertisedGoalActions } from "@/hooks/use-goal-actions"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import { SessionConfigStaleBanner } from "@/components/chat/session-config-stale-banner"
 import { ConfigRestoreNotice } from "@/components/chat/config-restore-notice"
+import { AntigravityBypassNotice } from "@/components/chat/antigravity-bypass-notice"
+import {
+  antigravityBypassNotice,
+  pendingModeNote,
+} from "@/lib/antigravity-bypass"
 import { shownConfigRestores } from "@/lib/config-restore"
 import { SessionInterruptedBanner } from "@/components/chat/session-interrupted-banner"
 import { EmptyTurnBanner } from "@/components/chat/empty-turn-banner"
@@ -503,6 +508,7 @@ const ConversationTabView = memo(function ConversationTabView({
   const tWelcome = useTranslations("Folder.chat.welcomeInputPanel")
   const tDiag = useTranslations("DiagnosticsSettings")
   const sharedT = useTranslations("Folder.chat.shared")
+  const tAgyBypass = useTranslations("Folder.chat.antigravityBypass")
   const tMessageList = useTranslations("Folder.chat.messageList")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
   const tOutsideWriter = useTranslations("Folder.chat.outsideWriter")
@@ -3957,6 +3963,34 @@ const ConversationTabView = memo(function ConversationTabView({
       />
     ) : null
 
+  // Google Antigravity's Bypass permissions switching: it applies when the
+  // agent restarts, which waits for a running turn unless the user restarts
+  // now; the Mode chip marks the row the agent does not run yet. With nothing
+  // switching, the ask guard's note (see `lib/antigravity-bypass`).
+  const agyBypassInfo =
+    selectedAgent === "antigravity" && !connIsForOtherAgent
+      ? conn.antigravityBypass
+      : null
+  const agyBypassState = antigravityBypassNotice(
+    agyBypassInfo,
+    connStatus === "prompting"
+  )
+  const agyModePendingNote = pendingModeNote(agyBypassState, tAgyBypass)
+  const agyBypassNoticeElement =
+    agyBypassState && conn.connectionId ? (
+      <AntigravityBypassNotice
+        connectionId={conn.connectionId}
+        info={agyBypassInfo}
+        turnRunning={connStatus === "prompting"}
+        // Stopping the turn is the owner's, as with Stop.
+        canRestart={!conn.isViewer}
+      />
+    ) : null
+  const antigravityBypassBanner =
+    agyBypassState?.kind === "askGuard" ? null : agyBypassNoticeElement
+  const antigravityAskGuardNote =
+    agyBypassState?.kind === "askGuard" ? agyBypassNoticeElement : null
+
   // The last turn stopped on the account's usage limit: say when the session
   // continues by itself, with Cancel auto-continue and Continue now (see
   // `lib/limit-continue`). Hidden once a turn streams — the continuation, or
@@ -4671,6 +4705,7 @@ const ConversationTabView = memo(function ConversationTabView({
       onAnswerPlanApproval={handleAnswerPlanApproval}
       modes={connectionModes}
       configOptions={connectionConfigOptions}
+      modePendingNote={agyModePendingNote}
       modeLoading={modeLoading}
       configOptionsLoading={configOptionsLoading}
       selectorsLoading={selectorsLoading}
@@ -4707,9 +4742,11 @@ const ConversationTabView = memo(function ConversationTabView({
             acpLoadErrorBanner ??
             outsideWriterBanner ??
             limitPausedBanner ??
+            antigravityBypassBanner ??
             interruptedBanner ??
             configRestoreNotice ??
-            emptyTurnBanner)
+            emptyTurnBanner ??
+            antigravityAskGuardNote)
       }
       feedbackList={
         feedback.showList || feedback.carriedNotes.length > 0 ? (

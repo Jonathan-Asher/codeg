@@ -19,6 +19,7 @@ import type {
   AgentType,
   AttachPhase,
   AvailableCommandInfo,
+  AntigravityBypassInfo,
   ConfigRestoreInfo,
   ConfigStaleKind,
   ConnectionStatus,
@@ -168,6 +169,9 @@ export interface UseConnectionReturn {
   /** Config values the conversation chose that the backend could not put
    *  back when it reconnected (see `ConfigRestoreInfo`). */
   configRestores: ConfigRestoreInfo[]
+  /** Google Antigravity's waiting Bypass permissions switch and ask guard
+   *  (see `AntigravityBypassInfo`); `null` when there is neither. */
+  antigravityBypass: AntigravityBypassInfo | null
   /** True for a delegation-spawned child connection (broker-owned). The stale
    *  banner hides for these — the user can't restart a broker-owned process. */
   isDelegationChild: boolean
@@ -438,6 +442,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const configStaleKind = connection?.configStaleKind ?? null
   const configStaleDismissed = connection?.configStaleDismissed ?? false
   const configRestores = connection?.configRestores ?? EMPTY_CONFIG_RESTORES
+  const antigravityBypass = connection?.antigravityBypass ?? null
   const isDelegationChild = connection?.isDelegationChild ?? false
   const backgroundOutstanding = connection?.backgroundOutstanding ?? 0
   const awaitingBackground =
@@ -607,6 +612,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       configStaleKind,
       configStaleDismissed,
       configRestores,
+      antigravityBypass,
       isDelegationChild,
       backgroundOutstanding,
       awaitingBackground,
@@ -675,6 +681,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       configStaleKind,
       configStaleDismissed,
       configRestores,
+      antigravityBypass,
       isDelegationChild,
       backgroundOutstanding,
       awaitingBackground,

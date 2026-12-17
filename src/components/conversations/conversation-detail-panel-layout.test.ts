@@ -854,9 +854,12 @@ describe("ConversationDetailPanel session-load failure surface", () => {
     // has connected. Ahead of all of them, the wait for another client that
     // holds the session open, which stands in for the load error it explains.
     // The model-restore notice sits after the interrupted turn, whose Continue
-    // it must not hide, and before the empty-turn retry.
+    // it must not hide, and before the empty-turn retry. Antigravity's waiting
+    // Bypass permissions switch comes before the interrupted turn: its Restart
+    // now stops the turn and continues by itself, so the Continue would only
+    // send a second prompt. Its ask-guard note, a reminder, comes last.
     expect(source).toMatch(
-      /sessionBusyBanner \?\?\s+acpLoadErrorBanner \?\?\s+outsideWriterBanner \?\?\s+limitPausedBanner \?\?\s+interruptedBanner \?\?\s+configRestoreNotice \?\?\s+emptyTurnBanner/
+      /sessionBusyBanner \?\?\s+acpLoadErrorBanner \?\?\s+outsideWriterBanner \?\?\s+limitPausedBanner \?\?\s+antigravityBypassBanner \?\?\s+interruptedBanner \?\?\s+configRestoreNotice \?\?\s+emptyTurnBanner \?\?\s+antigravityAskGuardNote/
     )
     const bannerStart = source.indexOf("const acpLoadErrorBanner")
     expect(bannerStart).toBeGreaterThan(-1)

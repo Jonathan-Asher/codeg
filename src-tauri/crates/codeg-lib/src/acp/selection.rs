@@ -766,7 +766,7 @@ mod tests {
         s.antigravity_bypass = SessionBypass {
             launched: true,
             pick: Some(true),
-            pending: None,
+            ..SessionBypass::default()
         };
         let snap = selection_snapshot(&s);
         assert_eq!(snap.config_values.get(MODE_OPTION_ID).map(String::as_str), Some(BYPASS));
