@@ -10,6 +10,7 @@ export type BuiltinAgentType =
   | "code_buddy"
   | "kimi_code"
   | "minimax_code"
+  | "mistral_vibe"
   | "pi"
   | "grok"
   | "cursor"
@@ -1523,6 +1524,7 @@ export const AGENT_DISPLAY_ORDER: BuiltinAgentType[] = [
   "code_buddy",
   "kimi_code",
   "minimax_code",
+  "mistral_vibe",
   "pi",
   "grok",
   "cursor",
@@ -1562,6 +1564,7 @@ export const ALL_AGENT_TYPES: BuiltinAgentType[] = [
   "code_buddy",
   "kimi_code",
   "minimax_code",
+  "mistral_vibe",
   "pi",
   "grok",
   "cursor",
@@ -1872,6 +1875,7 @@ export const AGENT_LABELS: Record<BuiltinAgentType, string> = {
   code_buddy: "CodeBuddy",
   kimi_code: "Kimi Code",
   minimax_code: "MiniMax Code",
+  mistral_vibe: "Mistral Vibe",
   pi: "Pi",
   grok: "Grok",
   cursor: "Cursor",
@@ -1895,6 +1899,7 @@ export const AGENT_COLORS: Record<BuiltinAgentType, string> = {
   code_buddy: "bg-[#0052D9]",
   kimi_code: "bg-[#1783FF]",
   minimax_code: "bg-[#F23F5D]",
+  mistral_vibe: "bg-[#FA500F]",
   pi: "bg-[#0D9488]",
   grok: "bg-neutral-900",
   cursor: "bg-zinc-800",
@@ -6340,12 +6345,41 @@ export interface MistralPlanRead {
   checked_at: number
 }
 
+/** What Mistral Vibe's own account read reported (`acp/mistral_vibe.rs`). */
+export interface MistralVibeAllowance {
+  /** `ready` | `missing_key` | `unauthorized` | `unavailable`. */
+  account_status: string | null
+  /** `chat` (a Vibe plan), `api` (a key billed per use) or `mistral_code`. */
+  plan_kind: string | null
+  plan_name: string | null
+  plan_title: string | null
+  /** 0–100 of the month's Vibe allowance (past 100 with pay-as-you-go);
+   *  null when Mistral reported no allowance. */
+  used_percent: number | null
+  /** Epoch seconds the allowance resets. */
+  resets_at: number | null
+  /** Usage past 100% is billed instead of paused. */
+  payg_enabled: boolean
+}
+
+/** The newest ask of Mistral Vibe (`vibe-acp`'s `_account/read`). */
+export interface MistralVibeUsageRead {
+  state: ProviderReadState
+  /** Why there are no numbers, for a state other than `ok`. */
+  message: string | null
+  /** Epoch seconds of the ask. */
+  checked_at: number
+  allowance: MistralVibeAllowance | null
+}
+
 export interface ProviderUsageReport {
   grok: GrokUsageRead
   /** Absent from a server that predates the Antigravity card. */
   antigravity?: AntigravityQuotaRead
   /** Absent from a server that predates the Mistral card. */
   mistral?: MistralPlanRead
+  /** Absent from a server that predates the Mistral Vibe card. */
+  mistral_vibe?: MistralVibeUsageRead
   unreported: UnreportedAgentUsage[]
 }
 
@@ -8067,6 +8101,11 @@ export interface AcpAgentInfo {
   /** Whether that install can be upgraded from Settings through the vendor's
    * own updater (`acpUpdateSystemAgent`). */
   supports_self_update?: boolean
+  /** A system agent whose Upgrade action also installs it when missing,
+   * through uv (Mistral Vibe). */
+  installs_with_uv?: boolean
+  /** The oldest version codeg launches, for an agent that has one. */
+  minimum_version?: string | null
   /**
    * For custom agents, where the definition came from ("registry" | "manual");
    * null for built-ins. A manual definition's registry_version is user-typed,
@@ -9387,6 +9426,7 @@ export type McpAppType =
   | "code_buddy"
   | "kimi_code"
   | "minimax_code"
+  | "mistral_vibe"
   | "grok"
   | "cursor"
   | "deepseek"

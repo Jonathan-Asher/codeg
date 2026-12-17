@@ -1795,6 +1795,16 @@
       "globalHint": "Para uma conta global:",
       "modelHint": "Reconecte após configurar. O mcode fornece modelos e modos de permissão na conversa."
     },
+    "mistralVibe": {
+      "title": "Configuração do Mistral Vibe",
+      "description": "Usa o login e a configuração próprios do Vibe. O Codeg nunca passa uma chave de API da Mistral ao Vibe, então as sessões dele consomem sua cota do Vibe, não seus créditos de API.",
+      "signInHint": "Para entrar, execute isto uma vez num terminal da máquina onde o codeg roda. Abre o login da Mistral no navegador:",
+      "statusHint": "A verificação “Login da Mistral” acima mostra se o Vibe está conectado. Atualize-a depois de entrar e reabra a conversa.",
+      "installHint": "Instalar e Atualizar no cartão “Status da versão” usam o uv (Vibe 3.2.0 ou mais recente). À mão:",
+      "modeHint": "Os modos (Ask, Accept edits, Smart approve, Auto approve) valem por conversa; Smart approve é o padrão do Vibe.",
+      "modelHint": "Escolher um modelo ou nível de raciocínio o salva no ~/.vibe/config.toml compartilhado do Vibe, então ele também vira o padrão da CLI vibe e de novas sessões.",
+      "keyHint": "MISTRAL_API_KEY e outras variáveis de chave da Mistral são removidas do ambiente do Vibe, mesmo quando definidas nas configurações do codeg ou no seu shell."
+    },
     "kimiCode": {
       "configManagement": "Configuração do Kimi Code",
       "configDescription": "O `kimi acp` exige um login armazenado, por isso o codeg grava um provedor gerenciado e um token de acesso local — a inferência continua usando sua chave.",
@@ -2015,6 +2025,10 @@
       "systemInstalled": "{versionText}. Gerenciado pelo próprio instalador; o Codeg o executa como está.",
       "systemInstalledUpdatable": "{versionText}. Instalação oficial; Atualizar executa o próprio atualizador.",
       "systemMissing": "Não encontrado nesta máquina. Instale com o instalador oficial e depois atualize.",
+      "belowMinimum": "Local: {localVersion}. O Codeg precisa da {minimumVersion} ou mais recente; atualize para abrir sessões.",
+      "systemInstalledUv": "{versionText}. Instalado com uv; Atualizar executa uv tool upgrade.",
+      "uvToolMissing": "Não instalado. Instalar executa uv tool install; depois atualize.",
+      "uvToolNeedsUv": "Não instalado. Instale primeiro o uv pela verificação do uv abaixo.",
       "platformUnsupported": "{versionText}. A plataforma atual não suporta este agente.",
       "uvxNotReady": "{versionText}. O uv não está instalado — instale-o na verificação do uv abaixo.",
       "clickInstall": "{versionText}. Clique em Instalar à direita.",
@@ -9324,6 +9338,23 @@
       "settingsHint": "O Vibe Pro inclui US$ 25,50 de créditos de API por mês (mistral.ai/pricing, dezembro de 2026). Um mês sem esse dia renova no último dia.",
       "save": "Salvar",
       "privacyNote": "Os números da Mistral são uma estimativa do codeg a partir dos registros de sessão do Pi: o codeg não chama a Mistral nem lê a sua chave."
+    },
+    "mistralVibe": {
+      "title": "Mistral Vibe",
+      "source": "Consultado ao próprio Vibe: a cota mensal do Vibe que a tela /usage dele mostra",
+      "thisMonth": "Cota do Vibe deste mês",
+      "usedPercent": "{percent}% usado",
+      "resets": "Renova em {duration} · {time}",
+      "paygBadge": "Pagamento por uso ativo",
+      "warningBadge": "Mais de 80% usado",
+      "limitedBadge": "Cota esgotada",
+      "warningNote": "Mais de 80% da cota do Vibe deste mês já foi usada.",
+      "limitedNote": "A cota do Vibe deste mês acabou: o Vibe fica pausado até renovar.",
+      "notSignedIn": "O Vibe não está conectado. Execute vibe --setup num terminal desta máquina e atualize.",
+      "apiKeyPlan": "O Vibe entrou com uma chave de API cobrada por uso, então não há cota do Vibe. Entre com sua conta Mistral (vibe --setup) para usá-la.",
+      "failed": "Não foi possível ler a cota do Vibe desta vez.",
+      "hint": "Separada dos créditos de API do cartão da Mistral: as sessões do Vibe no codeg consomem esta cota. Lê-la abre uma sessão vazia do Vibe e não envia nenhum prompt.",
+      "privacyNote": "Os números do Mistral Vibe vêm do próprio Vibe (uma sessão vazia, sem prompt); o codeg nunca lê as credenciais dele."
     },
     "unreported": {
       "title": "Outras assinaturas",

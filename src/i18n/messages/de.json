@@ -1795,6 +1795,16 @@
       "globalHint": "Für ein globales Konto:",
       "modelHint": "Nach der Einrichtung neu verbinden. Modelle und Berechtigungsmodi liefert mcode im Gespräch."
     },
+    "mistralVibe": {
+      "title": "Mistral Vibe einrichten",
+      "description": "Nutzt die eigene Anmeldung und Konfiguration von Vibe. Codeg gibt Vibe nie einen Mistral-API-Schlüssel, daher laufen seine Sitzungen über dein Vibe-Kontingent, nicht über deine API-Guthaben.",
+      "signInHint": "Zum Anmelden einmal in einem Terminal auf dem Rechner ausführen, auf dem codeg läuft. Es öffnet die Mistral-Anmeldung im Browser:",
+      "statusHint": "Die Prüfung „Mistral-Anmeldung“ oben zeigt, ob Vibe angemeldet ist. Nach dem Anmelden aktualisieren und das Gespräch neu öffnen.",
+      "installHint": "Installieren und Aktualisieren auf der Karte „Versionsstatus“ nutzen uv (Vibe 3.2.0 oder neuer). Von Hand:",
+      "modeHint": "Modi (Ask, Accept edits, Smart approve, Auto approve) gelten pro Gespräch; Smart approve ist der Standard von Vibe.",
+      "modelHint": "Ein gewähltes Modell oder Denkniveau wird in Vibes gemeinsamer ~/.vibe/config.toml gespeichert und ist damit auch der Standard für die vibe-CLI und neue Sitzungen.",
+      "keyHint": "MISTRAL_API_KEY und andere Mistral-Schlüsselvariablen werden aus der Umgebung von Vibe entfernt, auch wenn sie in den codeg-Einstellungen oder deiner Shell gesetzt sind."
+    },
     "kimiCode": {
       "configManagement": "Kimi-Code-Konfiguration",
       "configDescription": "`kimi acp` braucht einen gespeicherten Login, daher schreibt codeg einen verwalteten Provider und ein lokales Gate-Token – die Inferenz nutzt weiter deinen Schlüssel.",
@@ -2015,6 +2025,10 @@
       "systemInstalled": "{versionText}. Vom eigenen Installer verwaltet; Codeg startet es unverändert.",
       "systemInstalledUpdatable": "{versionText}. Offizielle Installation; Aktualisieren führt dessen eigenen Updater aus.",
       "systemMissing": "Auf diesem Rechner nicht gefunden. Mit dem offiziellen Installer installieren und dann aktualisieren.",
+      "belowMinimum": "Lokal: {localVersion}. Codeg braucht {minimumVersion} oder neuer; aktualisieren, um Sitzungen zu öffnen.",
+      "systemInstalledUv": "{versionText}. Mit uv installiert; Aktualisieren führt uv tool upgrade aus.",
+      "uvToolMissing": "Nicht installiert. Installieren führt uv tool install aus, danach aktualisieren.",
+      "uvToolNeedsUv": "Nicht installiert. Zuerst uv über die uv-Prüfung unten installieren.",
       "platformUnsupported": "{versionText}. Aktuelle Plattform unterstützt diesen Agenten nicht.",
       "uvxNotReady": "{versionText}. uv ist nicht installiert – über die uv-Prüfung unten installieren.",
       "clickInstall": "{versionText}. Rechts auf Installieren klicken.",
@@ -9324,6 +9338,23 @@
       "settingsHint": "Vibe Pro enthält 25,50 $ API-Guthaben pro Monat (mistral.ai/pricing, Dezember 2026). Ein Monat ohne diesen Tag erneuert sich an seinem letzten Tag.",
       "save": "Speichern",
       "privacyNote": "Mistrals Zahlen sind codegs Schätzung aus Pis Sitzungsprotokollen: codeg ruft Mistral nicht auf und liest deinen Schlüssel nicht."
+    },
+    "mistralVibe": {
+      "title": "Mistral Vibe",
+      "source": "Bei Vibe selbst abgefragt: das monatliche Vibe-Kontingent, das sein /usage-Bildschirm zeigt",
+      "thisMonth": "Vibe-Kontingent diesen Monat",
+      "usedPercent": "{percent} % verbraucht",
+      "resets": "Erneuert in {duration} · {time}",
+      "paygBadge": "Pay-as-you-go an",
+      "warningBadge": "Über 80 % verbraucht",
+      "limitedBadge": "Kontingent aufgebraucht",
+      "warningNote": "Über 80 % des Vibe-Kontingents dieses Monats sind verbraucht.",
+      "limitedNote": "Das Vibe-Kontingent dieses Monats ist aufgebraucht: Vibe pausiert bis zur Erneuerung.",
+      "notSignedIn": "Vibe ist nicht angemeldet. vibe --setup in einem Terminal auf diesem Rechner ausführen, dann aktualisieren.",
+      "apiKeyPlan": "Vibe ist mit einem nutzungsbasiert abgerechneten API-Schlüssel angemeldet, daher gibt es kein Vibe-Kontingent. Mit deinem Mistral-Konto anmelden (vibe --setup), um es zu nutzen.",
+      "failed": "Das Vibe-Kontingent konnte diesmal nicht gelesen werden.",
+      "hint": "Getrennt von den API-Guthaben der Mistral-Karte: codegs Vibe-Sitzungen nutzen dieses Kontingent. Zum Lesen wird eine leere Vibe-Sitzung geöffnet, ohne Prompt.",
+      "privacyNote": "Die Zahlen von Mistral Vibe kommen von Vibe selbst (leere Sitzung, kein Prompt); codeg liest nie seine Zugangsdaten."
     },
     "unreported": {
       "title": "Weitere Abos",

@@ -3574,6 +3574,16 @@ pub(crate) async fn build_agent(
             }
             let mut merged_env = merge_agent_env(env, runtime_env, scratch);
             prepend_agent_install_dirs_path(&mut merged_env, agent_type);
+            // A Mistral API key in Vibe's environment bills its turns to the
+            // API allowance instead of the Vibe allowance its own login draws
+            // on: blank every one (codeg's own, the agent settings'), which
+            // the spawn layer turns into an `env_remove`.
+            if agent_type == AgentType::MistralVibe {
+                crate::acp::mistral_vibe::scrub_env(
+                    &mut merged_env,
+                    &crate::acp::mistral_vibe::inherited_var_names(),
+                );
+            }
             // Antigravity's panel choice decides which credential the CLI is
             // allowed to see. `agy acp` itself reads `GEMINI_API_KEY` /
             // `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` for the
@@ -5720,7 +5730,7 @@ fn map_session_config_option(option: &SessionConfigOption) -> Option<SessionConf
     }
 }
 
-fn map_session_config_options(
+pub(crate) fn map_session_config_options(
     config_options: &[SessionConfigOption],
 ) -> Vec<SessionConfigOptionInfo> {
     config_options
@@ -6231,6 +6241,9 @@ async fn emit_config_option_list(
         return;
     }
     let mut config_options = map_session_config_options(&visible);
+    if agent_type == AgentType::MistralVibe {
+        crate::acp::mistral_vibe::note_shared_config(&mut config_options);
+    }
     if agent_type == AgentType::Antigravity {
         // Built under the emit's own lock, so a pick landing in between is
         // read as it stands (see `acp::antigravity_bypass`).
@@ -9085,7 +9098,12 @@ fn build_client_capabilities(
     // only a first step that allows no typed answer, and `ask_user` allows one
     // on every step, so without the bit each questionnaire is dismissed unseen
     // and the turn ends on the tool's "waiting for the local user" result
-    // (#1110). Questionnaires are its only form.
+    // (#1110). Questionnaires are its only form. Mistral Vibe (3.2.4) offers
+    // its model the `ask_user_question` tool only to a client that takes
+    // forms: one `q<n>` field per question (`oneOf`, or `items.anyOf` for
+    // multi-select), the question in `description` and the header in
+    // `title`, which the generic parser reads as-is; any typed answer is
+    // accepted.
     if matches!(
         agent_type,
         AgentType::Codex
@@ -9093,6 +9111,7 @@ fn build_client_capabilities(
             | AgentType::Qoder
             | AgentType::OpenCode
             | AgentType::MiniMaxCode
+            | AgentType::MistralVibe
     ) {
         client_capabilities = client_capabilities
             .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
@@ -41374,6 +41393,12 @@ mod tests {
         assert!(minimax["elicitation"]["form"].is_object(), "{minimax}");
         assert!(minimax["elicitation"].get("url").is_none());
 
+        // Mistral Vibe offers its ask_user_question tool only to a client
+        // that takes forms.
+        let vibe = caps_of(AgentType::MistralVibe);
+        assert!(vibe["elicitation"]["form"].is_object(), "{vibe}");
+        assert!(vibe["elicitation"].get("url").is_none());
+
         // Cursor: parameterized model picker only (no elicitation / AIR).
         let cursor = caps_of(AgentType::Cursor);
         assert_eq!(
@@ -63279,6 +63304,40 @@ mod tests {
         assert!(!events.iter().any(|e| matches!(e, AcpEvent::ToolCall { .. })));
     }
 
+    /// Mistral Vibe 3.2.4's `ask_user_question` form (`_build_elicitation_schema`):
+    /// the header in `title`, the question in `description`, choices whose
+    /// `const` is the label. The answer goes back under the same `q<n>` key.
+    #[tokio::test]
+    async fn a_mistral_vibe_ask_is_answered_under_its_field_ids() {
+        let (reply, _events, _) = answer_form_elicitation(
+            AgentType::MistralVibe,
+            serde_json::json!({
+                "mode": "form",
+                "sessionId": "s1",
+                "toolCallId": "call_1",
+                "message": "User input required",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "q0": {
+                            "type": "string",
+                            "title": "Approach",
+                            "description": "Which approach?\n\nThe tests cover both.",
+                            "oneOf": [
+                                {"const": "Incremental", "title": "Incremental (Recommended)"},
+                                {"const": "Rewrite", "title": "Rewrite"}
+                            ]
+                        }
+                    },
+                    "required": ["q0"]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(reply["action"], "accept", "{reply}");
+        assert_eq!(reply["content"], serde_json::json!({"q0": "Incremental"}));
+    }
+
     /// codex never streams `request_user_input`, so it keeps the card.
     #[tokio::test]
     async fn a_codex_ask_still_gets_its_answered_card() {
@@ -64025,6 +64084,47 @@ mod wire_mcp_gate_tests {
         assert_ne!(
             transcript_dir_for(AgentType::MiniMaxCode),
             transcript_dir_for(AgentType::Custom("mcode"))
+        );
+    }
+
+    // Mistral Vibe takes `mcpServers` on `session/new` (stdio and http; it
+    // advertises no SSE) next to the servers in its own config, so codeg's
+    // own store for it rides the wire along with the companion.
+    #[test]
+    fn mistral_vibe_forwards_codegs_mcp_store_over_the_wire() {
+        assert!(agent_delivers_wire_mcp(AgentType::MistralVibe));
+        assert!(!agent_reads_own_mcp_config(AgentType::MistralVibe));
+        let dir = tempfile::tempdir().unwrap();
+        temp_env::with_var("CODEG_HOME", Some(dir.path()), || {
+            let path = crate::acp::mistral_vibe::mcp_json_path();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                serde_json::json!({"mcpServers": {
+                    "stdio": {"command": "test-tool", "args": ["serve"]},
+                    "http": {"type": "http", "url": "https://example.test/mcp"}
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            let servers =
+                serde_json::to_value(load_mcp_servers_for_agent(AgentType::MistralVibe)).unwrap();
+            let entries = servers.as_array().unwrap();
+            assert_eq!(entries.len(), 2, "{servers}");
+            assert!(entries
+                .iter()
+                .any(|server| server["name"] == "stdio" && server["command"] == "test-tool"));
+            assert!(entries
+                .iter()
+                .any(|server| server["name"] == "http" && server["type"] == "http"));
+        });
+        assert_eq!(
+            transcript_dir_for(AgentType::MistralVibe),
+            Some("codeg-mistral-vibe")
+        );
+        assert_ne!(
+            transcript_dir_for(AgentType::MistralVibe),
+            transcript_dir_for(AgentType::Custom("mistral-vibe"))
         );
     }
 

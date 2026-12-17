@@ -176,6 +176,8 @@ pub(crate) fn spec(app: McpAppType) -> AgentSpec {
             DisableFlag::disabled_true(),
             false,
         ),
+        // vibe-acp 3.2.4 advertises `mcpCapabilities {http: true, sse: false}`.
+        McpAppType::MistralVibe => (NO_SSE, CodegSession, DisableFlag::disabled_true(), false),
     };
     AgentSpec {
         app,
@@ -208,6 +210,7 @@ pub(crate) fn agent_type_of(app: McpAppType) -> AgentType {
         McpAppType::Trae => AgentType::Trae,
         McpAppType::CommandCode => AgentType::CommandCode,
         McpAppType::MiniMaxCode => AgentType::MiniMaxCode,
+        McpAppType::MistralVibe => AgentType::MistralVibe,
     }
 }
 
@@ -383,6 +386,7 @@ pub(crate) fn resolve_paths(app: McpAppType, env: &AgentEnv) -> AgentPaths {
         }
         McpAppType::CommandCode => crate::acp::command_code::command_code_mcp_json_path(),
         McpAppType::MiniMaxCode => crate::acp::minimax_code::mcp_json_path(),
+        McpAppType::MistralVibe => crate::acp::mistral_vibe::mcp_json_path(),
     };
     AgentPaths {
         servers,

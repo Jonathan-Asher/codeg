@@ -115,6 +115,10 @@ pub async fn run_preflight_with_env(
         )],
     };
 
+    if agent_type == AgentType::MistralVibe {
+        checks = check_mistral_vibe(runtime_env).await;
+    }
+
     let mut adapter = probe_adapter(&meta).await;
     if agent_type == AgentType::ZCode {
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -582,6 +586,138 @@ fn build_system_cli_check(
                 payload: install_url.to_string(),
             }],
         },
+    }
+}
+
+/// Mistral Vibe's rows: its `vibe-acp` (the user's `uv tool` install), the uv
+/// that installs and upgrades it, and whether Vibe is signed in — asked of
+/// `vibe-acp` itself (`_auth/status`, no session, nothing billed). An install
+/// older than [`crate::acp::mistral_vibe::MIN_VERSION`] is flagged on the
+/// Version Status card and is not asked.
+async fn check_mistral_vibe(
+    runtime_env: &std::collections::BTreeMap<String, String>,
+) -> Vec<CheckItem> {
+    use crate::acp::mistral_vibe as vibe;
+    let bin = crate::commands::acp::resolve_system_agent_binary_for(
+        AgentType::MistralVibe,
+        vibe::ACP_CMD,
+    );
+    let mut checks = vec![
+        mistral_vibe_cli_check(bin.as_deref()),
+        mistral_vibe_uv_check(vibe::resolve_uv().is_some(), bin.is_some()),
+    ];
+    let Some(bin) = bin else {
+        return checks;
+    };
+    let version =
+        crate::commands::acp::system_probed_version(AgentType::MistralVibe, &bin, None).await;
+    if version.as_deref().and_then(vibe::meets_minimum) == Some(false) {
+        return checks;
+    }
+    let env = crate::acp::connection::merge_agent_env(&[], runtime_env, None);
+    let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+    checks.push(mistral_vibe_sign_in_check(
+        vibe::ask(&bin, &env, &cwd, false).await,
+    ));
+    checks
+}
+
+fn mistral_vibe_cli_check(resolved: Option<&std::path::Path>) -> CheckItem {
+    use crate::acp::mistral_vibe as vibe;
+    let mut check = build_system_cli_check(vibe::ACP_CMD, vibe::INSTALL_URL, resolved);
+    if resolved.is_none() {
+        check.message = format!(
+            "{} was not found on PATH or in ~/.local/bin. Install Mistral Vibe from the \
+             Version Status card (it runs `uv tool install {}`), then refresh.",
+            vibe::ACP_CMD,
+            vibe::UV_PACKAGE
+        );
+    }
+    check
+}
+
+/// uv installs and upgrades Vibe. Without it a missing Vibe cannot be
+/// installed (a failure), while one that is there still runs (a warning).
+fn mistral_vibe_uv_check(uv_found: bool, vibe_found: bool) -> CheckItem {
+    let install_uv = || FixAction {
+        label: "Install uv".into(),
+        kind: FixActionKind::InstallUv,
+        payload: String::new(),
+    };
+    match (uv_found, vibe_found) {
+        (true, _) => CheckItem {
+            check_id: "uv_available".into(),
+            label: "uv".into(),
+            status: CheckStatus::Pass,
+            message: "uv is available to install and upgrade Mistral Vibe".into(),
+            fixes: vec![],
+        },
+        (false, true) => CheckItem {
+            check_id: "uv_available".into(),
+            label: "uv".into(),
+            status: CheckStatus::Warn,
+            message: "uv was not found, so Upgrade cannot run. Install uv to enable it.".into(),
+            fixes: vec![install_uv()],
+        },
+        (false, false) => CheckItem {
+            check_id: "uv_available".into(),
+            label: "uv".into(),
+            status: CheckStatus::Fail,
+            message: "uv (the Python tool installer) is not installed. Click Install uv, then \
+                      install Mistral Vibe."
+                .into(),
+            fixes: vec![install_uv()],
+        },
+    }
+}
+
+/// The sign-in row from one `_auth/status` ask.
+fn mistral_vibe_sign_in_check(
+    answer: Result<crate::acp::mistral_vibe::VibeAnswer, crate::acp::mistral_vibe::AskError>,
+) -> CheckItem {
+    use crate::acp::mistral_vibe as vibe;
+    let row = |status, message: String| CheckItem {
+        check_id: "vibe_sign_in".into(),
+        label: "Mistral sign-in".into(),
+        status,
+        message,
+        fixes: vec![],
+    };
+    match answer {
+        Ok(answer) if answer.auth.authenticated => {
+            let how = match answer.auth.state.as_str() {
+                "cli_oidc" => "with your Mistral account",
+                "os_keyring" | "vibe_home_env_file" => "with a key `vibe --setup` stored",
+                "auth_not_required" => "(this provider needs no sign-in)",
+                _ => "",
+            };
+            let version = answer.version.map(|v| format!(" {v}")).unwrap_or_default();
+            row(
+                CheckStatus::Pass,
+                format!("Signed in to Mistral Vibe{version} {how}")
+                    .trim_end()
+                    .to_string(),
+            )
+        }
+        Ok(answer) => {
+            let mut message = format!(
+                "Not signed in. In a terminal on this machine run `{}` (it opens Mistral's \
+                 sign-in), then refresh. Codeg never passes a MISTRAL_API_KEY to Vibe, so \
+                 turns run on the Vibe allowance.",
+                vibe::SIGN_IN_COMMAND
+            );
+            if let Some(error) = answer.auth.config_error {
+                message.push_str(&format!(" Vibe reports a config problem: {error}."));
+            }
+            row(CheckStatus::Fail, message)
+        }
+        Err(e) => row(
+            CheckStatus::Warn,
+            format!(
+                "Couldn't ask Mistral Vibe whether it is signed in: {}",
+                e.message()
+            ),
+        ),
     }
 }
 
@@ -1102,5 +1238,57 @@ mod system_cli_tests {
         assert_eq!(result.checks.len(), 1);
         assert_eq!(result.checks[0].check_id, "system_cli");
         assert!(result.adapter.is_none());
+    }
+
+    #[test]
+    fn mistral_vibe_missing_cli_points_at_the_uv_install() {
+        let check = mistral_vibe_cli_check(None);
+        assert_eq!(check.check_id, "system_cli");
+        assert!(matches!(check.status, CheckStatus::Fail));
+        assert!(check.message.contains("uv tool install mistral-vibe"));
+        assert!(matches!(check.fixes[0].kind, FixActionKind::OpenUrl));
+        let found = mistral_vibe_cli_check(Some(std::path::Path::new("/u/.local/bin/vibe-acp")));
+        assert!(matches!(found.status, CheckStatus::Pass));
+    }
+
+    #[test]
+    fn mistral_vibe_needs_uv_to_install_but_not_to_run() {
+        assert!(matches!(
+            mistral_vibe_uv_check(true, false).status,
+            CheckStatus::Pass
+        ));
+        let warn = mistral_vibe_uv_check(false, true);
+        assert!(matches!(warn.status, CheckStatus::Warn));
+        assert!(matches!(warn.fixes[0].kind, FixActionKind::InstallUv));
+        let fail = mistral_vibe_uv_check(false, false);
+        assert_eq!(fail.check_id, "uv_available");
+        assert!(matches!(fail.status, CheckStatus::Fail));
+        assert!(matches!(fail.fixes[0].kind, FixActionKind::InstallUv));
+    }
+
+    #[test]
+    fn mistral_vibe_sign_in_row_says_how_to_sign_in() {
+        use crate::acp::mistral_vibe::{AskError, VibeAnswer, VibeAuthStatus};
+        let answer = |authenticated: bool, state: &str| {
+            Ok(VibeAnswer {
+                version: Some("3.2.4".into()),
+                auth: VibeAuthStatus {
+                    authenticated,
+                    state: state.into(),
+                    config_error: None,
+                },
+                allowance: None,
+            })
+        };
+        let out = mistral_vibe_sign_in_check(answer(false, "signed_out"));
+        assert_eq!(out.check_id, "vibe_sign_in");
+        assert!(matches!(out.status, CheckStatus::Fail));
+        assert!(out.message.contains("vibe --setup"));
+        let ok = mistral_vibe_sign_in_check(answer(true, "cli_oidc"));
+        assert!(matches!(ok.status, CheckStatus::Pass));
+        assert!(ok.message.contains("Mistral account"));
+        let err = mistral_vibe_sign_in_check(Err(AskError::Failed("boom".into())));
+        assert!(matches!(err.status, CheckStatus::Warn));
+        assert!(err.message.contains("boom"));
     }
 }

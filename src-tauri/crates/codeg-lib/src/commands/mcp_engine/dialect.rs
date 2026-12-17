@@ -61,6 +61,7 @@ fn family(app: McpAppType) -> Family {
         | McpAppType::DeepSeek
         | McpAppType::ZCode
         | McpAppType::MiniMaxCode
+        | McpAppType::MistralVibe
         | McpAppType::Antigravity => Family::Generic,
         McpAppType::Gemini | McpAppType::Qoder => Family::Gemini,
         McpAppType::Cline => Family::Cline,

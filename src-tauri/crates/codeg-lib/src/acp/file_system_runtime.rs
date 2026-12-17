@@ -936,12 +936,14 @@ fn agent_root_slots(agent_type: AgentType) -> &'static [RootSlot] {
         // 1.86.3, 1.88.0, 1.88.1, 1.88.2 and 1.88.4). So is MiniMax Code: its
         // tools
         // run in-process and it sends codeg no `fs/*` or `terminal/*` request
-        // (verified against 0.7.0).
+        // (verified against 0.7.0). Mistral Vibe likewise runs its own file
+        // and shell tools (verified against 3.2.4).
         AgentType::Custom(_)
         | AgentType::ZCode
         | AgentType::Trae
         | AgentType::CommandCode
-        | AgentType::MiniMaxCode => &[],
+        | AgentType::MiniMaxCode
+        | AgentType::MistralVibe => &[],
     }
 }
 

@@ -244,6 +244,7 @@ import {
 } from "./deepseek-model-list-editor"
 import { DeepSeekProviderRoutesEditor } from "./deepseek-provider-routes-editor"
 import { MiniMaxCodeConfigPanel } from "./minimax-code-config-panel"
+import { MistralVibeConfigPanel } from "./mistral-vibe-config-panel"
 import { KimiCodeConfigPanel } from "./kimi-code-config-panel"
 import { PiConfigPanel } from "./pi-config-panel"
 import { QoderConfigPanel } from "./qoder-config-panel"
@@ -1133,6 +1134,12 @@ export function importantEnvKeysByAgent(
   if (agentType === "minimax_code") {
     // Reuse mcode's own configuration and authentication. Do not offer
     // generic OpenAI fields that the native CLI does not consume.
+    return { apiBaseUrl: [], apiKey: [], model: [] }
+  }
+  if (agentType === "mistral_vibe") {
+    // Vibe signs in with its own login (`vibe --setup`). A Mistral key in its
+    // environment would bill turns to the API allowance, so there is no key
+    // field, and the backend strips any key variable from the launch.
     return { apiBaseUrl: [], apiKey: [], model: [] }
   }
   if (agentType === "command_code") {
@@ -4790,18 +4797,53 @@ export function buildVersionCheck(
     // was removed (a refresh keeps the last version it saw). Without a
     // preflight answer yet, a known version is the evidence there is.
     const found = systemCliFound ?? Boolean(installed)
+    // Mistral Vibe installs and upgrades through uv (`installs_with_uv`):
+    // the action stays greyed out until uv is ready, like a uvx agent's.
+    const uvGated = agent.installs_with_uv === true && !uvReady
+    if (
+      found &&
+      installed &&
+      agent.minimum_version &&
+      compareReleaseVersion(installed, agent.minimum_version) < 0
+    ) {
+      return {
+        check_id: "version_status",
+        label: acpText("version.statusLabel", "Version Status"),
+        status: "fail",
+        message: acpText(
+          "version.belowMinimum",
+          "Local: {localVersion}. Codeg needs {minimumVersion} or newer; upgrade it to open sessions.",
+          {
+            localVersion: installed,
+            minimumVersion: agent.minimum_version,
+          }
+        ),
+        fixes: [
+          {
+            label: acpText("actions.upgrade", "Upgrade"),
+            kind: "upgrade_system",
+            payload: agent.agent_type,
+            disabled: uvGated,
+          },
+        ],
+      }
+    }
     if (found) {
       return {
         check_id: "version_status",
         label: acpText("version.statusLabel", "Version Status"),
         status: "pass",
         message: acpText(
-          agent.supports_self_update
-            ? "version.systemInstalledUpdatable"
-            : "version.systemInstalled",
-          agent.supports_self_update
-            ? "{versionText}. Official install; Upgrade runs its own updater."
-            : "{versionText}. Managed by its own installer; Codeg launches it as-is.",
+          agent.installs_with_uv
+            ? "version.systemInstalledUv"
+            : agent.supports_self_update
+              ? "version.systemInstalledUpdatable"
+              : "version.systemInstalled",
+          agent.installs_with_uv
+            ? "{versionText}. Installed with uv; Upgrade runs uv tool upgrade."
+            : agent.supports_self_update
+              ? "{versionText}. Official install; Upgrade runs its own updater."
+              : "{versionText}. Managed by its own installer; Codeg launches it as-is.",
           {
             versionText: installed
               ? acpText("version.localOnly", "Local: {localVersion}", {
@@ -4819,9 +4861,40 @@ export function buildVersionCheck(
                 label: acpText("actions.upgrade", "Upgrade"),
                 kind: "upgrade_system",
                 payload: agent.agent_type,
+                disabled: uvGated,
               },
             ]
           : [],
+      }
+    }
+    if (agent.installs_with_uv) {
+      // The same action installs when nothing is there (`uv tool install`).
+      const fixes: UiFixAction[] = [
+        {
+          label: acpText("actions.install", "Install"),
+          kind: "upgrade_system",
+          payload: agent.agent_type,
+          disabled: uvGated,
+        },
+      ]
+      if (agent.install_url) {
+        fixes.push({
+          label: acpText("actions.installGuide", "Install guide"),
+          kind: "open_url",
+          payload: agent.install_url,
+        })
+      }
+      return {
+        check_id: "version_status",
+        label: acpText("version.statusLabel", "Version Status"),
+        status: "fail",
+        message: acpText(
+          uvGated ? "version.uvToolNeedsUv" : "version.uvToolMissing",
+          uvGated
+            ? "Not installed. Install uv with the uv check below first."
+            : "Not installed. Install runs uv tool install, then refresh."
+        ),
+        fixes,
       }
     }
     return {
@@ -5160,7 +5233,9 @@ export function getAgentChecks(
     (check) => check.check_id === "uv_available"
   )
   const uvReady =
-    agent.distribution_type !== "uvx" || !uvCheck || uvCheck.status === "pass"
+    (agent.distribution_type !== "uvx" && agent.installs_with_uv !== true) ||
+    !uvCheck ||
+    uvCheck.status === "pass"
   const systemCliCheck = current?.result?.checks?.find(
     (check) => check.check_id === "system_cli"
   )
@@ -12370,6 +12445,8 @@ base_url = "https://api.openai.com/v1"`}
                   />
                 ) : selectedAgent.agent_type === "minimax_code" ? (
                   <MiniMaxCodeConfigPanel />
+                ) : selectedAgent.agent_type === "mistral_vibe" ? (
+                  <MistralVibeConfigPanel />
                 ) : selectedAgent.agent_type === "kimi_code" ? (
                   <KimiCodeConfigPanel
                     agent={selectedAgent}

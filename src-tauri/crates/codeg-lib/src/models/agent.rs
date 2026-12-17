@@ -8,9 +8,10 @@ pub const CUSTOM_AGENT_WIRE_PREFIX: &str = "custom:";
 
 /// Which agent backs a conversation.
 ///
-/// The twenty named variants are compile-time built-ins with hand-written
+/// The twenty-one named variants are compile-time built-ins with hand-written
 /// launch metadata (`acp::registry`). Most use a dedicated transcript parser;
-/// ZCode, TRAE CLI, Command Code and MiniMax Code use the Codeg-owned ACP transcript.
+/// ZCode, TRAE CLI, Command Code, MiniMax Code and Mistral Vibe use the
+/// Codeg-owned ACP transcript.
 /// [`AgentType::Custom`] is the open end: a user-registered
 /// ACP agent whose launch metadata lives in the database
 /// (`acp::custom_registry`) and whose history comes from codeg's own ACP
@@ -42,12 +43,13 @@ pub enum AgentType {
     Trae,
     CommandCode,
     MiniMaxCode,
+    MistralVibe,
     /// A user-registered ACP agent, identified by its ACP-registry id
     /// (interned). Ordered last so built-ins keep their relative order.
     Custom(&'static str),
 }
 
-/// The twenty compile-time agents, in declaration order. Does NOT include
+/// The twenty-one compile-time agents, in declaration order. Does NOT include
 /// custom agents — use [`crate::acp::registry::all_acp_agents`] for the live
 /// set that includes them.
 pub const BUILTIN_AGENT_TYPES: &[AgentType] = &[
@@ -71,6 +73,7 @@ pub const BUILTIN_AGENT_TYPES: &[AgentType] = &[
     AgentType::Trae,
     AgentType::CommandCode,
     AgentType::MiniMaxCode,
+    AgentType::MistralVibe,
 ];
 
 impl AgentType {
@@ -88,6 +91,7 @@ impl AgentType {
                 | AgentType::Trae
                 | AgentType::CommandCode
                 | AgentType::MiniMaxCode
+                | AgentType::MistralVibe
         )
     }
 
@@ -135,6 +139,7 @@ impl AgentType {
             AgentType::Trae => Cow::Borrowed("trae"),
             AgentType::CommandCode => Cow::Borrowed("command_code"),
             AgentType::MiniMaxCode => Cow::Borrowed("minimax_code"),
+            AgentType::MistralVibe => Cow::Borrowed("mistral_vibe"),
             AgentType::Custom(id) => Cow::Owned(format!("{CUSTOM_AGENT_WIRE_PREFIX}{id}")),
         }
     }
@@ -163,6 +168,7 @@ impl AgentType {
             "trae" => Some(AgentType::Trae),
             "command_code" => Some(AgentType::CommandCode),
             "minimax_code" => Some(AgentType::MiniMaxCode),
+            "mistral_vibe" => Some(AgentType::MistralVibe),
             other => other
                 .strip_prefix(CUSTOM_AGENT_WIRE_PREFIX)
                 .and_then(AgentType::custom),
@@ -255,6 +261,7 @@ impl fmt::Display for AgentType {
             AgentType::Trae => write!(f, "TRAE CLI"),
             AgentType::CommandCode => write!(f, "Command Code"),
             AgentType::MiniMaxCode => write!(f, "MiniMax Code"),
+            AgentType::MistralVibe => write!(f, "Mistral Vibe"),
             // Prefer the registered display name; fall back to the raw id when
             // the registry has not been hydrated (or the agent was deleted
             // while conversations still reference it).
@@ -295,6 +302,7 @@ mod tests {
             (AgentType::Trae, "trae"),
             (AgentType::CommandCode, "command_code"),
             (AgentType::MiniMaxCode, "minimax_code"),
+            (AgentType::MistralVibe, "mistral_vibe"),
         ];
         for (agent, wire) in expected {
             assert_eq!(agent.as_wire(), wire);
@@ -414,6 +422,19 @@ mod tests {
             let custom = AgentType::custom(id).expect("previously valid custom id");
             assert_eq!(AgentType::from_wire(&format!("custom:{id}")), Some(custom));
             assert_ne!(custom, AgentType::MiniMaxCode);
+        }
+    }
+
+    #[test]
+    fn mistral_vibe_builtin_keeps_hand_registered_custom_identities_apart() {
+        assert!(AgentType::MistralVibe.uses_acp_transcript());
+        assert_eq!(AgentType::MistralVibe.to_string(), "Mistral Vibe");
+        // `mistral-vibe` is the ACP registry's id: a user who added Vibe from
+        // the registry before it was built in keeps that custom agent.
+        for id in ["mistral-vibe", "vibe", "vibe-acp"] {
+            let custom = AgentType::custom(id).expect("previously valid custom id");
+            assert_eq!(AgentType::from_wire(&format!("custom:{id}")), Some(custom));
+            assert_ne!(custom, AgentType::MistralVibe);
         }
     }
 

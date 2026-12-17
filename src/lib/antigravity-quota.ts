@@ -168,6 +168,15 @@ export function showsAntigravityCard(
   )
 }
 
+/** Whether the page shows the Mistral Vibe card: once `vibe-acp` is
+ *  installed on the server. */
+export function showsMistralVibeCard(
+  report: ProviderUsageReport | null
+): boolean {
+  const read = report?.mistral_vibe
+  return read != null && read.state !== "not_installed"
+}
+
 /** Whether the page shows the Mistral card: Pi used Mistral this month or
  *  the month before, or the plan was set up. */
 export function showsMistralCard(report: ProviderUsageReport | null): boolean {

@@ -10,6 +10,10 @@
 //!   composer reads the same cached answer ([`get_antigravity_quota_core`]).
 //! * **Mistral** (through Pi) is estimated ([`super::mistral`]): the month's
 //!   Mistral calls in Pi's own logs, priced, against the plan's credits.
+//! * **Mistral Vibe** is asked ([`crate::acp::mistral_vibe`]): `vibe-acp`'s
+//!   own `_account/read`, the monthly Vibe allowance its `/usage` screen
+//!   shows, read through an empty session (no prompt, nothing billed). Asked
+//!   when the page opens and on Refresh, reused for [`VIBE_TTL`].
 //! * **Every other agent** codeg ran lately reports no limits anywhere codeg
 //!   may read them (Pi's provider keys, Gemini CLI, OpenCode, …). Each gets a
 //!   row saying so, with what codeg itself counted from its session logs, so
@@ -25,6 +29,7 @@ use super::antigravity::{self, AntigravityQuotaRead, AntigravityReadState};
 use super::grok::{self, GrokReadError};
 use super::mistral::{self, MistralPlanRead, MistralPlanSettings};
 use super::{now_secs, observe_grok_snapshot, PlanUsageSnapshot};
+use crate::acp::mistral_vibe::{self as vibe, VibeAllowance};
 use crate::app_error::AppCommandError;
 use crate::db::service::agent_setting_service;
 use crate::db::service::token_usage_accounts_service as accounts_service;
@@ -34,6 +39,9 @@ use crate::web::event_bridge::EventEmitter;
 
 /// How long a Grok answer is reused before the page asks again.
 const GROK_TTL: Duration = Duration::from_secs(120);
+/// How long a Mistral Vibe answer is reused: asking starts `vibe-acp` (about
+/// 200 MB for a few seconds) and opens a session.
+const VIBE_TTL: Duration = Duration::from_secs(300);
 /// How long an Antigravity answer with numbers stands: asking is a start of
 /// the whole CLI, and the limits move in hours. Refresh doesn't shorten it.
 pub(crate) const ANTIGRAVITY_TTL: Duration = Duration::from_secs(10 * 60);
@@ -79,6 +87,32 @@ pub struct GrokUsageRead {
     pub snapshot: Option<PlanUsageSnapshot>,
 }
 
+/// The newest ask of Mistral Vibe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MistralVibeUsageRead {
+    pub state: ProviderReadState,
+    /// Why there are no numbers, for a state other than `ok`.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Epoch seconds of the ask.
+    pub checked_at: i64,
+    /// What Vibe reported, when it reported an account (also for a plan
+    /// without an allowance, so the card can say which plan it is).
+    #[serde(default)]
+    pub allowance: Option<VibeAllowance>,
+}
+
+impl MistralVibeUsageRead {
+    fn without_numbers(state: ProviderReadState, message: Option<String>, checked_at: i64) -> Self {
+        Self {
+            state,
+            message,
+            checked_at,
+            allowance: None,
+        }
+    }
+}
+
 /// An agent codeg ran lately whose limits nothing reports.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UnreportedAgentUsage {
@@ -99,6 +133,7 @@ pub struct ProviderUsageReport {
     pub grok: GrokUsageRead,
     pub antigravity: AntigravityQuotaRead,
     pub mistral: MistralPlanRead,
+    pub mistral_vibe: MistralVibeUsageRead,
     pub unreported: Vec<UnreportedAgentUsage>,
 }
 
@@ -220,6 +255,179 @@ async fn grok_read(
         observe_grok_snapshot(emitter, snapshot);
     }
     remember_grok(&read);
+    read
+}
+
+// ─── Mistral Vibe ───────────────────────────────────────────────────────
+
+static VIBE_CACHE: std::sync::Mutex<Option<(Instant, MistralVibeUsageRead)>> =
+    std::sync::Mutex::new(None);
+/// One ask at a time: a page opened in two windows asks once.
+static VIBE_ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn cached_vibe() -> Option<MistralVibeUsageRead> {
+    VIBE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .filter(|(at, _)| at.elapsed() < VIBE_TTL)
+        .map(|(_, read)| read.clone())
+}
+
+/// The read one answer comes to. Vibe's own `/usage` wording for an account
+/// without an allowance.
+pub(crate) fn vibe_read_of(
+    answer: Result<vibe::VibeAnswer, vibe::AskError>,
+    checked_at: i64,
+) -> MistralVibeUsageRead {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(vibe::AskError::NotStarted(m)) => {
+            return MistralVibeUsageRead::without_numbers(
+                ProviderReadState::NotInstalled,
+                Some(m),
+                checked_at,
+            )
+        }
+        Err(vibe::AskError::Failed(m)) => {
+            return MistralVibeUsageRead::without_numbers(
+                ProviderReadState::Failed,
+                Some(m),
+                checked_at,
+            )
+        }
+    };
+    if !answer.auth.authenticated {
+        return MistralVibeUsageRead::without_numbers(
+            ProviderReadState::NotSignedIn,
+            Some(format!(
+                "Mistral Vibe isn't signed in. Run `{}` in a terminal on this machine.",
+                vibe::SIGN_IN_COMMAND
+            )),
+            checked_at,
+        );
+    }
+    let allowance = match answer.allowance {
+        Some(Ok(allowance)) => allowance,
+        Some(Err(message)) => {
+            return MistralVibeUsageRead::without_numbers(
+                ProviderReadState::Failed,
+                Some(message),
+                checked_at,
+            )
+        }
+        None => {
+            return MistralVibeUsageRead::without_numbers(
+                ProviderReadState::Failed,
+                None,
+                checked_at,
+            )
+        }
+    };
+    let (state, message) = if allowance.used_percent.is_some() {
+        (ProviderReadState::Ok, None)
+    } else if matches!(
+        allowance.account_status.as_deref(),
+        Some("unauthorized" | "missing_key")
+    ) {
+        (
+            ProviderReadState::NotSignedIn,
+            Some("Mistral refused Vibe's sign-in. Run `vibe --setup` again.".to_string()),
+        )
+    } else {
+        match allowance.plan_kind.as_deref() {
+            Some("api") => (
+                ProviderReadState::Unsupported,
+                Some(
+                    "Vibe is signed in with an API key billed per use, so there is no Vibe \
+                     allowance. Sign in with your Mistral account (`vibe --setup`) to use it."
+                        .to_string(),
+                ),
+            ),
+            Some("mistral_code") => (
+                ProviderReadState::Unsupported,
+                Some("Codestral keys have no Vibe allowance.".to_string()),
+            ),
+            _ if [&allowance.plan_name, &allowance.plan_title]
+                .iter()
+                .any(|v| v.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("team"))) =>
+            {
+                (
+                    ProviderReadState::TeamManaged,
+                    Some("Your admin can see the Team plan's usage.".to_string()),
+                )
+            }
+            _ => (
+                ProviderReadState::Failed,
+                Some("Mistral didn't report the Vibe allowance this time.".to_string()),
+            ),
+        }
+    };
+    MistralVibeUsageRead {
+        state,
+        message,
+        checked_at,
+        allowance: Some(allowance),
+    }
+}
+
+async fn ask_vibe_now(db: &AppDatabase) -> MistralVibeUsageRead {
+    let checked_at = now_secs();
+    let Some(program) = crate::commands::acp::resolve_system_agent_binary_for(
+        AgentType::MistralVibe,
+        vibe::ACP_CMD,
+    ) else {
+        return MistralVibeUsageRead::without_numbers(
+            ProviderReadState::NotInstalled,
+            None,
+            checked_at,
+        );
+    };
+    if let Some(version) =
+        crate::commands::acp::system_probed_version(AgentType::MistralVibe, &program, None).await
+    {
+        if vibe::meets_minimum(&version) == Some(false) {
+            return MistralVibeUsageRead::without_numbers(
+                ProviderReadState::Unsupported,
+                Some(vibe::outdated_message(&version)),
+                checked_at,
+            );
+        }
+    }
+    let scratch = match vibe::scratch_cwd() {
+        Ok(dir) => dir,
+        Err(e) => {
+            return MistralVibeUsageRead::without_numbers(
+                ProviderReadState::Failed,
+                Some(e.to_string()),
+                checked_at,
+            )
+        }
+    };
+    let env = vibe::launch_env(db).await;
+    vibe_read_of(
+        vibe::ask(&program, &env, scratch.path(), true).await,
+        checked_at,
+    )
+}
+
+/// Mistral Vibe's read: the cached one within [`VIBE_TTL`] unless `force`.
+async fn vibe_read(db: &AppDatabase, force: bool) -> MistralVibeUsageRead {
+    if !force {
+        if let Some(read) = cached_vibe() {
+            return read;
+        }
+    }
+    let _asking = VIBE_ASKING.lock().await;
+    if !force {
+        if let Some(read) = cached_vibe() {
+            return read;
+        }
+    }
+    let read = ask_vibe_now(db).await;
+    *VIBE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((Instant::now(), read.clone()));
     read
 }
 
@@ -355,10 +563,11 @@ pub async fn get_provider_usage_core(
     force: bool,
 ) -> Result<ProviderUsageReport, AppCommandError> {
     let now = Utc::now();
-    let (grok, antigravity, mistral, rows) = tokio::join!(
+    let (grok, antigravity, mistral, mistral_vibe, rows) = tokio::join!(
         grok_read(db, data_dir, emitter, force),
         antigravity_read(db, AntigravityAsk::IfStale),
         mistral::mistral_read(db, force),
+        vibe_read(db, force),
         accounts_service::agent_recent_usage(
             &db.conn,
             now - chrono::Duration::days(UNREPORTED_DAYS),
@@ -379,10 +588,15 @@ pub async fn get_provider_usage_core(
     if antigravity.state != AntigravityReadState::NotInstalled {
         unreported.retain(|row| row.agent_type != "antigravity");
     }
+    // So does Mistral Vibe.
+    if mistral_vibe.state != ProviderReadState::NotInstalled {
+        unreported.retain(|row| row.agent_type != "mistral_vibe");
+    }
     Ok(ProviderUsageReport {
         grok,
         antigravity,
         mistral,
+        mistral_vibe,
         unreported,
     })
 }
@@ -561,6 +775,62 @@ mod tests {
     }
 
     #[test]
+    fn mistral_vibe_reads_come_to_the_states_the_card_shows() {
+        use crate::acp::mistral_vibe::{AskError, VibeAnswer, VibeAuthStatus};
+        let signed_in = |allowance: Option<Result<VibeAllowance, String>>| {
+            Ok(VibeAnswer {
+                version: Some("3.2.4".into()),
+                auth: VibeAuthStatus {
+                    authenticated: true,
+                    state: "cli_oidc".into(),
+                    config_error: None,
+                },
+                allowance,
+            })
+        };
+        let account = |plan: &str, used: Option<f64>| VibeAllowance {
+            account_status: Some("ready".into()),
+            plan_kind: Some(plan.into()),
+            plan_name: Some("PRO".into()),
+            plan_title: Some("Pro".into()),
+            used_percent: used,
+            resets_at: Some(10),
+            payg_enabled: false,
+        };
+
+        let ok = vibe_read_of(signed_in(Some(Ok(account("chat", Some(40.0))))), 7);
+        assert_eq!(ok.state, ProviderReadState::Ok);
+        assert_eq!(ok.allowance.unwrap().used_percent, Some(40.0));
+
+        let api = vibe_read_of(signed_in(Some(Ok(account("api", None)))), 7);
+        assert_eq!(api.state, ProviderReadState::Unsupported);
+        assert!(api.message.unwrap().contains("API key"));
+        assert!(api.allowance.is_some(), "the plan still shows");
+
+        let out = vibe_read_of(
+            Ok(VibeAnswer {
+                version: None,
+                auth: VibeAuthStatus {
+                    authenticated: false,
+                    state: "signed_out".into(),
+                    config_error: None,
+                },
+                allowance: None,
+            }),
+            7,
+        );
+        assert_eq!(out.state, ProviderReadState::NotSignedIn);
+        assert!(out.message.unwrap().contains("vibe --setup"));
+
+        let failed = vibe_read_of(signed_in(Some(Err("whoami failed".into()))), 7);
+        assert_eq!(failed.state, ProviderReadState::Failed);
+        assert_eq!(failed.message.as_deref(), Some("whoami failed"));
+
+        let missing = vibe_read_of(Err(AskError::NotStarted("no".into())), 7);
+        assert_eq!(missing.state, ProviderReadState::NotInstalled);
+    }
+
+    #[test]
     fn the_report_serializes_in_the_shape_the_frontend_reads() {
         let snapshot = grok::snapshot_from_billing(
             &serde_json::json!({"config": {"creditUsagePercent": 25.0}}),
@@ -582,6 +852,11 @@ mod tests {
                 start - chrono::Duration::days(60),
                 start - chrono::Duration::days(30),
                 start,
+                3,
+            ),
+            mistral_vibe: MistralVibeUsageRead::without_numbers(
+                ProviderReadState::NotInstalled,
+                None,
                 3,
             ),
             unreported: vec![UnreportedAgentUsage {
@@ -606,9 +881,19 @@ mod tests {
             })
         );
         assert_eq!(value["mistral"]["status"], "ok");
+        assert_eq!(
+            value["mistral_vibe"],
+            serde_json::json!({
+                "state": "not_installed",
+                "message": null,
+                "checked_at": 3,
+                "allowance": null,
+            })
+        );
         let object = value.as_object_mut().unwrap();
         object.remove("antigravity");
         object.remove("mistral");
+        object.remove("mistral_vibe");
         assert_eq!(
             value,
             serde_json::json!({

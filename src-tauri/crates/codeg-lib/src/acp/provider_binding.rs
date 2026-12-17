@@ -139,6 +139,7 @@ mod tests {
         // These keep their own provider configuration.
         assert!(!accepts_provider(AgentType::OpenCode));
         assert!(!accepts_provider(AgentType::MiniMaxCode));
+        assert!(!accepts_provider(AgentType::MistralVibe));
     }
 
     fn provider(endpoints: &str) -> model_provider::Model {

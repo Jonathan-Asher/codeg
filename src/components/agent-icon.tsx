@@ -604,6 +604,37 @@ const MiniMaxCodeColorIcon = memo(function MiniMaxCodeColorIcon({
   )
 })
 
+// A compact pixel "M" in Mistral's warm palette, not a reproduction of
+// Mistral's logo.
+const MistralVibeColorIcon = memo(function MistralVibeColorIcon({
+  size = "1em",
+}: IconProps) {
+  return (
+    <svg
+      height={size}
+      style={baseSvgStyle}
+      viewBox="0 0 24 24"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <title>Mistral Vibe</title>
+      <rect x="2" y="2" width="4" height="4" fill="#FFD800" />
+      <rect x="18" y="2" width="4" height="4" fill="#FFD800" />
+      <rect x="2" y="6" width="4" height="4" fill="#FFAF00" />
+      <rect x="6" y="6" width="4" height="4" fill="#FFAF00" />
+      <rect x="14" y="6" width="4" height="4" fill="#FFAF00" />
+      <rect x="18" y="6" width="4" height="4" fill="#FFAF00" />
+      <rect x="2" y="10" width="4" height="4" fill="#FF8205" />
+      <rect x="10" y="10" width="4" height="4" fill="#FF8205" />
+      <rect x="18" y="10" width="4" height="4" fill="#FF8205" />
+      <rect x="2" y="14" width="4" height="4" fill="#FA500F" />
+      <rect x="18" y="14" width="4" height="4" fill="#FA500F" />
+      <rect x="2" y="18" width="4" height="4" fill="#E10500" />
+      <rect x="18" y="18" width="4" height="4" fill="#E10500" />
+    </svg>
+  )
+})
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyIcon = React.ComponentType<any>
 
@@ -614,6 +645,7 @@ const COLOR_ICONS: Partial<Record<AgentType, AnyIcon>> = {
   open_claw: OpenClawColorIcon,
   kimi_code: KimiCodeColorIcon,
   minimax_code: MiniMaxCodeColorIcon,
+  mistral_vibe: MistralVibeColorIcon,
   pi: PiColorIcon,
   deepseek: DeepSeekColorIcon,
   kiro: KiroColorIcon,

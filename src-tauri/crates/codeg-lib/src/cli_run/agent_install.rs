@@ -268,6 +268,7 @@ mod tests {
             ("kiro", "not_installable"),
             ("trae", "not_installable"),
             ("minimax_code", "not_installable"),
+            ("mistral_vibe", "not_installable"),
         ] {
             let err = installable(slug).unwrap_err();
             assert_eq!(err.body.error.code, code, "{slug}");

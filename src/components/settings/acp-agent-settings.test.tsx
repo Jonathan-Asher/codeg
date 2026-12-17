@@ -1592,6 +1592,100 @@ describe("unreviewed latest release in Version Status", () => {
   })
 })
 
+describe("Mistral Vibe version status", () => {
+  const url = "https://docs.mistral.ai/vibe/code/use-vibe-in-other-ides"
+  const vibe = (installed_version: string | null) =>
+    makeAgent({
+      agent_type: "mistral_vibe" as AgentType,
+      distribution_type: "system",
+      registry_version: null,
+      installed_version,
+      install_url: url,
+      supports_self_update: true,
+      installs_with_uv: true,
+      minimum_version: "3.2.0",
+    })
+  const preflight = (
+    cli: "pass" | "fail",
+    uv: "pass" | "fail" | "warn"
+  ): { result: PreflightResult } => ({
+    result: {
+      agent_type: "mistral_vibe" as AgentType,
+      agent_name: "Mistral Vibe",
+      passed: cli === "pass" && uv !== "fail",
+      checks: [
+        {
+          check_id: "system_cli",
+          label: "vibe-acp",
+          status: cli,
+          message: "",
+          fixes: [],
+        },
+        {
+          check_id: "uv_available",
+          label: "uv",
+          status: uv,
+          message: "",
+          fixes: [],
+        },
+      ],
+      adapter: null,
+    },
+  })
+  const versionCard = (checks: ReturnType<typeof getAgentChecks>) =>
+    checks.find((c) => c.check_id === "version_status")
+
+  it("offers a uv Install next to the guide when Vibe is missing", () => {
+    const card = versionCard(
+      getAgentChecks(vibe(null), preflight("fail", "pass"))
+    )
+    expect(card?.status).toBe("fail")
+    expect(card?.message).toContain("uv tool install")
+    expect(card?.fixes.map((fix) => fix.kind)).toEqual([
+      "upgrade_system",
+      "open_url",
+    ])
+    expect(card?.fixes[0]).toMatchObject({ disabled: false })
+  })
+
+  it("greys Install out until uv is there", () => {
+    const card = versionCard(
+      getAgentChecks(vibe(null), preflight("fail", "fail"))
+    )
+    expect(card?.fixes[0]).toMatchObject({
+      kind: "upgrade_system",
+      disabled: true,
+    })
+  })
+
+  it("names uv as the updater of an installed Vibe", () => {
+    const card = versionCard(
+      getAgentChecks(vibe("3.2.4"), preflight("pass", "pass"))
+    )
+    expect(card?.status).toBe("pass")
+    expect(card?.message).toContain("uv tool upgrade")
+    expect(card?.fixes.map((fix) => fix.kind)).toEqual(["upgrade_system"])
+  })
+
+  it("fails an install below the minimum with an Upgrade", () => {
+    const card = versionCard(
+      getAgentChecks(vibe("3.1.9"), preflight("pass", "pass"))
+    )
+    expect(card?.status).toBe("fail")
+    // Untranslated here: the fallback template, values unfilled.
+    expect(card?.message).toContain("or newer")
+    expect(card?.fixes.map((fix) => fix.kind)).toEqual(["upgrade_system"])
+  })
+
+  it("offers no key field", () => {
+    expect(importantEnvKeysByAgent("mistral_vibe")).toEqual({
+      apiBaseUrl: [],
+      apiKey: [],
+      model: [],
+    })
+  })
+})
+
 describe("getAgentChecks for a system agent", () => {
   const url = "https://kiro.dev/docs/getting-started/installation/"
   const kiro = (installed_version: string | null) =>

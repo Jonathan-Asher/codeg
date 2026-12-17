@@ -5011,6 +5011,7 @@ mod tests {
         assert!(agents.iter().any(|a| a == "trae"));
         assert!(agents.iter().any(|a| a == "command_code"));
         assert!(agents.iter().any(|a| a == "minimax_code"));
+        assert!(agents.iter().any(|a| a == "mistral_vibe"));
         // That the enum names every built-in agent codeg has is checked on
         // codeg's side (`codeg-lib/tests/companion_schema_agents.rs`): this
         // crate does not link codeg's library.
@@ -5143,6 +5144,7 @@ mod tests {
         assert_eq!(agents[17], "trae");
         assert_eq!(agents[18], "command_code");
         assert_eq!(agents[19], "minimax_code");
+        assert_eq!(agents[20], "mistral_vibe");
     }
 
     #[tokio::test]

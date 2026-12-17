@@ -322,7 +322,7 @@ pub fn current_platform() -> &'static str {
     }
 }
 
-/// The twenty built-in agents. Excludes user-registered custom agents — use
+/// The twenty-one built-in agents. Excludes user-registered custom agents — use
 /// [`all_acp_agents`] for the live set.
 pub fn builtin_acp_agents() -> Vec<AgentType> {
     vec![
@@ -346,10 +346,11 @@ pub fn builtin_acp_agents() -> Vec<AgentType> {
         AgentType::Trae,
         AgentType::CommandCode,
         AgentType::MiniMaxCode,
+        AgentType::MistralVibe,
     ]
 }
 
-/// Every agent codeg can currently drive: the twenty built-ins followed by
+/// Every agent codeg can currently drive: the twenty-one built-ins followed by
 /// the user's registered custom ACP agents (sorted by id).
 pub fn all_acp_agents() -> Vec<AgentType> {
     let mut agents = builtin_acp_agents();
@@ -390,6 +391,10 @@ pub fn registry_id_for(agent_type: AgentType) -> &'static str {
         AgentType::CommandCode => "codeg-command-code",
         // Preserve pre-existing hand-registered mcode / minimax-code agents.
         AgentType::MiniMaxCode => "codeg-minimax-code",
+        // The ACP registry publishes Vibe as `mistral-vibe`; prefixed so a
+        // Vibe added from the registry as a custom agent before it was built
+        // in keeps its own identity and transcript directory.
+        AgentType::MistralVibe => "codeg-mistral-vibe",
         // A custom agent's registry id IS its identity.
         AgentType::Custom(id) => id,
     }
@@ -417,6 +422,7 @@ pub fn from_registry_id(id: &str) -> Option<AgentType> {
         "codeg-trae-cli" => Some(AgentType::Trae),
         "codeg-command-code" => Some(AgentType::CommandCode),
         "codeg-minimax-code" => Some(AgentType::MiniMaxCode),
+        "codeg-mistral-vibe" => Some(AgentType::MistralVibe),
         // Only ids the user has actually registered resolve. An unregistered
         // id must stay `None` so the ACP-registry picker still offers it as
         // "addable" rather than treating it as already supported.
@@ -11466,6 +11472,29 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
                 update_args: None,
             },
         },
+        AgentType::MistralVibe => AcpAgentMeta {
+            agent_type,
+            supports_mcp: true,
+            name: "Mistral Vibe",
+            description: "Mistral's coding agent (native ACP via vibe-acp)",
+            // The user's own `uv tool install mistral-vibe`: the same install
+            // their terminal's `vibe --setup` signs in, so the login, config
+            // and version are one and the same. Install and Upgrade run uv
+            // (`crate::acp::mistral_vibe::UV_PACKAGE`), not the CLI itself,
+            // so `update_args` stays empty. The launch strips every Mistral
+            // API key from the environment (see `mistral_vibe::scrub_env`):
+            // a key there would bill the turn to the API allowance instead of
+            // the Vibe allowance. Models, modes and thinking levels come over
+            // the generic ACP config options; history is the Codeg-owned ACP
+            // transcript.
+            distribution: AgentDistribution::System {
+                cmd: crate::acp::mistral_vibe::ACP_CMD,
+                args: &[],
+                env: &[],
+                install_url: crate::acp::mistral_vibe::INSTALL_URL,
+                update_args: None,
+            },
+        },
         // Handled by the early return above; keep this match exhaustive.
         AgentType::Custom(_) => unreachable!("custom agents resolve via custom_registry"),
     }
@@ -11762,14 +11791,15 @@ mod tests {
             }
             other => panic!("expected system distribution for Kiro, got {other:?}"),
         }
-        // Kiro, TRAE CLI and MiniMax Code use the system distribution; every
-        // other built-in has a pinned version codeg installs itself
+        // Kiro, TRAE CLI, MiniMax Code and Mistral Vibe use the system
+        // distribution; every other built-in has a pinned version codeg
+        // installs itself
         // (Antigravity included — its CLI ships as a plain executable per
         // release target).
         for agent_type in builtin_acp_agents() {
             if !matches!(
                 agent_type,
-                AgentType::Kiro | AgentType::Trae | AgentType::MiniMaxCode
+                AgentType::Kiro | AgentType::Trae | AgentType::MiniMaxCode | AgentType::MistralVibe
             ) {
                 assert!(
                     get_agent_meta(agent_type).registry_version().is_some(),
@@ -11783,6 +11813,44 @@ mod tests {
     // up, so there is no pin, the launch is the user's `traecli acp serve`,
     // and Upgrade runs the CLI's own `traecli update`. Its registry id must
     // stay clear of every id a hand-registered custom TRAE entry could carry.
+    #[test]
+    fn mistral_vibe_launches_the_users_uv_install_without_a_pin() {
+        let meta = get_agent_meta(AgentType::MistralVibe);
+        assert_eq!(meta.name, "Mistral Vibe");
+        assert!(meta.supports_mcp);
+        assert_eq!(
+            registry_id_for(AgentType::MistralVibe),
+            "codeg-mistral-vibe"
+        );
+        assert_eq!(
+            from_registry_id("codeg-mistral-vibe"),
+            Some(AgentType::MistralVibe)
+        );
+        assert!(meta.registry_version().is_none());
+        assert!(!meta.supports_custom_version());
+        assert!(acp_adapter_relation(AgentType::MistralVibe).is_none());
+        match meta.distribution {
+            AgentDistribution::System {
+                cmd,
+                args,
+                env,
+                install_url,
+                update_args,
+            } => {
+                assert_eq!(cmd, "vibe-acp");
+                assert!(args.is_empty());
+                assert!(env.is_empty());
+                assert!(install_url.starts_with("https://docs.mistral.ai/"));
+                // Upgrades go through uv, not the CLI.
+                assert!(update_args.is_none());
+            }
+            other => panic!("expected system distribution, got {other:?}"),
+        }
+        // uv's tool bin dir is `~/.local/bin`, which the system resolver
+        // already probes.
+        assert!(binary_system_dirs(AgentType::MistralVibe).is_empty());
+    }
+
     #[test]
     fn minimax_code_launches_native_acp_without_overriding_configuration() {
         let meta = get_agent_meta(AgentType::MiniMaxCode);

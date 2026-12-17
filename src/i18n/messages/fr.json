@@ -1795,6 +1795,16 @@
       "globalHint": "Pour un compte international :",
       "modelHint": "Reconnectez après la configuration. mcode fournit modèles et modes d’autorisation dans la conversation."
     },
+    "mistralVibe": {
+      "title": "Configuration de Mistral Vibe",
+      "description": "Utilise la connexion et la configuration propres à Vibe. Codeg ne transmet jamais de clé API Mistral à Vibe : ses sessions consomment votre allocation Vibe, pas vos crédits API.",
+      "signInHint": "Pour vous connecter, lancez ceci une fois dans un terminal sur la machine où tourne codeg. La connexion Mistral s’ouvre dans votre navigateur :",
+      "statusHint": "La vérification « Connexion Mistral » ci-dessus indique si Vibe est connecté. Actualisez-la après la connexion, puis rouvrez la conversation.",
+      "installHint": "Installer et Mettre à jour sur la carte « État de la version » utilisent uv (Vibe 3.2.0 ou plus récent). À la main :",
+      "modeHint": "Les modes (Ask, Accept edits, Smart approve, Auto approve) sont propres à chaque conversation ; Smart approve est le mode par défaut de Vibe.",
+      "modelHint": "Choisir un modèle ou un niveau de réflexion l’enregistre dans le ~/.vibe/config.toml partagé de Vibe : il devient aussi la valeur par défaut de la CLI vibe et des nouvelles sessions.",
+      "keyHint": "MISTRAL_API_KEY et les autres variables de clé Mistral sont retirées de l’environnement de Vibe, même si elles sont définies dans les réglages de codeg ou dans votre shell."
+    },
     "kimiCode": {
       "configManagement": "Configuration de Kimi Code",
       "configDescription": "`kimi acp` exige une connexion enregistrée ; codeg écrit donc un fournisseur géré et un jeton d'accès local — l'inférence utilise toujours votre clé.",
@@ -2015,6 +2025,10 @@
       "systemInstalled": "{versionText}. Géré par son propre programme d'installation ; Codeg le lance tel quel.",
       "systemInstalledUpdatable": "{versionText}. Installation officielle ; Mettre à niveau lance son propre outil de mise à jour.",
       "systemMissing": "Introuvable sur cette machine. Installez-le avec le programme d'installation officiel, puis actualisez.",
+      "belowMinimum": "Local : {localVersion}. Codeg a besoin de {minimumVersion} ou plus récent ; mettez-le à jour pour ouvrir des sessions.",
+      "systemInstalledUv": "{versionText}. Installé avec uv ; Mettre à jour lance uv tool upgrade.",
+      "uvToolMissing": "Non installé. Installer lance uv tool install, puis actualisez.",
+      "uvToolNeedsUv": "Non installé. Installez d’abord uv avec la vérification uv ci-dessous.",
       "platformUnsupported": "{versionText}. La plateforme actuelle ne prend pas en charge cet agent.",
       "uvxNotReady": "{versionText}. uv n'est pas installé — installez-le depuis la vérification uv ci-dessous.",
       "clickInstall": "{versionText}. Cliquez sur Installer à droite.",
@@ -9324,6 +9338,23 @@
       "settingsHint": "Vibe Pro inclut 25,50 $ de crédits API par mois (mistral.ai/pricing, décembre 2026). Un mois sans ce jour se renouvelle à son dernier jour.",
       "save": "Enregistrer",
       "privacyNote": "Les chiffres de Mistral sont une estimation de codeg à partir des journaux de session de Pi : codeg n'appelle pas Mistral et ne lit pas votre clé."
+    },
+    "mistralVibe": {
+      "title": "Mistral Vibe",
+      "source": "Demandé à Vibe lui-même : l’allocation Vibe mensuelle qu’affiche son écran /usage",
+      "thisMonth": "Allocation Vibe de ce mois",
+      "usedPercent": "{percent} % utilisé",
+      "resets": "Renouvelée dans {duration} · {time}",
+      "paygBadge": "Paiement à l’usage activé",
+      "warningBadge": "Plus de 80 % utilisés",
+      "limitedBadge": "Allocation épuisée",
+      "warningNote": "Plus de 80 % de l’allocation Vibe de ce mois sont utilisés.",
+      "limitedNote": "L’allocation Vibe de ce mois est épuisée : Vibe est en pause jusqu’au renouvellement.",
+      "notSignedIn": "Vibe n’est pas connecté. Lancez vibe --setup dans un terminal sur cette machine, puis actualisez.",
+      "apiKeyPlan": "Vibe est connecté avec une clé API facturée à l’usage : il n’y a donc pas d’allocation Vibe. Connectez-vous avec votre compte Mistral (vibe --setup) pour l’utiliser.",
+      "failed": "Impossible de lire l’allocation Vibe cette fois-ci.",
+      "hint": "Distincte des crédits API de la carte Mistral : les sessions Vibe de codeg consomment cette allocation. La lire ouvre une session Vibe vide sans envoyer de prompt.",
+      "privacyNote": "Les chiffres de Mistral Vibe viennent de Vibe lui-même (une session vide, sans prompt) ; codeg ne lit jamais ses identifiants."
     },
     "unreported": {
       "title": "Autres abonnements",

@@ -17,7 +17,11 @@ import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useLimitResets } from "@/hooks/use-limit-resets"
 import { usePlanUsageReport } from "@/hooks/use-plan-usage-report"
 import { useProviderUsage } from "@/hooks/use-provider-usage"
-import { showsAntigravityCard, showsMistralCard } from "@/lib/antigravity-quota"
+import {
+  showsAntigravityCard,
+  showsMistralCard,
+  showsMistralVibeCard,
+} from "@/lib/antigravity-quota"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findProviderResets } from "@/lib/limit-resets"
 import { formatTokenCount } from "@/lib/token-format"
@@ -78,6 +82,7 @@ import {
 import { PoolResetRecommendations } from "./plan-usage-pool-resets"
 import { AntigravityCard } from "./plan-usage-antigravity"
 import { MistralCard } from "./plan-usage-mistral"
+import { MistralVibeCard } from "./plan-usage-mistral-vibe"
 
 /** How often relative times ("resets in 2h 14m") re-render. */
 const TICK_MS = 30_000
@@ -203,6 +208,13 @@ export function PlanUsagePage() {
                       onSettingsSaved={() => void providers.load(false)}
                     />
                   )}
+                {showsMistralVibeCard(providers.report) &&
+                  providers.report?.mistral_vibe && (
+                    <MistralVibeCard
+                      read={providers.report.mistral_vibe}
+                      now={now}
+                    />
+                  )}
               </div>
             ) : null}
 
@@ -225,6 +237,9 @@ export function PlanUsagePage() {
                 )}
                 {showsMistralCard(providers.report) && (
                   <> {t("mistral.privacyNote")}</>
+                )}
+                {showsMistralVibeCard(providers.report) && (
+                  <> {t("mistralVibe.privacyNote")}</>
                 )}
                 {report?.pool != null && <> {t("pool.privacyNote")}</>}
               </span>

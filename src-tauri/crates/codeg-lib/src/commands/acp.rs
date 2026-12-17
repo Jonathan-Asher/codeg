@@ -843,14 +843,27 @@ pub(crate) async fn verify_agent_installed(agent_type: AgentType) -> Result<(), 
             // The same resolution `build_agent` launches with; there is no
             // cache to consult. INVARIANT: see note above — "is not installed"
             // is a stable substring the frontend matches against.
-            if resolve_system_agent_binary_for(agent_type, cmd).is_some() {
-                Ok(())
-            } else {
-                Err(AcpError::SdkNotInstalled(format!(
+            let Some(bin) = resolve_system_agent_binary_for(agent_type, cmd) else {
+                return Err(AcpError::SdkNotInstalled(format!(
                     "{} is not installed. Please install it in Agent Settings.",
                     meta.name
-                )))
+                )));
+            };
+            // Mistral Vibe below 3.2.0 has no Vibe-allowance sessions over
+            // ACP; refuse it with the upgrade it needs. The probe is cached by
+            // the binary's mtime, so only the first connect after an install
+            // or upgrade runs `vibe-acp --version`. A version that cannot be
+            // read is not refused.
+            if agent_type == AgentType::MistralVibe {
+                if let Some(version) = system_probed_version(agent_type, &bin, None).await {
+                    if crate::acp::mistral_vibe::meets_minimum(&version) == Some(false) {
+                        return Err(AcpError::AgentRuntimeOutdated(
+                            crate::acp::mistral_vibe::outdated_message(&version),
+                        ));
+                    }
+                }
             }
+            Ok(())
         }
     }
 }
@@ -9528,6 +9541,7 @@ pub(crate) fn agent_system_instructions_path(agent_type: AgentType) -> Option<Pa
         AgentType::Hermes
         | AgentType::Cursor
         | AgentType::MiniMaxCode
+        | AgentType::MistralVibe
         | AgentType::OpenClaw
         | AgentType::Custom(_) => None,
     }
@@ -10166,8 +10180,9 @@ pub(crate) fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSp
         }
         // MiniMax Code's native profile roots and external skill discovery are
         // CLI-owned; do not install into a different profile than the launch
-        // env selects.
-        AgentType::MiniMaxCode => None,
+        // env selects. Mistral Vibe's skill discovery (`.vibe/skills`,
+        // `.agents/skills`, its plugins) is its own as well.
+        AgentType::MiniMaxCode | AgentType::MistralVibe => None,
         // codeg cannot detect where an arbitrary ACP agent loads skills from,
         // so custom agents are gated on the user's own declaration: that the
         // agent reads the shared `.agents/skills` store (the cross-agent
@@ -11555,6 +11570,9 @@ pub(crate) fn build_runtime_env_from_setting(
         .and_then(|model| model.env_json.as_deref())
         .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(raw).ok())
         .unwrap_or_default();
+    if agent_type == AgentType::MistralVibe {
+        merged.retain(|key, _| !crate::acp::mistral_vibe::is_api_key_var(key));
+    }
 
     let Some(raw_config_json) = local_config_json else {
         return merged;
@@ -11581,6 +11599,14 @@ pub(crate) fn build_runtime_env_from_setting(
     // Explicit env overrides remain available, but generic provider fields
     // must not synthesize OPENAI_* or invented MiniMax variables.
     if agent_type == AgentType::MiniMaxCode {
+        return merged;
+    }
+    // Mistral Vibe signs in with its own login, and a Mistral key in its
+    // environment would bill turns to the API allowance: no provider field is
+    // mapped, and a key an explicit override names is dropped (the launch
+    // also strips the ones codeg inherits; see `acp::mistral_vibe`).
+    if agent_type == AgentType::MistralVibe {
+        merged.retain(|key, _| !crate::acp::mistral_vibe::is_api_key_var(key));
         return merged;
     }
 
@@ -11939,7 +11965,7 @@ fn cascade_update_agent_config(
             // `KIRO_API_KEY` in the agent's env) and accepts no custom base
             // URL, so it stays off the model-provider credential cascade.
         }
-        AgentType::ZCode | AgentType::MiniMaxCode => {
+        AgentType::ZCode | AgentType::MiniMaxCode | AgentType::MistralVibe => {
             // Authentication and providers belong to the official agent runtime.
         }
         AgentType::Trae => {
@@ -14230,7 +14256,7 @@ pub(crate) async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgen
                     }
                     env.insert(key, trimmed.to_string());
                 }
-                if agent_type != AgentType::MiniMaxCode {
+                if !matches!(agent_type, AgentType::MiniMaxCode | AgentType::MistralVibe) {
                     let (api_base_url_key, api_key_key, model_key) = agent_env_keys(agent_type);
                     if let Some(value) = trim_non_empty(local_cfg.api_base_url) {
                         env.insert(api_base_url_key.to_string(), value);
@@ -14364,7 +14390,10 @@ pub(crate) async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgen
                     update_args: Some(_),
                     ..
                 }
-            ),
+            ) || agent_type == AgentType::MistralVibe,
+            installs_with_uv: agent_type == AgentType::MistralVibe,
+            minimum_version: (agent_type == AgentType::MistralVibe)
+                .then(|| crate::acp::mistral_vibe::MIN_VERSION.to_string()),
             custom_source: agent_type
                 .custom_id()
                 .and_then(crate::acp::custom_registry::source_of)
@@ -15669,6 +15698,9 @@ pub(crate) async fn acp_update_system_agent_core(
                 meta.name
             )));
         };
+        if agent_type == AgentType::MistralVibe {
+            return install_or_upgrade_mistral_vibe(agent_type, cmd, &task_id, db, emitter).await;
+        }
         let Some(update_args) = update_args else {
             return Err(system_agent_is_user_managed(meta.name, install_url));
         };
@@ -15726,6 +15758,60 @@ pub(crate) async fn acp_update_system_agent_core(
         ),
     }
     result
+}
+
+/// Install Mistral Vibe through uv, or upgrade the install that is there
+/// (`uv tool install|upgrade mistral-vibe`), then read the version back. The
+/// install is the user's own `uv tool` install: their terminal's `vibe` and
+/// the `vibe-acp` codeg launches stay one and the same. uv must be there; the
+/// preflight's "Install uv" provides codeg's own copy when it is not.
+async fn install_or_upgrade_mistral_vibe(
+    agent_type: AgentType,
+    cmd: &str,
+    task_id: &str,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+) -> Result<Option<String>, AcpError> {
+    let uv = crate::acp::mistral_vibe::resolve_uv().ok_or_else(|| {
+        AcpError::SdkNotInstalled(
+            "uv is not installed; install the uv runtime first (Install uv), then try again."
+                .to_string(),
+        )
+    })?;
+    let installed = resolve_system_agent_binary_for(agent_type, cmd).is_some();
+    let args = crate::acp::mistral_vibe::uv_tool_args(installed);
+    emit_agent_install_event(
+        emitter,
+        task_id,
+        AgentInstallEventKind::Log,
+        format!("$ {} {}", uv.display(), args.join(" ")),
+    );
+    let (success, stderr) =
+        run_streaming_command(&uv, &args, task_id, emitter, SYSTEM_UPDATE_TIMEOUT).await?;
+    if !success {
+        let detail = stderr.trim();
+        let verb = if installed { "upgrade" } else { "install" };
+        return Err(AcpError::protocol(if detail.is_empty() {
+            format!("Mistral Vibe {verb} failed")
+        } else {
+            format!("Mistral Vibe {verb} failed: {detail}")
+        }));
+    }
+    // uv puts the commands in its tool bin directory (`~/.local/bin`), which
+    // the system resolver probes even when it is not on codeg's PATH.
+    let Some(bin) = resolve_system_agent_binary_for(agent_type, cmd) else {
+        return Err(AcpError::protocol(
+            "uv finished, but vibe-acp is not on PATH or in ~/.local/bin. \
+             Check `uv tool dir --bin`, then refresh."
+                .to_string(),
+        ));
+    };
+    let version = system_probed_version(agent_type, &bin, None).await;
+    agent_setting_service::set_installed_version(&db.conn, agent_type, version.clone())
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?;
+    emit_acp_agents_updated(emitter, "system_agent_updated", Some(agent_type));
+    Ok(version)
 }
 
 #[cfg(feature = "tauri-runtime")]

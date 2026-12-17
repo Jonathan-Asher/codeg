@@ -51,6 +51,7 @@ pub mod limit_continue;
 pub mod manager;
 pub mod message_receipts;
 pub mod minimax_code;
+pub mod mistral_vibe;
 pub mod move_frame;
 pub(crate) mod npm_package;
 pub mod one_session;

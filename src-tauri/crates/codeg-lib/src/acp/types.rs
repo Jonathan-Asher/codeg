@@ -2227,6 +2227,14 @@ pub struct AcpAgentInfo {
     /// vendor's own updater (`acp_update_system_agent`). Always `false` for
     /// agents codeg installs itself — they upgrade through their own actions.
     pub supports_self_update: bool,
+    /// A system agent the same action can also INSTALL when it is missing,
+    /// through uv (Mistral Vibe: `uv tool install mistral-vibe`), so the
+    /// Settings page offers Install next to the install guide.
+    pub installs_with_uv: bool,
+    /// The oldest version codeg launches, for an agent that has one (Mistral
+    /// Vibe). An older install is refused at connect with an upgrade message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_version: Option<String>,
     /// For custom agents, where the definition came from (`registry` |
     /// `manual`); `None` for built-ins. A manual definition's
     /// `registry_version` is user-typed, so the version-status display shows

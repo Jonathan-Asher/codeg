@@ -272,11 +272,20 @@ pub async fn fetch_catalog(
 /// 2.x line a second time as `opencode-v2` (the same 2.2.0 archives, served from
 /// opencode.ai), which the built-in `opencode` runs since codeg moved to
 /// OpenCode 2; one a user added as a custom agent earlier keeps working.
+/// Mistral Vibe is published as `mistral-vibe`, against codeg's
+/// `codeg-mistral-vibe` (prefixed for the same reason as MiniMax Code).
 ///
 /// Missing an alias is not merely redundant, it is a DEAD entry: the picker
 /// lists the agent as addable, and the add then fails validation because the
 /// id collides with a built-in wire name (`is_valid_custom_agent_id`).
-const BUILTIN_REGISTRY_ALIASES: &[&str] = &["kimi", "qoder", "kiro", "minimax-code", "opencode-v2"];
+const BUILTIN_REGISTRY_ALIASES: &[&str] = &[
+    "kimi",
+    "qoder",
+    "kiro",
+    "minimax-code",
+    "mistral-vibe",
+    "opencode-v2",
+];
 
 /// Whether an id is one of codeg's hand-written built-in agents. Deliberately
 /// does NOT consult the custom registry (unlike `registry::from_registry_id`,
@@ -499,6 +508,9 @@ mod tests {
         // here).
         assert!(is_builtin_registry_id("minimax-code"));
         assert!(is_builtin_registry_id("codeg-minimax-code"));
+        // And for Mistral Vibe (`mistral-vibe` upstream).
+        assert!(is_builtin_registry_id("mistral-vibe"));
+        assert!(is_builtin_registry_id("codeg-mistral-vibe"));
         // Antigravity needs NO alias: codeg's registry id is byte-identical
         // to the one the ACP registry publishes, so the picker resolves it
         // through the built-in table and never offers a duplicate entry.

@@ -83,6 +83,8 @@ pub enum McpAppType {
     CommandCode,
     #[serde(rename = "minimax_code")]
     MiniMaxCode,
+    /// Serializes as `mistral_vibe`, matching `AgentType::as_wire`.
+    MistralVibe,
     /// Serializes as `pi`, matching `AgentType::as_wire`. Scan-only: codeg
     /// reads and round-trips the pi MCP EXTENSION's config, but pi is not an
     /// assignable target and gets no MCP over the ACP wire. See the pi section
@@ -100,7 +102,7 @@ pub enum McpAppType {
 /// server come back on the next refresh. Both used to keep their own hand-typed
 /// copy of this list; one shared constant plus [`tests::all_mcp_apps_is_exhaustive`]
 /// (which fails to compile when a variant is added) is what keeps them honest.
-pub(crate) const ALL_MCP_APPS: [McpAppType; 20] = [
+pub(crate) const ALL_MCP_APPS: [McpAppType; 21] = [
     McpAppType::ClaudeCode,
     McpAppType::Codex,
     McpAppType::Gemini,
@@ -121,6 +123,7 @@ pub(crate) const ALL_MCP_APPS: [McpAppType; 20] = [
     McpAppType::Trae,
     McpAppType::CommandCode,
     McpAppType::MiniMaxCode,
+    McpAppType::MistralVibe,
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -2964,6 +2967,13 @@ fn read_minimax_code_servers() -> Result<BTreeMap<String, Value>, AppCommandErro
     read_deepseek_servers_at(&crate::acp::minimax_code::mcp_json_path())
 }
 
+// Mistral Vibe's assignments are codeg's own store too, forwarded over ACP
+// (stdio and http; vibe-acp 3.2.4 advertises no SSE). Vibe also loads the
+// servers in its own config, which codeg leaves alone.
+fn read_mistral_vibe_servers() -> Result<BTreeMap<String, Value>, AppCommandError> {
+    read_deepseek_servers_at(&crate::acp::mistral_vibe::mcp_json_path())
+}
+
 fn read_deepseek_servers() -> Result<BTreeMap<String, Value>, AppCommandError> {
     read_deepseek_servers_at(&deepseek_mcp_json_path())
 }
@@ -3508,7 +3518,7 @@ impl LocalMcpReader {
     }
 }
 
-fn local_mcp_readers() -> [LocalMcpReader; 20] {
+fn local_mcp_readers() -> [LocalMcpReader; 21] {
     [
         LocalMcpReader::new("Claude Code", McpAppType::ClaudeCode, read_claude_servers),
         LocalMcpReader::new("Codex", McpAppType::Codex, read_codex_servers),
@@ -3540,6 +3550,11 @@ fn local_mcp_readers() -> [LocalMcpReader; 20] {
             "MiniMax Code",
             McpAppType::MiniMaxCode,
             read_minimax_code_servers,
+        ),
+        LocalMcpReader::new(
+            "Mistral Vibe",
+            McpAppType::MistralVibe,
+            read_mistral_vibe_servers,
         ),
         // Scan-only, so it reads last: the merge below is first-writer-wins,
         // and a pi entry that won would decide the transport every save of
@@ -3707,6 +3722,9 @@ fn upsert_server_for_app(app: McpAppType, id: &str, spec: &Value) -> Result<(), 
         McpAppType::CommandCode => upsert_command_code_server(id, spec),
         McpAppType::MiniMaxCode => {
             upsert_deepseek_server_at(&crate::acp::minimax_code::mcp_json_path(), id, spec)
+        }
+        McpAppType::MistralVibe => {
+            upsert_deepseek_server_at(&crate::acp::mistral_vibe::mcp_json_path(), id, spec)
         }
     }
 }
@@ -5743,6 +5761,9 @@ fn remove_server_for_app(app: McpAppType, id: &str) -> Result<bool, AppCommandEr
         McpAppType::CommandCode => remove_command_code_server(id),
         McpAppType::MiniMaxCode => {
             remove_deepseek_server_at(&crate::acp::minimax_code::mcp_json_path(), id)
+        }
+        McpAppType::MistralVibe => {
+            remove_deepseek_server_at(&crate::acp::mistral_vibe::mcp_json_path(), id)
         }
     }
 }
@@ -9445,7 +9466,8 @@ mod tests {
                 | McpAppType::ZCode
                 | McpAppType::Trae
                 | McpAppType::CommandCode
-                | McpAppType::MiniMaxCode => {}
+                | McpAppType::MiniMaxCode
+                | McpAppType::MistralVibe => {}
             }
         }
 
@@ -9505,6 +9527,7 @@ mod tests {
             (McpAppType::Trae, AgentType::Trae),
             (McpAppType::CommandCode, AgentType::CommandCode),
             (McpAppType::MiniMaxCode, AgentType::MiniMaxCode),
+            (McpAppType::MistralVibe, AgentType::MistralVibe),
         ] {
             let wire = serde_json::to_value(app).expect("serialize app type");
             assert_eq!(
