@@ -754,9 +754,9 @@ mod tests {
             panic!("Antigravity's pinned release is looked up on GitHub");
         };
         assert_eq!(repo, "google-antigravity/antigravity-cli");
-        assert_eq!(pin, "1.5.25");
+        assert_eq!(pin, "1.5.30");
         assert!(pinned_url.starts_with(
-            "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.25/"
+            "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.30/"
         ));
         assert_eq!(
             github_latest_url(repo),
