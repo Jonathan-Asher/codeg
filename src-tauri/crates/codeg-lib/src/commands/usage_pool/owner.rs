@@ -166,10 +166,6 @@ pub(crate) fn remote_name(mirror: &str) -> &str {
     mirror.strip_suffix(MIRROR_SUFFIX).unwrap_or(mirror)
 }
 
-fn mirror_name(remote: &str) -> String {
-    format!("{remote}{MIRROR_SUFFIX}")
-}
-
 fn link_for<'a>(links: &'a [Link], mirror: &str) -> Option<&'a Link> {
     let remote = remote_name(mirror);
     links

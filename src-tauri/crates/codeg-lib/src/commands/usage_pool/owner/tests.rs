@@ -10,6 +10,11 @@ const NOW: i64 = 1_800_000_000;
 const FAKE_LINK_KEY: &str = "test-link-key-not-real";
 const FAKE_TOKEN: &str = "test-server-token-not-real";
 
+/// How maxpool names the row it mirrors for the linked pool's `remote`.
+fn mirror_name(remote: &str) -> String {
+    format!("{remote}{MIRROR_SUFFIX}")
+}
+
 fn mirror(name: &str, enabled: bool) -> Value {
     json!({
         "name": mirror_name(name), "type": "oauth", "enabled": enabled, "status": "active",
