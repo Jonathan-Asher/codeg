@@ -6,6 +6,7 @@ import type {
   AttachPhase,
   BackgroundOutstandingTask,
   AvailableCommandInfo,
+  AntigravityBypassInfo,
   ConfigRestoreInfo,
   ConfigStaleKind,
   ConnectionStatus,
@@ -105,6 +106,9 @@ export interface SnapshotPatch {
   /** Pending config restores (see `ConfigRestoreInfo`), current state like
    *  `configStale`: `[]` when the server omitted the field. */
   configRestores?: ConfigRestoreInfo[]
+  /** Google Antigravity's waiting Bypass permissions switch and ask guard
+   *  (see the `antigravity_bypass` event): `null` when the server omitted it. */
+  antigravityBypass?: AntigravityBypassInfo | null
   /** Launched-but-unresolved background tasks carried by the snapshot, so a
    *  client attaching mid-episode recovers the sweep exemption the one-shot
    *  `background_activity` events won't replay. `0` when the server omitted
@@ -241,6 +245,7 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
     configStale: wire.config_stale ?? false,
     configStaleKind: wire.config_stale_kind ?? null,
     configRestores: wire.config_restores ?? [],
+    antigravityBypass: wire.antigravity_bypass ?? null,
     backgroundOutstanding: wire.background_outstanding ?? 0,
     awaitingBackground: wire.awaiting_background ?? false,
     nativeSteering: wire.native_steering_available ?? false,

@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "セッションモードに従う（デフォルト）",
       "permissionModeTurbo": "Turbo（--dangerously-skip-permissions）",
       "permissionModeDefaultHint": "通常の `agy acp` で起動し、入力欄のセッションモード（default / accept-edits / auto / plan）と権限ルールに従ってツール承認を行います。",
-      "permissionModeTurboHint": "`agy acp --dangerously-skip-permissions` で起動します。確認なしで全ツールの権限リクエストを自動承認します（明示的な deny ルールとシステム拒否リストは引き続き有効）。新しいセッションから反映されます。",
+      "permissionModeTurboHint": "`agy acp --dangerously-skip-permissions` で起動します。確認なしで全ツールの権限リクエストを自動承認します（明示的な deny ルールとシステム拒否リストは引き続き有効）。それ以前にチャットが開始したサブエージェントは引き続き確認を求めますが、codeg が代わりに許可します。新しいセッションから反映されます。",
       "sandboxLabel": "ターミナルサンドボックス",
       "sandboxHint": "`agy acp --sandbox` で起動します。エージェントが実行するターミナルコマンドに CLI のサンドボックス制限がかかります。新しいセッションから有効です。",
       "telemetryTitle": "テレメトリを無効化",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "{agent} は{option}を {requested} ではなく {actual} にしました",
         "noticeTitle": "{agent}：{title}",
+        "antigravityBypassCancelled": "権限のバイパスを取り消しました",
+        "antigravityBypassCancelledDescription": "エージェントの再起動前に別のモードを選んだため、これまでどおり確認を求めます。",
         "openSession": "このセッションを開く",
         "sessionUnavailable": "このセッションはもう存在しません",
         "pluginLoadFailedTitle": "{agent} で {count} 個のプラグインを読み込めませんでした"
@@ -5495,6 +5497,19 @@
         "keep": "{actual} のままにする",
         "stillFailing": "まだ {wanted} に切り替えられません。しばらくしてからもう一度お試しください。",
         "unavailable": "このセッションは接続されていません。"
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "権限のバイパスはこのターンの終了時に始まります（適用にはエージェントの再起動が必要です）。それまでは codeg がこのチャットの権限リクエストを許可します。",
+        "leavingAfterTurn": "権限のバイパスはこのターンが終わるまで有効です（解除にはエージェントの再起動が必要です）。",
+        "restartingInto": "権限をバイパスしてエージェントを再起動しています…",
+        "restartingOut": "権限のバイパスなしでエージェントを再起動しています…",
+        "restartNow": "今すぐ再起動",
+        "restartNowHint": "このターンを止め、エージェントを再起動してチャットを続けます",
+        "restartFailed": "エージェントを再起動できませんでした",
+        "askGuard": "権限のバイパス中に開始したサブエージェントは確認を省略し続けるため、このチャットではコマンド・編集・Web・MCP 呼び出しのたびに確認します。",
+        "dismiss": "閉じる",
+        "afterTurnMarker": "このターンの後",
+        "restartingMarker": "再起動中"
       },
       "sessionBusy": {
         "codex": "ChatGPT アプリ（または別の Codex クライアント）で開かれています：そちらで閉じてください。空き次第 codeg が接続します。",

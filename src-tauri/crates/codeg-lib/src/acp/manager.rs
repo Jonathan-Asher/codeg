@@ -4583,6 +4583,133 @@ impl ConnectionManager {
         outcome
     }
 
+    /// Apply a Google Antigravity Bypass permissions switch now instead of
+    /// when the running turn ends (see `acp::antigravity_bypass`): mark the
+    /// switch, stop that turn — the switch's restart follows its end — and,
+    /// once the agent is back, continue the conversation with the prompt a
+    /// stopped session's Continue sends. Between turns the restart already
+    /// runs at once. Whether a switch was waiting.
+    pub async fn antigravity_bypass_restart_now(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+    ) -> Result<bool, AcpError> {
+        let (state, emitter) = self
+            .get_state_and_emitter(conn_id)
+            .await
+            .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+        let (turn, relaunches, folder_id, conversation_id) = {
+            let mut s = state.write().await;
+            if s.agent_type != AgentType::Antigravity
+                || !s.antigravity_bypass.request_restart_now()
+            {
+                return Ok(false);
+            }
+            (
+                s.turn_in_flight.then_some(s.turns_completed),
+                s.antigravity_bypass.relaunches,
+                s.folder_id,
+                s.conversation_id,
+            )
+        };
+        crate::acp::connection::emit_antigravity_bypass_state(&state, &emitter, false).await;
+        let Some(turn) = turn else {
+            return Ok(true);
+        };
+        tracing::info!(
+            "[ACP] conn={conn_id}: stopping the running turn to apply Google Antigravity's Bypass \
+             permissions switch now"
+        );
+        self.interrupt_turn_if(conn_id, turn).await?;
+        let manager = self.clone_ref();
+        let db = AppDatabase {
+            conn: db.conn.clone(),
+        };
+        let conn_id = conn_id.to_string();
+        tokio::spawn(async move {
+            manager
+                .continue_after_antigravity_bypass_restart(
+                    &db,
+                    &conn_id,
+                    turn,
+                    relaunches,
+                    folder_id,
+                    conversation_id,
+                )
+                .await;
+        });
+        Ok(true)
+    }
+
+    /// The second half of [`Self::antigravity_bypass_restart_now`]: wait for
+    /// the agent to be relaunched past `relaunches`, then — when it was the
+    /// stop that ended `turn`, not the turn finishing by itself first — send
+    /// the continuation through the normal prompt path. The restarted
+    /// connection holds the prompt until its resumed session takes commands.
+    async fn continue_after_antigravity_bypass_restart(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        turn: u64,
+        relaunches: u64,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+    ) {
+        const WAIT: Duration = Duration::from_secs(120);
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let stopped_by_us = loop {
+            let Some(state) = self.get_state(conn_id).await else {
+                return;
+            };
+            {
+                let s = state.read().await;
+                if s.antigravity_bypass.relaunches > relaunches {
+                    break s.cancel_applied_for_turn == Some(turn);
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                tracing::warn!(
+                    "[ACP] conn={conn_id}: the Google Antigravity agent was not restarted within \
+                     {}s; not continuing the conversation",
+                    WAIT.as_secs()
+                );
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        };
+        if !stopped_by_us {
+            tracing::info!(
+                "[ACP] conn={conn_id}: the turn ended by itself before the stop; nothing to continue"
+            );
+            return;
+        }
+        let blocks = vec![PromptInputBlock::Text {
+            text: crate::acp::antigravity_bypass::RESTART_CONTINUE_PROMPT.to_string(),
+        }];
+        let message_id = format!("agy-bypass-continue-{}", uuid::Uuid::new_v4());
+        match self
+            .send_prompt_linked_with_message_id(
+                db,
+                conn_id,
+                blocks,
+                folder_id,
+                conversation_id,
+                None,
+                Some(message_id),
+            )
+            .await
+        {
+            Ok(_) => tracing::info!(
+                "[ACP] conn={conn_id}: continued the conversation after the Bypass permissions restart"
+            ),
+            // Someone sent a message first: that continues it.
+            Err(AcpError::TurnInProgress) => {}
+            Err(e) => tracing::warn!(
+                "[ACP] conn={conn_id}: could not continue after the Bypass permissions restart: {e}"
+            ),
+        }
+    }
+
     pub async fn cancel(&self, db: &DatabaseConnection, conn_id: &str) -> Result<(), AcpError> {
         self.send_cancel(db, conn_id, ConnectionCommand::Cancel)
             .await

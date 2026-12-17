@@ -417,6 +417,20 @@ describe("denormalizeSnapshot — config restores", () => {
   })
 })
 
+describe("denormalizeSnapshot — Antigravity Bypass permissions", () => {
+  it("carries a waiting switch and the ask guard, null when absent", () => {
+    const state = {
+      pending: { entering: true, restart_now: false },
+      ask_guard: false,
+    }
+    expect(
+      denormalizeSnapshot(baseSnapshot({ antigravity_bypass: state }))
+        .antigravityBypass
+    ).toEqual(state)
+    expect(denormalizeSnapshot(baseSnapshot()).antigravityBypass).toBeNull()
+  })
+})
+
 describe("denormalizeSnapshot — last stop reason", () => {
   it("carries how the last turn ended into the patch", () => {
     const patch = denormalizeSnapshot(

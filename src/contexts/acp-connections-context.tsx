@@ -82,6 +82,7 @@ import type {
   AttachPhase,
   BackgroundOutstandingTask,
   AvailableCommandInfo,
+  AntigravityBypassInfo,
   ConfigRestoreInfo,
   ConfigStaleKind,
   ConnectionStatus,
@@ -652,6 +653,13 @@ export interface ConnectionState {
    */
   configRestores?: ConfigRestoreInfo[]
   /**
+   * Google Antigravity's Bypass permissions beside the Mode selector: a
+   * switch that waits for the agent's restart, and the ask guard (see
+   * `AntigravityBypassInfo`). Set from an `antigravity_bypass` event or a
+   * hydrated snapshot; `null` / absent when there is neither.
+   */
+  antigravityBypass?: AntigravityBypassInfo | null
+  /**
    * Launched-but-unresolved background tasks (async sub-agents / background
    * shells) on this connection, mirrored from `background_activity` events
    * (authoritative accounting lives in the backend transcript watcher).
@@ -1094,6 +1102,11 @@ type Action =
       type: "CONFIG_RESTORES_CHANGED"
       contextKey: string
       restores: ConfigRestoreInfo[]
+    }
+  | {
+      type: "ANTIGRAVITY_BYPASS_CHANGED"
+      contextKey: string
+      state: AntigravityBypassInfo | null
     }
   | {
       type: "SELECTORS_READY"
@@ -2881,6 +2894,8 @@ function connectionsReducer(
         configStaleKind: action.patch.configStaleKind,
         // Current state too: a client attaching later shows the same notice.
         configRestores: action.patch.configRestores ?? [],
+        // Current state too: the waiting switch and the ask guard.
+        antigravityBypass: action.patch.antigravityBypass ?? null,
         // Current-state field like `status`: a client attaching mid-episode
         // recovers the pending-background count the one-shot events won't
         // replay for it, so its teardown gates hold.
@@ -3696,6 +3711,18 @@ function connectionsReducer(
       next.set(action.contextKey, {
         ...conn,
         configRestores: action.restores,
+      })
+      return next
+    }
+
+    case "ANTIGRAVITY_BYPASS_CHANGED": {
+      const conn = state.get(action.contextKey)
+      if (!conn) return state
+      if (!conn.antigravityBypass && !action.state) return state
+      const next = new Map(state)
+      next.set(action.contextKey, {
+        ...conn,
+        antigravityBypass: action.state,
       })
       return next
     }
@@ -7072,6 +7099,27 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             contextKey,
             restores: e.restores,
           })
+          break
+        }
+        case "antigravity_bypass": {
+          flushStreamingQueue(contextKey)
+          dispatch({
+            type: "ANTIGRAVITY_BYPASS_CHANGED",
+            contextKey,
+            state: e.state ?? null,
+          })
+          // A Mode pick called off a switch into Bypass permissions that was
+          // still waiting for its turn to end: said once, so it is not lost.
+          if (e.cancelled && !quiet) {
+            const nc = storeRef.current.connections.get(contextKey)
+            notify({
+              level: "info",
+              key: `antigravity-bypass-cancelled:${nc?.connectionId ?? contextKey}`,
+              title: t("antigravityBypassCancelled"),
+              description: t("antigravityBypassCancelledDescription"),
+              session: toastSession(contextKey),
+            })
+          }
           break
         }
         case "session_config_stale": {

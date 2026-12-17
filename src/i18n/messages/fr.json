@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "Suivre le mode de session (par défaut)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
       "permissionModeDefaultHint": "Lance `agy acp` normalement afin que le sélecteur de mode de session (default, accept-edits, auto, plan) et vos règles d'autorisation gèrent les approbations.",
-      "permissionModeTurboHint": "Lance `agy acp --dangerously-skip-permissions` : approuve automatiquement toutes les demandes d'autorisation d'outils sans confirmation (les règles deny explicites et la liste de blocage système restent actives). S'applique aux nouvelles sessions.",
+      "permissionModeTurboHint": "Lance `agy acp --dangerously-skip-permissions` : approuve automatiquement toutes les demandes d'autorisation d'outils sans confirmation (les règles deny explicites et la liste de blocage système restent actives). Les sous-agents lancés plus tôt par une conversation demandent encore ; codeg les accepte pour vous. S'applique aux nouvelles sessions.",
       "sandboxLabel": "Bac à sable du terminal",
       "sandboxHint": "Lance `agy acp --sandbox` : les commandes de terminal de l'agent s'exécutent avec les restrictions du bac à sable de la CLI. S'applique aux nouvelles sessions.",
       "telemetryTitle": "Désactiver la télémétrie",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "{agent} a réglé {option} sur {actual} au lieu de {requested}",
         "noticeTitle": "{agent} : {title}",
+        "antigravityBypassCancelled": "Contourner les autorisations annulé",
+        "antigravityBypassCancelledDescription": "Vous avez choisi un autre mode avant le redémarrage de l'agent : il continue de demander comme avant.",
         "openSession": "Ouvrir cette session",
         "sessionUnavailable": "Cette session n'est plus disponible",
         "pluginLoadFailedTitle": "{agent} n'a pas pu charger {count, plural, one {# plugin} other {# plugins}}"
@@ -5495,6 +5497,19 @@
         "keep": "Garder {actual}",
         "stillFailing": "Toujours impossible de passer à {wanted}. Réessayez dans un instant.",
         "unavailable": "Cette session n'est plus connectée."
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "Contourner les autorisations commence à la fin de ce tour : l'agent doit redémarrer pour cela. D'ici là, codeg accepte les demandes d'autorisation de cette conversation.",
+        "leavingAfterTurn": "Contourner les autorisations reste actif jusqu'à la fin de ce tour : l'agent doit redémarrer pour en sortir.",
+        "restartingInto": "Redémarrage de l'agent avec Contourner les autorisations…",
+        "restartingOut": "Redémarrage de l'agent sans Contourner les autorisations…",
+        "restartNow": "Redémarrer maintenant",
+        "restartNowHint": "Arrête ce tour, redémarre l'agent et reprend la conversation",
+        "restartFailed": "Impossible de redémarrer l'agent",
+        "askGuard": "Les sous-agents lancés avec Contourner les autorisations passeraient encore leurs demandes, donc cette conversation demande avant chaque commande, modification et appel web ou MCP.",
+        "dismiss": "Fermer",
+        "afterTurnMarker": "après ce tour",
+        "restartingMarker": "redémarrage"
       },
       "sessionBusy": {
         "codex": "Ouverte dans l'app ChatGPT (ou un autre client Codex) : fermez-la là-bas. codeg se connecte dès qu'elle est libre.",

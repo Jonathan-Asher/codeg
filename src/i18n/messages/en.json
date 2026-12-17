@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "Follow session mode (default)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
       "permissionModeDefaultHint": "Launches `agy acp` normally so the composer mode selector (default, accept-edits, auto, plan) and your permission rules govern tool approvals.",
-      "permissionModeTurboHint": "Launches `agy acp --dangerously-skip-permissions`: auto-approves all tool permission requests without prompting (explicit deny rules and system denylist still apply). Takes effect for new sessions.",
+      "permissionModeTurboHint": "Launches `agy acp --dangerously-skip-permissions`: auto-approves all tool permission requests without prompting (explicit deny rules and system denylist still apply). Sub-agents a chat started before still ask; codeg allows those for you. Takes effect for new sessions.",
       "sandboxLabel": "Terminal sandbox",
       "sandboxHint": "Launches `agy acp --sandbox`: the agent's terminal commands run under the CLI's sandbox restrictions. Takes effect for new sessions.",
       "telemetryTitle": "Disable telemetry",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "{agent} set {option} to {actual} instead of {requested}",
         "noticeTitle": "{agent}: {title}",
+        "antigravityBypassCancelled": "Bypass permissions cancelled",
+        "antigravityBypassCancelledDescription": "You picked another mode before the agent restarted, so it keeps asking as before.",
         "openSession": "Open this session",
         "sessionUnavailable": "That session is no longer available",
         "pluginLoadFailedTitle": "{agent} couldn't load {count, plural, one {# plugin} other {# plugins}}"
@@ -5495,6 +5497,19 @@
         "keep": "Keep {actual}",
         "stillFailing": "Still couldn't switch to {wanted}. Try again in a moment.",
         "unavailable": "This session is no longer connected."
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "Bypass permissions starts when this turn ends: the agent has to restart for it. Until then codeg allows this chat's permission requests.",
+        "leavingAfterTurn": "Bypass permissions stays on until this turn ends: the agent has to restart to leave it.",
+        "restartingInto": "Restarting the agent with Bypass permissions…",
+        "restartingOut": "Restarting the agent without Bypass permissions…",
+        "restartNow": "Restart now",
+        "restartNowHint": "Stops this turn, restarts the agent and continues the chat",
+        "restartFailed": "Couldn't restart the agent",
+        "askGuard": "Sub-agents started under Bypass permissions would still skip their prompts, so this chat asks before every command, edit, web and MCP call.",
+        "dismiss": "Dismiss",
+        "afterTurnMarker": "after this turn",
+        "restartingMarker": "restarting"
       },
       "sessionBusy": {
         "codex": "Open in the ChatGPT app (or another Codex client): close it there. codeg connects as soon as it's free.",

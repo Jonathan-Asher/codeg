@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "遵循工作階段模式（預設）",
       "permissionModeTurbo": "Turbo（--dangerously-skip-permissions）",
       "permissionModeDefaultHint": "以預設參數啟動 `agy acp`，由輸入框的工作階段模式（default / accept-edits / auto / plan）與權限規則控制工具審核。",
-      "permissionModeTurboHint": "以 `agy acp --dangerously-skip-permissions` 啟動工作階段：自動核准所有工具權限請求、不再彈出確認（明確的 deny 規則與系統封鎖清單仍然有效）。對新工作階段生效。",
+      "permissionModeTurboHint": "以 `agy acp --dangerously-skip-permissions` 啟動工作階段：自動核准所有工具權限請求、不再彈出確認（明確的 deny 規則與系統封鎖清單仍然有效）。對話先前啟動的子代理仍會詢問，codeg 會替你允許。對新工作階段生效。",
       "sandboxLabel": "終端機沙箱",
       "sandboxHint": "以 `agy acp --sandbox` 啟動：智慧體執行的終端機指令受 CLI 沙箱限制。對新工作階段生效。",
       "telemetryTitle": "停用遙測",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "{agent} 把{option}設成了 {actual}，而不是 {requested}",
         "noticeTitle": "{agent}：{title}",
+        "antigravityBypassCancelled": "已取消略過權限",
+        "antigravityBypassCancelledDescription": "你在代理重新啟動前選擇了其他模式，因此它會像之前一樣繼續詢問。",
         "openSession": "開啟此工作階段",
         "sessionUnavailable": "該工作階段已不存在",
         "pluginLoadFailedTitle": "{agent} 有 {count} 個外掛載入失敗"
@@ -5495,6 +5497,19 @@
         "keep": "保留 {actual}",
         "stillFailing": "仍無法切換到 {wanted}，請稍後再試。",
         "unavailable": "目前的工作階段已中斷連線。"
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "略過權限將在本輪結束時開始：需要重新啟動代理才能生效。在此之前，codeg 會允許此對話的權限請求。",
+        "leavingAfterTurn": "略過權限會維持到本輪結束：需要重新啟動代理才能退出。",
+        "restartingInto": "正在以略過權限重新啟動代理…",
+        "restartingOut": "正在不帶略過權限重新啟動代理…",
+        "restartNow": "立即重新啟動",
+        "restartNowHint": "停止本輪、重新啟動代理並繼續對話",
+        "restartFailed": "無法重新啟動代理",
+        "askGuard": "在略過權限期間啟動的子代理仍會跳過確認，因此此對話會在每個命令、編輯、網頁與 MCP 呼叫前詢問。",
+        "dismiss": "關閉",
+        "afterTurnMarker": "本輪結束後",
+        "restartingMarker": "正在重新啟動"
       },
       "sessionBusy": {
         "codex": "正在 ChatGPT 應用程式（或其他 Codex 用戶端）中開啟：請在那邊關閉。工作階段一空出來 codeg 就會連線。",

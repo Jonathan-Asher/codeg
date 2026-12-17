@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "세션 모드 따르기(기본값)",
       "permissionModeTurbo": "Turbo(--dangerously-skip-permissions)",
       "permissionModeDefaultHint": "기본 옵션으로 `agy acp`를 실행하여 입력창의 세션 모드(default / accept-edits / auto / plan)와 권한 규칙에 따라 도구 승인을 처리합니다.",
-      "permissionModeTurboHint": "`agy acp --dangerously-skip-permissions`로 세션을 시작합니다. 확인 없이 모든 도구 권한 요청을 자동 승인합니다(명시적 deny 규칙과 시스템 차단 목록은 유지). 새 세션부터 적용됩니다.",
+      "permissionModeTurboHint": "`agy acp --dangerously-skip-permissions`로 세션을 시작합니다. 확인 없이 모든 도구 권한 요청을 자동 승인합니다(명시적 deny 규칙과 시스템 차단 목록은 유지). 채팅이 그 전에 시작한 하위 에이전트는 여전히 확인을 요청하며, codeg가 대신 허용합니다. 새 세션부터 적용됩니다.",
       "sandboxLabel": "터미널 샌드박스",
       "sandboxHint": "`agy acp --sandbox`로 실행합니다. 에이전트가 실행하는 터미널 명령에 CLI 샌드박스 제한이 적용됩니다. 새 세션부터 적용됩니다.",
       "telemetryTitle": "원격 분석 끄기",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "{agent}이(가) {option}을(를) {requested} 대신 {actual}(으)로 설정했습니다",
         "noticeTitle": "{agent}: {title}",
+        "antigravityBypassCancelled": "권한 우회가 취소되었습니다",
+        "antigravityBypassCancelledDescription": "에이전트가 다시 시작되기 전에 다른 모드를 선택해서 이전처럼 계속 확인을 요청합니다.",
         "openSession": "이 세션 열기",
         "sessionUnavailable": "이 세션은 더 이상 존재하지 않습니다",
         "pluginLoadFailedTitle": "{agent}에서 플러그인 {count}개를 불러오지 못했습니다"
@@ -5495,6 +5497,19 @@
         "keep": "{actual} 유지",
         "stillFailing": "아직 {wanted}(으)로 전환하지 못했습니다. 잠시 후 다시 시도하세요.",
         "unavailable": "이 세션은 더 이상 연결되어 있지 않습니다."
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "권한 우회는 이번 턴이 끝나면 시작됩니다. 적용하려면 에이전트를 다시 시작해야 합니다. 그때까지 codeg가 이 채팅의 권한 요청을 허용합니다.",
+        "leavingAfterTurn": "권한 우회는 이번 턴이 끝날 때까지 유지됩니다. 해제하려면 에이전트를 다시 시작해야 합니다.",
+        "restartingInto": "권한 우회로 에이전트를 다시 시작하는 중…",
+        "restartingOut": "권한 우회 없이 에이전트를 다시 시작하는 중…",
+        "restartNow": "지금 다시 시작",
+        "restartNowHint": "이번 턴을 멈추고 에이전트를 다시 시작한 뒤 채팅을 이어갑니다",
+        "restartFailed": "에이전트를 다시 시작하지 못했습니다",
+        "askGuard": "권한 우회 중에 시작된 하위 에이전트는 계속 확인을 건너뛰므로, 이 채팅은 모든 명령·편집·웹·MCP 호출 전에 확인합니다.",
+        "dismiss": "닫기",
+        "afterTurnMarker": "이번 턴 후",
+        "restartingMarker": "다시 시작 중"
       },
       "sessionBusy": {
         "codex": "ChatGPT 앱(또는 다른 Codex 클라이언트)에서 열려 있음: 그쪽에서 닫으세요. 세션이 비는 대로 codeg가 연결합니다.",

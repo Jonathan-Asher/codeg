@@ -1860,6 +1860,10 @@ pub fn build_router_with_srn(
             post(handlers::acp::acp_resolve_config_restore),
         )
         .route(
+            "/acp_antigravity_bypass_restart_now",
+            post(handlers::acp::acp_antigravity_bypass_restart_now),
+        )
+        .route(
             "/acp_set_composer_mode",
             post(handlers::acp::acp_set_composer_mode),
         )

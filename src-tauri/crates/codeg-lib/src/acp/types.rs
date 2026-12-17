@@ -92,6 +92,35 @@ pub struct SessionNotice {
     pub description: Option<String>,
 }
 
+/// Google Antigravity's Bypass permissions as clients show it beside the Mode
+/// selector (see `acp::antigravity_bypass`): a switch that waits for the
+/// agent's restart, and whether the running agent asks before what sub-agents
+/// made under the bypass do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AntigravityBypassInfo {
+    /// A switch across the bypass that waits for the agent's restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<AntigravityBypassPendingInfo>,
+    /// The running agent asks before every command, edit, web and MCP call:
+    /// the conversation has sub-agents made under the bypass, which would
+    /// otherwise still skip their prompts.
+    #[serde(default)]
+    pub ask_guard: bool,
+}
+
+/// A switch across Google Antigravity's Bypass permissions that waits for the
+/// agent's restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AntigravityBypassPendingInfo {
+    /// Into the bypass (`true`), or out of it.
+    pub entering: bool,
+    /// The user asked for the restart now: the running turn is being stopped
+    /// and the conversation continues once the agent is back. Otherwise it
+    /// waits for the running turn to end.
+    #[serde(default)]
+    pub restart_now: bool,
+}
+
 /// One plugin Claude Code could not load, as its `system/init` frame lists it
 /// in `plugin_errors` (CLI 2.1.283+): a plugin that did not load at all, or one
 /// that loaded without one of its components.
@@ -644,6 +673,15 @@ pub enum AcpEvent {
     /// Whether the agent offers `_session/rewind` (the "edit and resend" of a
     /// user message; see `crate::acp::rewind`).
     RewindSupported { supported: bool },
+    /// Google Antigravity's Bypass permissions state changed (see
+    /// `AntigravityBypassInfo`); `None` when there is nothing to show.
+    /// `cancelled`: a Mode pick just called off a switch into the bypass that
+    /// was still waiting — said once, so it is never lost silently.
+    AntigravityBypass {
+        state: Option<AntigravityBypassInfo>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cancelled: bool,
+    },
     /// Current session mode changed
     ModeChanged { mode_id: String },
     /// The composer's pending mode pick for this connection changed (see

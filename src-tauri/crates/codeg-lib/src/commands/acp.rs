@@ -12278,7 +12278,9 @@ fn is_volatile_fingerprint_key(key: &str) -> bool {
         || key == crate::cli_run::CLI_CALLER_ENV
         // A conversation's own Bypass permissions choice is not configuration:
         // switching it restarts that one session, which is never stale for it.
+        // Nor is the ask guard that follows from it.
         || key == crate::acp::antigravity_bypass::LAUNCH_OVERRIDE_ENV
+        || key == crate::acp::antigravity_bypass::ASK_GUARD_ENV
 }
 
 /// Fingerprint the effective config a spawned agent process is locked to: the
@@ -13364,6 +13366,22 @@ pub async fn acp_resolve_config_restore(
 ) -> Result<bool, AcpError> {
     manager
         .resolve_config_restore(&connection_id, config_id, keep)
+        .await
+}
+
+/// Apply a Google Antigravity Bypass permissions switch now: stop the
+/// running turn, restart the agent, continue the conversation (see
+/// `ConnectionManager::antigravity_bypass_restart_now`). Resolves to whether a
+/// switch was waiting.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn acp_antigravity_bypass_restart_now(
+    connection_id: String,
+    manager: State<'_, ConnectionManager>,
+    db: State<'_, AppDatabase>,
+) -> Result<bool, AcpError> {
+    manager
+        .antigravity_bypass_restart_now(&db, &connection_id)
         .await
 }
 

@@ -1967,6 +1967,10 @@ impl SessionState {
             AcpEvent::RewindSupported { supported } => {
                 self.rewind_supported = *supported;
             }
+            AcpEvent::AntigravityBypass { .. } => {
+                // Announces `antigravity_bypass`, which the connection changed
+                // before emitting; the snapshot reads it from there.
+            }
             AcpEvent::AvailableCommands { commands } => {
                 self.available_commands = commands.clone();
             }
@@ -2244,6 +2248,12 @@ impl SessionState {
                     self.last_assistant_text = None;
                     self.last_turn_progress = self.turn_progress();
                     self.last_turn_completed_at = Some(Utc::now());
+                }
+                // Google Antigravity: a turn under `--dangerously-skip-permissions`
+                // may have made sub-agents that skip their prompts for good
+                // (see `acp::antigravity_bypass`).
+                if self.agent_type == AgentType::Antigravity {
+                    self.antigravity_bypass.turn_completed();
                 }
                 if let Some(live) = self.live_message.as_ref() {
                     // A compaction card, or a marker codeg draws for Pi (what
@@ -3477,6 +3487,7 @@ impl SessionState {
             config_stale: self.config_stale,
             config_stale_kind: self.config_stale_kind,
             config_restores: self.config_restores.clone(),
+            antigravity_bypass: self.antigravity_bypass.info(),
             last_error: self.last_error.clone(),
             last_stop_reason: self.last_stop_reason.clone(),
             session_failures: self.session_failures.values().cloned().collect(),
@@ -3776,6 +3787,10 @@ pub struct LiveSessionSnapshot {
     /// common snapshot keeps its pre-feature wire shape.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_restores: Vec<ConfigRestoreInfo>,
+    /// Google Antigravity's waiting Bypass permissions switch and ask guard
+    /// (see the `AntigravityBypass` event). Omitted when there is neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_bypass: Option<crate::acp::types::AntigravityBypassInfo>,
     /// Most recent agent/runtime error for this live connection. Omitted when
     /// no error has occurred so older clients and common snapshots stay small.
     #[serde(default, skip_serializing_if = "Option::is_none")]

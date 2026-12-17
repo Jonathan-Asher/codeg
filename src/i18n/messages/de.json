@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "Sitzungsmodus folgen (Standard)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
       "permissionModeDefaultHint": "Startet `agy acp` regulär, sodass der Sitzungsmodus-Auswähler (default, accept-edits, auto, plan) und deine Berechtigungsregeln Werkzeugfreigaben steuern.",
-      "permissionModeTurboHint": "Startet `agy acp --dangerously-skip-permissions`: genehmigt alle Werkzeugberechtigungsanfragen automatisch ohne Rückfrage (explizite Deny-Regeln und System-Sperrlisten gelten weiterhin). Wirkt ab neuen Sitzungen.",
+      "permissionModeTurboHint": "Startet `agy acp --dangerously-skip-permissions`: genehmigt alle Werkzeugberechtigungsanfragen automatisch ohne Rückfrage (explizite Deny-Regeln und System-Sperrlisten gelten weiterhin). Sub-Agenten, die ein Chat vorher gestartet hat, fragen weiterhin; codeg erlaubt diese Anfragen für dich. Wirkt ab neuen Sitzungen.",
       "sandboxLabel": "Terminal-Sandbox",
       "sandboxHint": "Startet `agy acp --sandbox`: Die Terminalbefehle des Agenten laufen mit den Sandbox-Einschränkungen der CLI. Gilt für neue Sitzungen.",
       "telemetryTitle": "Telemetrie deaktivieren",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "{agent} hat {option} auf {actual} statt {requested} gesetzt",
         "noticeTitle": "{agent}: {title}",
+        "antigravityBypassCancelled": "„Berechtigungen umgehen“ abgebrochen",
+        "antigravityBypassCancelledDescription": "Du hast einen anderen Modus gewählt, bevor der Agent neu gestartet ist; er fragt also weiter wie bisher.",
         "openSession": "Diese Sitzung öffnen",
         "sessionUnavailable": "Diese Sitzung ist nicht mehr verfügbar",
         "pluginLoadFailedTitle": "{agent} konnte {count, plural, one {# Plugin} other {# Plugins}} nicht laden"
@@ -5495,6 +5497,19 @@
         "keep": "{actual} behalten",
         "stillFailing": "Wechsel zu {wanted} weiterhin nicht möglich. Versuche es gleich noch einmal.",
         "unavailable": "Diese Sitzung ist nicht mehr verbunden."
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "„Berechtigungen umgehen“ beginnt, wenn dieser Durchlauf endet: Der Agent muss dafür neu starten. Bis dahin erlaubt codeg die Berechtigungsanfragen dieses Chats.",
+        "leavingAfterTurn": "„Berechtigungen umgehen“ bleibt aktiv, bis dieser Durchlauf endet: Der Agent muss zum Verlassen neu starten.",
+        "restartingInto": "Agent wird mit „Berechtigungen umgehen“ neu gestartet…",
+        "restartingOut": "Agent wird ohne „Berechtigungen umgehen“ neu gestartet…",
+        "restartNow": "Jetzt neu starten",
+        "restartNowHint": "Beendet diesen Durchlauf, startet den Agenten neu und setzt den Chat fort",
+        "restartFailed": "Der Agent konnte nicht neu gestartet werden",
+        "askGuard": "Sub-Agenten, die mit „Berechtigungen umgehen“ gestartet wurden, würden ihre Rückfragen weiter überspringen. Darum fragt dieser Chat vor jedem Befehl, jeder Bearbeitung und jedem Web- und MCP-Aufruf.",
+        "dismiss": "Schließen",
+        "afterTurnMarker": "nach diesem Durchlauf",
+        "restartingMarker": "startet neu"
       },
       "sessionBusy": {
         "codex": "In der ChatGPT-App (oder einem anderen Codex-Client) geöffnet: Schließe sie dort. codeg verbindet sich, sobald sie frei ist.",

@@ -88,6 +88,8 @@ interface ConversationShellProps {
   children: ReactNode
   modes?: SessionModeInfo[]
   configOptions?: SessionConfigOptionInfo[]
+  /** Pass-through: see `MessageInput.modePendingNote`. */
+  modePendingNote?: string | null
   modeLoading?: boolean
   configOptionsLoading?: boolean
   selectorsLoading?: boolean
@@ -232,6 +234,7 @@ export function ConversationShell({
   children,
   modes,
   configOptions,
+  modePendingNote = null,
   modeLoading = false,
   configOptionsLoading = false,
   selectorsLoading = false,
@@ -409,6 +412,7 @@ export function ConversationShell({
               onCancel={onCancel}
               modes={modes}
               configOptions={configOptions}
+              modePendingNote={modePendingNote}
               modeLoading={modeLoading}
               configOptionsLoading={configOptionsLoading}
               selectorsLoading={selectorsLoading}

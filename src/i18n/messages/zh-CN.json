@@ -1416,7 +1416,7 @@
       "permissionModeDefault": "遵循会话模式（默认）",
       "permissionModeTurbo": "Turbo（--dangerously-skip-permissions）",
       "permissionModeDefaultHint": "以默认参数启动 `agy acp`，由输入框的会话模式（default / accept-edits / auto / plan）与权限规则控制工具审批。",
-      "permissionModeTurboHint": "以 `agy acp --dangerously-skip-permissions` 启动会话：自动批准所有工具权限请求、不再弹确认（显式 deny 规则与系统黑名单仍然生效）。对新会话生效。",
+      "permissionModeTurboHint": "以 `agy acp --dangerously-skip-permissions` 启动会话：自动批准所有工具权限请求、不再弹确认（显式 deny 规则与系统黑名单仍然生效）。对话此前启动的子代理仍会询问，codeg 会替你允许。对新会话生效。",
       "sandboxLabel": "终端沙箱",
       "sandboxHint": "以 `agy acp --sandbox` 启动：智能体执行的终端命令受 CLI 沙箱限制。对新会话生效。",
       "telemetryTitle": "禁用遥测",
@@ -4449,6 +4449,8 @@
         },
         "configOptionAdjusted": "{agent} 把{option}设成了 {actual}，而不是 {requested}",
         "noticeTitle": "{agent}：{title}",
+        "antigravityBypassCancelled": "已取消绕过权限",
+        "antigravityBypassCancelledDescription": "你在代理重启前选择了其他模式，因此它会像之前一样继续询问。",
         "openSession": "打开此会话",
         "sessionUnavailable": "该会话已不存在",
         "pluginLoadFailedTitle": "{agent} 有 {count} 个插件加载失败"
@@ -5495,6 +5497,19 @@
         "keep": "保留 {actual}",
         "stillFailing": "仍未能切换到 {wanted}，请稍后再试。",
         "unavailable": "当前会话已断开连接。"
+      },
+      "antigravityBypass": {
+        "enteringAfterTurn": "绕过权限将在本轮结束时开始：需要重启代理才能生效。在此之前，codeg 会允许此对话的权限请求。",
+        "leavingAfterTurn": "绕过权限会保持到本轮结束：需要重启代理才能退出。",
+        "restartingInto": "正在以绕过权限重启代理…",
+        "restartingOut": "正在不带绕过权限重启代理…",
+        "restartNow": "立即重启",
+        "restartNowHint": "停止本轮、重启代理并继续对话",
+        "restartFailed": "无法重启代理",
+        "askGuard": "在绕过权限期间启动的子代理仍会跳过确认，因此此对话会在每个命令、编辑、网页和 MCP 调用前询问。",
+        "dismiss": "关闭",
+        "afterTurnMarker": "本轮结束后",
+        "restartingMarker": "正在重启"
       },
       "sessionBusy": {
         "codex": "正在 ChatGPT 应用（或其他 Codex 客户端）中打开：请在那边关闭。会话一空出来 codeg 就会连接。",
