@@ -65538,11 +65538,19 @@ mod antigravity_bypass_loop_tests {
                 );
                 let (tx, rx) = oneshot::channel();
                 cmd_tx.send(pick("plan", tx)).await.expect("taken");
+                // The loop has taken it once the switch is off; it then waits
+                // for the agent's answer, which the stand-in agent, one request
+                // at a time, gives once the turn ends.
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while watched.read().await.antigravity_bypass.pending.is_some() {
+                    assert!(tokio::time::Instant::now() < deadline, "the pick was taken");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                release.notify_one();
                 assert!(matches!(
                     rx.await.expect("answered"),
                     Ok(SetterOutcome::Confirmed { .. })
                 ));
-                release.notify_one();
                 // The turn ends; nothing waits, so the loop goes on.
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
                 while watched.read().await.turn_in_flight {
