@@ -35,6 +35,7 @@ import { personalAgentActivity } from "@/lib/api"
 import { stamp } from "@/lib/stamp"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import { onActiveTransportChange } from "@/lib/transport"
+import { getWindowIdle, subscribeWindowIdle } from "@/lib/window-idle"
 import {
   PERSONAL_AGENT_CHANGED_EVENT,
   type BotLive,
@@ -222,17 +223,20 @@ function start(): Session {
   } catch {
     // No transport to follow (a test, a page without one).
   }
+  const isActiveWindow = () =>
+    (typeof document === "undefined" || !document.hidden) && !getWindowIdle()
   const poll = setInterval(() => {
-    if (typeof document === "undefined" || !document.hidden) request()
+    if (isActiveWindow()) request()
   }, ACTIVITY_POLL_MS)
   offs.push(() => clearInterval(poll))
   const onShown = () => {
-    if (!document.hidden) request()
+    if (isActiveWindow()) request()
   }
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onShown)
     offs.push(() => document.removeEventListener("visibilitychange", onShown))
   }
+  offs.push(subscribeWindowIdle(onShown))
   // The first read at once.
   read()
 

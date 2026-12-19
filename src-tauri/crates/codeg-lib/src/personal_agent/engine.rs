@@ -967,9 +967,36 @@ impl PersonalAgentEngine {
         self.nudge();
     }
 
+    /// Whether this engine has active in-memory work (a running turn, live
+    /// dispatched connections, or a busy live state) that warrants running
+    /// database reconciliation on the 5-second liveness tick rather than the
+    /// 30-second idle reconcile cadence.
+    async fn has_fast_work(&self, bot: i32) -> bool {
+        let in_mem = {
+            let st = self.state.lock().await;
+            st.turn.is_some() || !st.dispatch_conns.is_empty()
+        };
+        if in_mem {
+            return true;
+        }
+        self.host
+            .upgrade()
+            .is_some_and(|h| h.live.is_bot_busy(bot))
+    }
+
+    async fn run_dispatch_liveness(self: &Arc<Self>) {
+        self.reconcile_handed_over().await;
+        self.poll_task_dispatches().await;
+        // Off the loop: a send can wait on a session resuming.
+        let e = self.clone();
+        tokio::spawn(async move { e.handoff_tick().await });
+        self.acceptance_tick().await;
+    }
+
     /// This engine's own loop: the wake signal and the ticks. The bus is the
     /// host's: it hands this engine the events that are its (`on_event`).
     pub(super) async fn drive(self: Arc<Self>) {
+        const WAKE_FAST_WINDOW: Duration = Duration::from_secs(60);
         let mut liveness = tokio::time::interval(LIVENESS_TICK);
         liveness.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut reconcile = tokio::time::interval(RECONCILE_TICK);
@@ -978,27 +1005,36 @@ impl PersonalAgentEngine {
         // was not running or the computer slept fires once, late.
         let mut due = tokio::time::interval(super::reminders::DUE_TICK);
         due.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut fast_until: Option<std::time::Instant> =
+            Some(std::time::Instant::now() + WAKE_FAST_WINDOW);
         loop {
             tokio::select! {
                 _ = self.wake.notified() => {
+                    fast_until = Some(std::time::Instant::now() + WAKE_FAST_WINDOW);
                     let e = self.clone();
                     tokio::spawn(async move { e.pump().await });
                 }
                 _ = liveness.tick() => {
-                    if self.bot().await == 0 {
+                    let bot = self.bot().await;
+                    if bot == 0 {
                         continue;
                     }
                     self.liveness_tick().await;
-                    self.reconcile_handed_over().await;
-                    self.poll_task_dispatches().await;
-                    // Off the loop: a send can wait on a session resuming.
-                    let e = self.clone();
-                    tokio::spawn(async move { e.handoff_tick().await });
-                    self.acceptance_tick().await;
+                    let fast = fast_until.is_some_and(|u| std::time::Instant::now() < u)
+                        || self.has_fast_work(bot).await;
+                    if fast {
+                        self.run_dispatch_liveness().await;
+                    }
                 }
                 _ = reconcile.tick() => {
-                    if self.bot().await == 0 {
+                    let bot = self.bot().await;
+                    if bot == 0 {
                         continue;
+                    }
+                    let fast = fast_until.is_some_and(|u| std::time::Instant::now() < u)
+                        || self.has_fast_work(bot).await;
+                    if !fast {
+                        self.run_dispatch_liveness().await;
                     }
                     self.reconcile_dispatches().await;
                     self.ask_tick().await;

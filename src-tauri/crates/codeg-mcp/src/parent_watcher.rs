@@ -8,11 +8,12 @@
 //! companion connection that no one will ever read from.
 //!
 //! When the parent codeg / codeg-server passes `--parent-pid <pid>` on
-//! the command line, `codeg-mcp` spawns this watchdog. It polls the OS
-//! every couple of seconds and, the moment the parent PID stops existing,
-//! tears down the process. Polling (vs. a kernel notification) keeps the
-//! implementation tiny and identical across platforms; the 2 s tick is
-//! invisible next to the other work `codeg-mcp` does.
+//! the command line, `codeg-mcp` spawns this watchdog. On macOS it registers a
+//! `kqueue` `EVFILT_PROC` / `NOTE_EXIT` filter wrapped in Tokio's `AsyncFd`
+//! (zero wakeups while the parent stays alive, immediate notification on exit),
+//! falling back to periodic polling if registration fails; other platforms poll
+//! the OS every couple of seconds and tear down the process once the parent
+//! exits.
 //!
 //! The check is intentionally not exposed as a long-lived handle — there
 //! is no graceful "stop watching" path because the only outcome is
@@ -94,18 +95,111 @@ fn windows_parent_alive(pid: u32) -> bool {
     read_ok != 0 && code == STILL_ACTIVE as u32
 }
 
-/// Long-running task: poll `pid` until it no longer exists, then return.
+/// Long-running task: wait until `pid` no longer exists, then return.
 /// The caller is expected to terminate the process at that point — this
 /// function itself does not call `process::exit` so it stays testable.
 pub async fn wait_for_parent_exit(pid: u32, interval: Duration) {
     if pid == 0 {
         return;
     }
+    #[cfg(target_os = "macos")]
+    {
+        if kqueue_wait_for_exit(pid).await {
+            return;
+        }
+    }
     loop {
         if !parent_alive(pid) {
             return;
         }
         tokio::time::sleep(interval).await;
+    }
+}
+
+/// Zero-wakeup macOS parent-exit wait using `kqueue` (`EVFILT_PROC` /
+/// `NOTE_EXIT`) registered with Tokio's `AsyncFd`. Returns `true` once the
+/// parent has exited (or was already gone), or `false` if kqueue setup could
+/// not monitor `pid` so the caller should fall back to polling.
+#[cfg(target_os = "macos")]
+async fn kqueue_wait_for_exit(pid: u32) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use tokio::io::unix::AsyncFd;
+    use tokio::io::Interest;
+
+    let raw_kq = unsafe { libc::kqueue() };
+    if raw_kq < 0 {
+        return false;
+    }
+    // SAFETY: `raw_kq` is a freshly created valid kqueue descriptor.
+    let kq = unsafe { OwnedFd::from_raw_fd(raw_kq) };
+    // Prevent child processes (if any) from inheriting the kqueue descriptor.
+    unsafe {
+        let _ = libc::fcntl(kq.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+
+    let change = libc::kevent {
+        ident: pid as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let rc = unsafe {
+        libc::kevent(
+            kq.as_raw_fd(),
+            &change,
+            1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    };
+    if rc < 0 {
+        // ESRCH means the parent already exited before we attached.
+        return matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(e) if e == libc::ESRCH
+        );
+    }
+
+    let Ok(async_fd) = AsyncFd::with_interest(kq, Interest::READABLE) else {
+        return false;
+    };
+
+    loop {
+        let Ok(mut guard) = async_fd.readable().await else {
+            return !parent_alive(pid);
+        };
+        let mut out = libc::kevent {
+            ident: 0,
+            filter: 0,
+            flags: 0,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        let zero = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let n = unsafe {
+            libc::kevent(
+                async_fd.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                1,
+                &zero,
+            )
+        };
+        if n > 0 && out.filter == libc::EVFILT_PROC && (out.fflags & libc::NOTE_EXIT) != 0 {
+            return true;
+        }
+        if !parent_alive(pid) {
+            return true;
+        }
+        guard.clear_ready();
     }
 }
 
@@ -140,5 +234,27 @@ mod tests {
         // wrongly slept here, the test would hang because nothing advances
         // time, surfacing the regression rather than passing by accident.
         wait_for_parent_exit(0, Duration::from_secs(60)).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn kqueue_watcher_wakes_promptly_on_child_exit() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0.05")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        let reaper = std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        // Use a 60s fallback interval so the test only passes fast if kqueue
+        // delivers NOTE_EXIT rather than waiting on the polling loop.
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_for_parent_exit(pid, Duration::from_secs(60)),
+        )
+        .await;
+        let _ = reaper.join();
+        assert!(result.is_ok(), "kqueue should detect child exit promptly");
     }
 }

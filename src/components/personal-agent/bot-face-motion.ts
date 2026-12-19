@@ -21,6 +21,7 @@
  */
 
 import type { BotLook } from "@/lib/types"
+import { getWindowIdle, subscribeWindowIdle } from "@/lib/window-idle"
 
 import { defineFace } from "./bot-face-page"
 import {
@@ -75,9 +76,33 @@ interface Face extends FaceMotionState {
 
 const active = new Set<Face>()
 let frame = 0
+let idleHooked = false
+
+function ensureIdleHook() {
+  if (idleHooked) return
+  idleHooked = true
+  subscribeWindowIdle(() => {
+    if (windowHidden()) {
+      if (frame && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+    } else if (
+      active.size &&
+      !frame &&
+      typeof requestAnimationFrame === "function"
+    ) {
+      // Reset steppedAt so resuming after a long idle doesn't jump by a stale dt.
+      for (const face of active) face.steppedAt = 0
+      frame = requestAnimationFrame(tick)
+    }
+  })
+}
 
 function wake(face: Face) {
+  ensureIdleHook()
   active.add(face)
+  if (windowHidden()) return
   if (!frame && typeof requestAnimationFrame === "function") {
     frame = requestAnimationFrame(tick)
   }
@@ -85,10 +110,11 @@ function wake(face: Face) {
 
 function tick(now: number) {
   frame = 0
+  if (windowHidden()) return
   for (const face of active) {
     if (step(face, now)) active.delete(face)
   }
-  if (active.size) frame = requestAnimationFrame(tick)
+  if (active.size && !windowHidden()) frame = requestAnimationFrame(tick)
 }
 
 const ease = (k: number, dt: number) => 1 - Math.pow(1 - k, dt / (1000 / 60))
@@ -241,21 +267,25 @@ export function __resetFaceMotionForTests(): void {
   frame = 0
 }
 
-/** Whether the window is hidden (a background tab, a minimised window). */
+/** Whether the window is hidden or unfocused/idle (no frames worth drawing). */
 function windowHidden(): boolean {
-  return (
-    typeof document !== "undefined" && document.visibilityState === "hidden"
-  )
+  if (
+    typeof document !== "undefined" &&
+    document.visibilityState === "hidden"
+  ) {
+    return true
+  }
+  return getWindowIdle()
 }
 
 /**
  * Holds `el`'s CSS motion still — `data-offscreen` while no part of it is on
- * screen, `data-hidden` while the window is hidden — which the stylesheet
- * answers with `animation-play-state: paused`: the same animation, its time
- * stopped where it was, so a face the owner cannot see costs no frame and
- * one that comes back carries on from the pose it held. Nothing shows: a
- * paused face is one out of sight or under a hidden window. Returns the stop,
- * which puts it back to moving.
+ * screen, `data-hidden` while the window is hidden or idle — which the
+ * stylesheet answers with `animation-play-state: paused`: the same animation,
+ * its time stopped where it was, so a face the owner cannot see costs no frame
+ * and one that comes back carries on from the pose it held. Nothing shows: a
+ * paused face is one out of sight or under a hidden/unfocused window. Returns
+ * the stop, which puts it back to moving.
  */
 export function holdFaceWhenUnseen(el: Element): () => void {
   let onScreen = true
@@ -282,10 +312,12 @@ export function holdFaceWhenUnseen(el: Element): () => void {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", sync)
   }
+  const offIdle = subscribeWindowIdle(sync)
   sync()
   return () => {
     io?.disconnect()
     document.removeEventListener("visibilitychange", sync)
+    offIdle()
     mark("data-offscreen", false)
     mark("data-hidden", false)
   }

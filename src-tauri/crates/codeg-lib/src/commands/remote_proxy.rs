@@ -2635,6 +2635,7 @@ async fn run_ws_task(
     .await;
 
     *entry.ready.write().await = false;
+    crate::attention_tray::note_remote_socket_closed(connection_id);
 
     // A stale task must not remove a newer subscription's replacement entry.
     let mut tasks = proxy.tasks.lock().await;

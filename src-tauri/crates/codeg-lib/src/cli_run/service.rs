@@ -760,6 +760,9 @@ pub struct CliRunService {
     queues: StdMutex<HashMap<i32, Arc<Mutex<()>>>>,
     /// The connections held as [`Hold::Opened`], and by how many runs.
     opened: StdMutex<HashMap<String, OpenedConnection>>,
+    /// Wakes the background reconciler when a new run starts so the loop
+    /// sleeps without polling when no runs are live.
+    reconcile_wake: Notify,
 }
 
 impl CliRunService {
@@ -814,6 +817,7 @@ impl CliRunService {
             installs: Arc::default(),
             queues: StdMutex::new(HashMap::new()),
             opened: StdMutex::new(HashMap::new()),
+            reconcile_wake: Notify::new(),
         })
     }
 
@@ -851,10 +855,12 @@ impl CliRunService {
         tokio::spawn(async move { svc.child_asks_loop().await });
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(RECONCILE_INTERVAL);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                tick.tick().await;
+                if svc.live_runs().is_empty() {
+                    svc.reconcile_wake.notified().await;
+                    continue;
+                }
+                tokio::time::sleep(RECONCILE_INTERVAL).await;
                 svc.reconcile_all().await;
             }
         });
@@ -961,6 +967,7 @@ impl CliRunService {
         let run = match claim {
             Claim::Existing(run) => run,
             Claim::Fresh(run, guard) => {
+                self.reconcile_wake.notify_one();
                 // A deadline too far off to represent is no deadline.
                 let deadline = req
                     .timeout_ms

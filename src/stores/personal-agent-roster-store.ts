@@ -26,6 +26,7 @@ import { create } from "zustand"
 
 import { personalAgentBots } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { getWindowIdle, subscribeWindowIdle } from "@/lib/window-idle"
 import {
   PERSONAL_AGENT_CHANGED_EVENT,
   type BotActivity,
@@ -191,14 +192,26 @@ function start(): () => void {
     // No transport to follow (a test, a page without one).
   }
   // Another process runs the assistants: nothing is pushed here, so the
-  // states (and who is on the roster) are read again now and then.
-  const poll = setInterval(() => {
+  // states (and who is on the roster) are read again now and then while the
+  // window is active (paused while hidden or unfocused, refreshed on return).
+  const isActiveWindow = () =>
+    (typeof document === "undefined" || !document.hidden) && !getWindowIdle()
+  const pollIfElsewhere = () => {
+    if (!live || !isActiveWindow()) return
     const held = usePersonalAgentRoster.getState().entries
-    if (live && held?.some((e) => e.live && !e.live.activity_known)) {
+    if (held?.some((e) => e.live && !e.live.activity_known)) {
       reloadRoster()
     }
-  }, ELSEWHERE_POLL_MS)
+  }
+  const poll = setInterval(pollIfElsewhere, ELSEWHERE_POLL_MS)
   offs.push(() => clearInterval(poll))
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", pollIfElsewhere)
+    offs.push(() =>
+      document.removeEventListener("visibilitychange", pollIfElsewhere)
+    )
+  }
+  offs.push(subscribeWindowIdle(pollIfElsewhere))
   // The first read at once.
   const seq = ++readSeq
   personalAgentBots()

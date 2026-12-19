@@ -13,8 +13,11 @@ use std::time::{Duration, Instant};
 use super::model::{RemoteSnapshot, RemoteSource, WaitingItem};
 use crate::models::{RemoteWorkspaceHeader, ToHeaderMap};
 
-/// How often a server that answers is asked.
+/// How often a server that answers is asked when no live event socket is open.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// Backstop poll cadence while a saved server's live event socket is already
+/// delivering `app://pending-items` frames in real time.
+pub const WS_BACKSTOP_POLL_INTERVAL: Duration = Duration::from_secs(45);
 /// The longest wait between two tries at a server that does not answer.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How long one request may take.
@@ -118,11 +121,24 @@ struct Slot {
     items: Vec<WaitingItem>,
     failures: u32,
     next_poll: Instant,
+    /// True while a workspace window holds a live event socket for this
+    /// connection, delivering `app://pending-items` frames in real time.
+    socket_live: bool,
     /// The generation of the poll that is out, if one is.
     in_flight: Option<u64>,
     /// Bumped by every answer applied; a poll that started before the last
     /// one carries an older value and is dropped (see [`Remotes::apply_poll`]).
     generation: u64,
+}
+
+impl Slot {
+    fn healthy_interval(&self) -> Duration {
+        if self.socket_live {
+            WS_BACKSTOP_POLL_INTERVAL
+        } else {
+            POLL_INTERVAL
+        }
+    }
 }
 
 /// A poll to run: which connection, and the generation it started at.
@@ -165,6 +181,7 @@ impl Remotes {
                         items: Vec::new(),
                         failures: 0,
                         next_poll: now,
+                        socket_live: false,
                         in_flight: None,
                         // Past the old endpoint's: a poll of it still out
                         // must not land on the new one.
@@ -227,14 +244,14 @@ impl Remotes {
             // address). Polled again on schedule, unless a poll of the new
             // address is out already.
             if slot.in_flight.is_none() {
-                slot.next_poll = now + POLL_INTERVAL;
+                slot.next_poll = now + slot.healthy_interval();
             }
             return false;
         }
         match result {
             Ok(items) => {
                 slot.failures = 0;
-                slot.next_poll = now + POLL_INTERVAL;
+                slot.next_poll = now + slot.healthy_interval();
                 slot.generation += 1;
                 let changed = slot.items != items;
                 slot.items = items;
@@ -274,11 +291,38 @@ impl Remotes {
         slot.failures = 0;
         slot.generation += 1;
         if slot.in_flight.is_none() {
-            slot.next_poll = now + POLL_INTERVAL;
+            slot.next_poll = now + slot.healthy_interval();
         }
         let changed = slot.items != items;
         slot.items = items;
         changed
+    }
+
+    /// Record whether saved connection `connection_id` currently has a live
+    /// event socket open. While live (and healthy), HTTP polling backs off to
+    /// [`WS_BACKSTOP_POLL_INTERVAL`]; when the socket drops, the next poll is
+    /// pulled back to [`POLL_INTERVAL`].
+    pub fn set_socket_live(&mut self, connection_id: i32, live: bool, now: Instant) {
+        let Some(slot) = self.slots.get_mut(&connection_id) else {
+            return;
+        };
+        if slot.socket_live == live {
+            return;
+        }
+        slot.socket_live = live;
+        if slot.in_flight.is_none() && slot.failures == 0 {
+            if live {
+                let backstop = now + WS_BACKSTOP_POLL_INTERVAL;
+                if slot.next_poll > now && slot.next_poll < backstop {
+                    slot.next_poll = backstop;
+                }
+            } else {
+                let normal = now + POLL_INTERVAL;
+                if slot.next_poll > normal {
+                    slot.next_poll = normal;
+                }
+            }
+        }
     }
 
     /// What each connection's server last said, in the saved order.

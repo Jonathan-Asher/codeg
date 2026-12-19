@@ -12,6 +12,7 @@ import { ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { readGroups } from "@/lib/activity-groups"
 import { personalAgentActivity } from "@/lib/api"
+import { getWindowIdle, subscribeWindowIdle } from "@/lib/window-idle"
 import { ACTIVITY_POLL_MS } from "@/stores/personal-agent-activity-store"
 import {
   clearReturn,
@@ -34,6 +35,8 @@ export function ActivityReturnBar() {
   useEffect(() => {
     if (since == null) return
     let live = true
+    const isActiveWindow = () =>
+      (typeof document === "undefined" || !document.hidden) && !getWindowIdle()
     const read = () => {
       personalAgentActivity(bot)
         .then((view) => {
@@ -42,10 +45,23 @@ export function ActivityReturnBar() {
         .catch(() => {})
     }
     read()
-    const timer = setInterval(read, ACTIVITY_POLL_MS)
+    const timer = setInterval(() => {
+      if (isActiveWindow()) read()
+    }, ACTIVITY_POLL_MS)
+    const onShown = () => {
+      if (live && isActiveWindow()) read()
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onShown)
+    }
+    const offIdle = subscribeWindowIdle(onShown)
     return () => {
       live = false
       clearInterval(timer)
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onShown)
+      }
+      offIdle()
     }
   }, [bot, since])
   const waiting = count != null && count.at === since ? count.n : null

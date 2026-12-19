@@ -81,8 +81,21 @@ pub const CRITICAL_ALERT_EVENT: &str = "app://critical-session-alert";
 /// [`CriticalAlertsSnapshot`] with the whole set.
 pub const CRITICAL_ALERTS_EVENT: &str = "app://critical-session-alerts";
 
-/// How often the watchdog reads the critical sessions' state.
+/// How often the watchdog re-evaluates while at least one critical session is
+/// tracked.
 const TICK: Duration = Duration::from_secs(1);
+/// Backstop cadence while zero critical sessions exist; marking any
+/// conversation critical wakes the watchdog immediately via `CRITICAL_WAKE`.
+const IDLE_TICK: Duration = Duration::from_secs(60);
+
+static CRITICAL_WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Wake the critical watchdog immediately so a newly marked conversation does
+/// not wait for the idle backstop.
+pub(crate) fn wake() {
+    CRITICAL_WAKE.notify_one();
+}
 
 /// Chat-channel message language, shared with the channel event pushes.
 const MESSAGE_LANGUAGE_KEY: &str = "chat_message_language";
@@ -1071,6 +1084,8 @@ pub async fn set_conversation_critical_core(
         .map_err(AppCommandError::from)?;
     if !critical {
         mutate_and_publish(emitter, |r| r.remove(conversation_id));
+    } else {
+        wake();
     }
     crate::commands::conversations::emit_conversation_upsert(emitter, conn, conversation_id).await;
     Ok(())
@@ -1097,6 +1112,7 @@ impl MoveHold {
     pub fn moved(mut self, emitter: &EventEmitter, from: i32, to: i32) {
         self.released = true;
         mutate_and_publish(emitter, |r| r.end_move(Some((from, to))));
+        wake();
     }
 }
 
@@ -1314,8 +1330,15 @@ async fn deliver_fired(
     deliver_to_channels(&manager, &db, &fired, settings, looking.anyone, &pushed).await;
 }
 
-/// One evaluation pass over every critical session.
-async fn evaluate(manager: &ConnectionManager, db: &DatabaseConnection, emitter: &EventEmitter) {
+/// One evaluation pass over every critical session. Returns `true` when at
+/// least one critical session (or an active alert) is being watched so the
+/// caller keeps the 1-second cadence; returns `false` when idle so the loop
+/// can sleep until woken or its idle backstop.
+async fn evaluate(
+    manager: &ConnectionManager,
+    db: &DatabaseConnection,
+    emitter: &EventEmitter,
+) -> bool {
     // Noted before the read: a fork moving a critical mark meanwhile makes
     // this pass's rows unsafe to apply (see `MoveHold`).
     let generation = with_registry(|r| r.generation());
@@ -1323,9 +1346,10 @@ async fn evaluate(manager: &ConnectionManager, db: &DatabaseConnection, emitter:
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!("[critical] failed to list critical sessions: {e}");
-            return;
+            return true;
         }
     };
+    let has_rows = !rows.is_empty();
     let needs_you: HashSet<i32> = if rows.is_empty() {
         HashSet::new()
     } else {
@@ -1387,8 +1411,9 @@ async fn evaluate(manager: &ConnectionManager, db: &DatabaseConnection, emitter:
         ))
     });
     let Some((fired, changed, active, settings, acks)) = applied else {
-        return;
+        return true;
     };
+    let still_watching = has_rows || !active.is_empty();
     if let Some(acks) = acks {
         store_acks(db, &acks).await;
     }
@@ -1415,6 +1440,7 @@ async fn evaluate(manager: &ConnectionManager, db: &DatabaseConnection, emitter:
             settings,
         ));
     }
+    still_watching
 }
 
 /// The acknowledgements the previous run stored. Missing or unreadable reads
@@ -1504,9 +1530,9 @@ pub fn critical_watch_task(
             r.load_acks(acks);
         });
         let mut links: HashMap<String, i32> = HashMap::new();
-        let mut tick = tokio::time::interval(TICK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut watching = evaluate(&manager, &db, &emitter).await;
         loop {
+            let sleep_for = if watching { TICK } else { IDLE_TICK };
             tokio::select! {
                 msg = rx.recv() => match msg {
                     Ok(envelope) => on_envelope(&manager, &mut links, &envelope).await,
@@ -1516,7 +1542,12 @@ pub fn critical_watch_task(
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                _ = tick.tick() => evaluate(&manager, &db, &emitter).await,
+                _ = CRITICAL_WAKE.notified() => {
+                    watching = evaluate(&manager, &db, &emitter).await;
+                }
+                _ = tokio::time::sleep(sleep_for) => {
+                    watching = evaluate(&manager, &db, &emitter).await;
+                }
             }
         }
     }, tracing::info_span!("bg", task = "critical-watch"))

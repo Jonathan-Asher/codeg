@@ -35,6 +35,7 @@ pub mod cursor_ext;
 pub mod custom_registry;
 pub mod delegation;
 pub mod error;
+pub mod escaped_process_watch;
 pub mod event_stream;
 pub mod feedback;
 pub mod file_system_runtime;

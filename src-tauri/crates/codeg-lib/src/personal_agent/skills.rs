@@ -63,6 +63,15 @@ pub struct ReflectClock {
 }
 
 impl ReflectClock {
+    /// Non-mutating check used before spawning a background task.
+    pub(super) fn is_due(&self, now: DateTime<Utc>) -> bool {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        match *last {
+            None => true,
+            Some(t) => now < t || now - t >= Duration::minutes(LOOK_EVERY_MINUTES),
+        }
+    }
+
     fn due(&self, now: DateTime<Utc>) -> bool {
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         let due = match *last {

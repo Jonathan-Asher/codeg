@@ -65,6 +65,7 @@ import type {
   DiscAvatar,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { getWindowIdle, subscribeWindowIdle } from "@/lib/window-idle"
 
 import {
   holdFaceWhenUnseen,
@@ -534,8 +535,8 @@ function FaceAvatar({
   }, [pending, alive])
   const displayed: BotLook = alive ? shown : target
 
-  // At rest it blinks now and then, or glances about — while the window is
-  // seen.
+  // At rest it blinks now and then, or glances about — only while the window
+  // is active and visible (paused with zero timers when hidden or unfocused).
   const idle = alive && displayed === "idle"
   const [idleBlink, setIdleBlink] = useState(false)
   const [glance, setGlance] = useState<Glance | null>(null)
@@ -543,10 +544,17 @@ function FaceAvatar({
     if (!idle) return
     const timers = new Set<ReturnType<typeof setTimeout>>()
     let gone = false
+    let paused = false
+    const isPaused = () =>
+      (typeof document !== "undefined" && document.hidden) || getWindowIdle()
+    const clearAll = () => {
+      for (const t of timers) clearTimeout(t)
+      timers.clear()
+    }
     const later = (ms: number, then: () => void) => {
       const t = setTimeout(() => {
         timers.delete(t)
-        if (!gone) then()
+        if (!gone && !paused) then()
       }, ms)
       timers.add(t)
     }
@@ -557,10 +565,18 @@ function FaceAvatar({
         then()
       })
     }
-    const next = () => later(2800 + Math.random() * 2700, act)
+    const next = () => {
+      if (isPaused()) {
+        paused = true
+        return
+      }
+      later(2800 + Math.random() * 2700, act)
+    }
     const act = () => {
-      if (typeof document !== "undefined" && document.hidden) {
-        next()
+      if (isPaused()) {
+        paused = true
+        setIdleBlink(false)
+        setGlance(null)
         return
       }
       if (Math.random() < 0.5) {
@@ -577,10 +593,36 @@ function FaceAvatar({
         })
       }
     }
-    next()
+    const syncPause = () => {
+      if (gone) return
+      if (isPaused()) {
+        if (!paused) {
+          paused = true
+          clearAll()
+          setIdleBlink(false)
+          setGlance(null)
+        }
+      } else if (paused) {
+        paused = false
+        next()
+      }
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", syncPause)
+    }
+    const offIdle = subscribeWindowIdle(syncPause)
+    if (isPaused()) {
+      paused = true
+    } else {
+      next()
+    }
     return () => {
       gone = true
-      for (const t of timers) clearTimeout(t)
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", syncPause)
+      }
+      offIdle()
+      clearAll()
       setIdleBlink(false)
       setGlance(null)
     }

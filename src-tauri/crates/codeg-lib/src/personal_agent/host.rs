@@ -140,21 +140,35 @@ pub async fn run(host: Arc<EngineHost>) {
     host.prune_signals().await;
     let ticker = host.clone();
     tokio::spawn(async move {
+        const MENTION_EVERY: Duration = Duration::from_secs(5 * 60);
+        const BOARD_IDLE_EVERY: Duration = Duration::from_secs(30);
         let mut every = tokio::time::interval(super::live::BUSY_REPUSH);
+        let mut last_mention: Option<std::time::Instant> = None;
+        let mut last_board: Option<std::time::Instant> = None;
         loop {
             every.tick().await;
             if !ticker.assistants_set_up().await {
                 super::awake::hold(false);
                 continue;
             }
+            let now = std::time::Instant::now();
+            let busy = ticker.live.any_busy();
             ticker.repush_busy();
             ticker.reach_tick().await;
-            ticker.board_tick().await;
+            if busy || last_board.is_none_or(|t| now.duration_since(t) >= BOARD_IDLE_EVERY) {
+                ticker.board_tick().await;
+                last_board = Some(now);
+            }
             ticker.session_signals().await;
             // codeg's proposal rules (6.7) look, off this loop.
             ticker.spawn_rules_tick();
-            // Reminders on a mention whose days are over go (6.8).
-            ticker.mention_tick().await;
+            // Reminders on a mention whose days are over go (6.8). Mentions
+            // expire on a multi-day scale, so checking every 5 minutes avoids
+            // redundant SQLite scans every 10 seconds.
+            if last_mention.is_none_or(|t| now.duration_since(t) >= MENTION_EVERY) {
+                ticker.mention_tick().await;
+                last_mention = Some(now);
+            }
             // The morning brief and the wrap-up, and the computer kept
             // awake for tonight's work (6.4, 6.5), off this loop.
             ticker.spawn_brief_tick();
@@ -229,6 +243,10 @@ impl EngineHost {
     /// Every tick: whether a tidy-up is due, and whether work went well
     /// enough to learn from — one look at a time, off the ticker's loop.
     fn spawn_night_tick(self: &Arc<Self>) {
+        let now = super::clock::now();
+        if !self.tidies.is_due(now) && !self.reflects.is_due(now) {
+            return;
+        }
         if self.night_busy.swap(true, Ordering::SeqCst) {
             return;
         }

@@ -27,7 +27,7 @@ pub const SLOW_STATEMENT: Duration = Duration::from_millis(500);
 /// A wait for a pooled connection this long.
 pub const SLOW_ACQUIRE: Duration = Duration::from_millis(500);
 
-const RUNTIME_TICK: Duration = Duration::from_millis(250);
+const RUNTIME_TICK: Duration = Duration::from_secs(2);
 const RUNTIME_STALL: Duration = Duration::from_secs(1);
 
 /// The write in progress on one connection: when its first row changed, and

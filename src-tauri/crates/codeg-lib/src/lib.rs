@@ -1774,6 +1774,19 @@ mod tauri_app {
                     ));
                 }
 
+                // Watchdog for detached helper processes that escape an
+                // agent's process group and keep burning CPU after the turn
+                // ends or the connection closes.
+                {
+                    let cm = app.state::<ConnectionManager>().clone_ref();
+                    tauri::async_runtime::spawn(
+                        crate::acp::escaped_process_watch::escaped_process_watch_task(
+                            cm,
+                            crate::acp::escaped_process_watch::WATCH_INTERVAL,
+                        ),
+                    );
+                }
+
                 // Office watch preview servers: reap dead children + ref0
                 // stragglers (live previews are never swept). Override via
                 // `CODEG_OFFICE_WATCH_IDLE_TIMEOUT_SECS` (`0` disables).

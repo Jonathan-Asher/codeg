@@ -803,6 +803,15 @@ async fn async_main(
         ));
     }
 
+    // Watchdog for detached helper processes that escape an agent's process
+    // group and keep burning CPU after the turn ends or the connection closes.
+    tokio::spawn(
+        codeg_lib::acp::escaped_process_watch::escaped_process_watch_task(
+            state.connection_manager.clone_ref(),
+            codeg_lib::acp::escaped_process_watch::WATCH_INTERVAL,
+        ),
+    );
+
     // Reclaim scratch directories lost track of mid-session. Deliberately NOT
     // gated on `idle_timeout_from_env` like the sweep above: setting
     // `CODEG_ACP_IDLE_TIMEOUT_SECS=0` disables idle disconnects, not disk
