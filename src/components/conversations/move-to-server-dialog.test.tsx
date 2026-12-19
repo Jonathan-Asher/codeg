@@ -25,6 +25,7 @@ import enMessages from "@/i18n/messages/en.json"
 import { MoveToServerDialog } from "./move-to-server-dialog"
 
 const MB = 1024 * 1024
+const GB = 1024 * MB
 
 function plan(overrides: Partial<TransferPlan> = {}): TransferPlan {
   return {
@@ -49,6 +50,7 @@ function plan(overrides: Partial<TransferPlan> = {}): TransferPlan {
       historyExists: false,
       replaceAllowed: true,
       maxBundleBytes: 8 * 1024 * MB,
+      canCreateFolder: true,
     },
     history: [
       { root: "claude_project", path: "s.jsonl", size: 40_000 },
@@ -56,7 +58,13 @@ function plan(overrides: Partial<TransferPlan> = {}): TransferPlan {
       { root: "claude_file_history", path: "s/abc@v1", size: 2_000 },
     ],
     historyBytes: 52_000,
+    folderMissing: true,
     copiesFolder: true,
+    historyOnly: false,
+    historyOnlyAvailable: true,
+    historyOnlyReason: null,
+    folderShape: { isProject: true, repos: 0, projects: 0 },
+    copyRefusal: null,
     folder: {
       files: 120,
       dirs: 9,
@@ -128,12 +136,18 @@ describe("MoveToServerDialog", () => {
 
     expect(screen.getByRole("status").textContent).toBe("Checking Box…")
     expect(planSessionTransfer).toHaveBeenCalledWith(7, 1, null)
+    expect(await screen.findByText("Not on Box yet.")).toBeTruthy()
+    // A normal project folder: copying it is the choice.
+    const copy = screen.getByRole("radio", { name: /^Copy the folder/ })
+    expect(copy.getAttribute("aria-checked")).toBe("true")
     expect(
-      await screen.findByText(
-        "Not there yet: the folder is copied (120 files, 3.0 MB)."
-      )
-    ).toBeTruthy()
+      screen
+        .getByRole("radio", { name: /^Move only the history/ })
+        .getAttribute("aria-checked")
+    ).toBe("false")
+    expect(screen.getByText("Copy the folder (120 files, 3.0 MB)")).toBeTruthy()
     expect(screen.getByText("Left out: node_modules, target")).toBeTruthy()
+    expect(screen.queryByTestId("move-history-only-reason")).toBeNull()
     expect(screen.getByTestId("move-history").textContent).toBe(
       "Claude Code: 3 files, 50.8 KB"
     )
@@ -147,6 +161,7 @@ describe("MoveToServerDialog", () => {
     expect(runSessionTransfer).toHaveBeenCalledWith(7, 1, {
       targetFolder: null,
       replace: false,
+      historyOnly: false,
     })
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     expect(toast.success).toHaveBeenCalledWith(
@@ -156,25 +171,33 @@ describe("MoveToServerDialog", () => {
     expect(openMovedSession).toHaveBeenCalledWith(OUTCOME.link)
   })
 
-  it("says a folder already there is used as it is", async () => {
+  it("says only the history moves into a folder already there", async () => {
     const base = plan()
     vi.mocked(planSessionTransfer).mockResolvedValueOnce(
       plan({
+        folderMissing: false,
         copiesFolder: false,
         folder: null,
+        folderShape: null,
         target: { ...base.target!, folderState: "exists" },
       })
     )
     renderDialog()
-    expect(
-      (await screen.findByTestId("move-folder-exists")).textContent
-    ).toMatch(/^Already on Box: its files are used as they are/)
-    expect(screen.queryByTestId("move-folder-copy")).toBeNull()
+    expect((await screen.findByTestId("move-folder-exists")).textContent).toBe(
+      "Already on Box: only the session's history moves. The files in that folder are left as they are, and nothing is copied from here."
+    )
+    expect(screen.queryByTestId("move-folder-choice")).toBeNull()
+    expect(screen.queryByRole("radio")).toBeNull()
   })
 
-  it("asks a second time before a large move", async () => {
+  it("asks a second time before a large copy, and not for the history alone", async () => {
+    const base = plan()
     vi.mocked(planSessionTransfer).mockResolvedValueOnce(
-      plan({ needsConfirm: true, totalBytes: 450 * MB })
+      plan({
+        folder: { ...base.folder!, bytes: 450 * MB - 52_000 },
+        totalBytes: 450 * MB,
+        needsConfirm: true,
+      })
     )
     vi.mocked(runSessionTransfer).mockResolvedValueOnce(OUTCOME)
     const { user } = renderDialog()
@@ -185,11 +208,190 @@ describe("MoveToServerDialog", () => {
     expect(move).toBeDisabled()
     await user.click(confirm)
     await waitFor(() => expect(move).not.toBeDisabled())
+
+    // Only the history: 50.8 KB, nothing to confirm.
+    await user.click(
+      screen.getByRole("radio", { name: /^Move only the history/ })
+    )
+    expect(screen.queryByTestId("move-confirm-large")).toBeNull()
+    await waitFor(() => expect(move).not.toBeDisabled())
+    // Back to the copy: its confirmation is asked for again.
+    await user.click(screen.getByRole("radio", { name: /^Copy the folder/ }))
+    expect(
+      (
+        screen.getByRole("checkbox", {
+          name: "Copy 450.0 MB to Box",
+        }) as HTMLElement
+      ).getAttribute("aria-checked")
+    ).toBe("false")
+    expect(move).toBeDisabled()
+  })
+
+  it("suggests only the history for a folder too large to copy, with its sizes", async () => {
+    const tooLarge = {
+      code: "invalid_input",
+      message: "The session and its folder are too large to move.",
+      detail: "30.5 GB to write, 7.0 GB free there",
+      i18n_key: "errors.bundle_too_large",
+      i18n_params: {
+        code: "bundle_too_large",
+        needed: "32780572781",
+        free: "7489654784",
+      },
+    }
+    vi.mocked(planSessionTransfer).mockResolvedValueOnce(
+      plan({
+        agentType: "codex",
+        historyBytes: 81 * MB,
+        history: [{ root: "codex_sessions", path: "r.jsonl", size: 81 * MB }],
+        copiesFolder: false,
+        historyOnly: true,
+        historyOnlyReason: "too_large",
+        folder: {
+          files: 174_159,
+          dirs: 9_000,
+          symlinks: 0,
+          bytes: 32_600_000_000,
+          excluded: [],
+          excludedCount: 0,
+          skipped: 0,
+        },
+        copyRefusal: tooLarge,
+        totalBytes: 81 * MB,
+      })
+    )
+    vi.mocked(runSessionTransfer).mockResolvedValueOnce({
+      ...OUTCOME,
+      target: { ...OUTCOME.target, folderCopied: false, folderCreated: true },
+    })
+    const { user } = renderDialog()
+    const historyOnly = await screen.findByRole("radio", {
+      name: /^Move only the history/,
+    })
+    expect(historyOnly.getAttribute("aria-checked")).toBe("true")
+    expect(
+      screen.getByText(
+        "An empty folder is made on Box; the files stay on this computer."
+      )
+    ).toBeTruthy()
+    expect(screen.getByTestId("move-history-only-reason").textContent).toBe(
+      "Suggested: the folder is too large to copy there."
+    )
+    expect(
+      screen.getByText("Copy the folder (174,159 files, 30.4 GB)")
+    ).toBeTruthy()
+    expect(screen.getByTestId("move-copy-refusal").textContent).toBe(
+      "Too large for Box: 30.5 GB to write, 7.0 GB free there."
+    )
+    expect(screen.queryByTestId("move-refusal")).toBeNull()
+    expect(screen.queryByTestId("move-confirm-large")).toBeNull()
+
+    // Copying is refused, in sizes, not byte counts.
+    await user.click(screen.getByRole("radio", { name: /^Copy the folder/ }))
+    const refusal = await screen.findByTestId("move-refusal")
+    expect(refusal.textContent).toBe(
+      "The session and its folder are too large to move.30.5 GB to write, 7.0 GB free there"
+    )
+    const move = screen.getByRole("button", { name: "Move" })
+    expect(move).toBeDisabled()
+
+    await user.click(
+      screen.getByRole("radio", { name: /^Move only the history/ })
+    )
+    await waitFor(() => expect(move).not.toBeDisabled())
+    expect(screen.queryByTestId("move-refusal")).toBeNull()
+    await user.click(move)
+    expect(runSessionTransfer).toHaveBeenCalledWith(7, 1, {
+      targetFolder: null,
+      replace: false,
+      historyOnly: true,
+    })
+  })
+
+  it("suggests only the history for a parent of many projects, and still copies on request", async () => {
+    vi.mocked(planSessionTransfer).mockResolvedValueOnce(
+      plan({
+        copiesFolder: false,
+        historyOnly: true,
+        historyOnlyReason: "many_projects",
+        folderShape: { isProject: false, repos: 6, projects: 9 },
+        totalBytes: 52_000,
+      })
+    )
+    vi.mocked(runSessionTransfer).mockResolvedValueOnce(OUTCOME)
+    const { user } = renderDialog()
+    expect(
+      (await screen.findByTestId("move-history-only-reason")).textContent
+    ).toBe("Suggested: the folder holds 9 projects rather than being one.")
+    await user.click(screen.getByRole("radio", { name: /^Copy the folder/ }))
+    const move = screen.getByRole("button", { name: "Move" })
+    await waitFor(() => expect(move).not.toBeDisabled())
+    await user.click(move)
+    expect(runSessionTransfer).toHaveBeenCalledWith(7, 1, {
+      targetFolder: null,
+      replace: false,
+      historyOnly: false,
+    })
+  })
+
+  it("says why a large folder is better left behind", async () => {
+    const base = plan()
+    vi.mocked(planSessionTransfer).mockResolvedValueOnce(
+      plan({
+        copiesFolder: false,
+        historyOnly: true,
+        historyOnlyReason: "large",
+        folder: { ...base.folder!, bytes: 3 * GB },
+        totalBytes: 52_000,
+      })
+    )
+    renderDialog()
+    expect(
+      (await screen.findByTestId("move-history-only-reason")).textContent
+    ).toBe("Suggested: the folder is large (3.0 GB).")
+  })
+
+  it("keeps the copy and its refusal when the target cannot make the folder", async () => {
+    const base = plan()
+    vi.mocked(planSessionTransfer).mockResolvedValueOnce(
+      plan({
+        target: { ...base.target!, canCreateFolder: false },
+        historyOnlyAvailable: false,
+        historyOnlyReason: "too_large",
+        copyRefusal: {
+          code: "invalid_input",
+          message: "The session and its folder are too large to move.",
+          i18n_key: "errors.bundle_too_large",
+          i18n_params: {
+            code: "bundle_too_large",
+            needed: "9663676416",
+            limit: "8589934592",
+          },
+        },
+      })
+    )
+    renderDialog()
+    const historyOnly = await screen.findByRole("radio", {
+      name: /^Move only the history/,
+    })
+    expect(historyOnly).toBeDisabled()
+    expect(
+      screen.getByText("Update codeg on Box to move only the history.")
+    ).toBeTruthy()
+    expect((await screen.findByTestId("move-refusal")).textContent).toBe(
+      "The session and its folder are too large to move.9.0 GB to send, at most 8.0 GB there"
+    )
+    expect(screen.getByRole("button", { name: "Move" })).toBeDisabled()
   })
 
   it("needs replace for a session already there", async () => {
     vi.mocked(planSessionTransfer).mockResolvedValueOnce(
-      plan({ duplicate: true, copiesFolder: false, folder: null })
+      plan({
+        duplicate: true,
+        folderMissing: false,
+        copiesFolder: false,
+        folder: null,
+      })
     )
     vi.mocked(runSessionTransfer).mockResolvedValueOnce(OUTCOME)
     const { user } = renderDialog()
@@ -204,6 +406,7 @@ describe("MoveToServerDialog", () => {
     expect(runSessionTransfer).toHaveBeenCalledWith(7, 1, {
       targetFolder: null,
       replace: true,
+      historyOnly: false,
     })
   })
 
@@ -253,6 +456,7 @@ describe("MoveToServerDialog", () => {
           homeRelative: null,
           targetFolder: null,
           target: null,
+          folderMissing: false,
           copiesFolder: false,
           folder: null,
           refusal: {
@@ -283,6 +487,7 @@ describe("MoveToServerDialog", () => {
     expect(runSessionTransfer).toHaveBeenCalledWith(7, 1, {
       targetFolder: "/Users/box/Projects/app",
       replace: false,
+      historyOnly: false,
     })
   })
 

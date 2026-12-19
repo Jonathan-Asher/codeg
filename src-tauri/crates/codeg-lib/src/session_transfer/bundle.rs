@@ -6,6 +6,9 @@
 //! folder/<path>                    the session's folder, when copied
 //! ```
 //!
+//! A move of only the history carries no `folder/` entries: the manifest's
+//! `creates_folder` asks the target to make the missing folder empty.
+//!
 //! The source writes it from a blocking thread into a channel the HTTP
 //! upload reads ([`ChannelWriter`]); the target reads the request body
 //! through another ([`ChannelReader`]) and unpacks it into a staging
@@ -420,6 +423,117 @@ where
 /// What [`walk_folder`] would carry, without carrying it.
 pub fn scan_folder(root: &Path) -> io::Result<FolderScan> {
     walk_folder(root, |_| Ok(()))
+}
+
+/// Names that make a folder one project (a repository or a build of its
+/// own). A folder holding one of these at its top is a project, however
+/// many others it holds.
+const PROJECT_FILES: &[&str] = &[
+    ".git",
+    "package.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "setup.py",
+    "go.mod",
+    "Package.swift",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "Gemfile",
+    "composer.json",
+    "CMakeLists.txt",
+    "deno.json",
+    "pubspec.yaml",
+    "mix.exs",
+];
+
+/// Notes an agent keeps for one project: a sign of a project in a folder
+/// inside, though not of the folder itself (a parent such as `~/Work` often
+/// has its own).
+const PROJECT_NOTES: &[&str] = &["CLAUDE.md", "AGENTS.md"];
+
+/// Most top-level folders [`folder_shape`] looks into, and most names it
+/// reads in each.
+const SHAPE_MAX_DIRS: usize = 2_000;
+const SHAPE_MAX_NAMES: usize = 2_000;
+
+/// A folder's top level: whether it is a project itself, and how many of
+/// the folders right inside it are projects of their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderShape {
+    /// The folder itself is a repository or a project build.
+    pub is_project: bool,
+    /// Folders right inside it that are git repositories.
+    pub repos: u64,
+    /// Folders right inside it that are projects: a repository, a project
+    /// build (`package.json`, `Cargo.toml`, an Xcode project, …) or an
+    /// agent's project notes.
+    pub projects: u64,
+}
+
+impl FolderShape {
+    /// A folder of many projects rather than one: not a project itself, and
+    /// several repositories or projects right inside it.
+    pub fn holds_many_projects(&self) -> bool {
+        !self.is_project && (self.repos >= 3 || self.projects >= 4)
+    }
+}
+
+/// The names right inside `dir` (at most [`SHAPE_MAX_NAMES`]).
+fn names_in(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .take(SHAPE_MAX_NAMES)
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn has_project_file(names: &[String]) -> bool {
+    names.iter().any(|name| {
+        PROJECT_FILES.contains(&name.as_str())
+            || name.ends_with(".xcodeproj")
+            || name.ends_with(".xcworkspace")
+    })
+}
+
+/// What `root` looks like from its top level, read without walking it:
+/// its own names, and the names in each folder right inside it (not
+/// hidden, not a dependency or cache folder, not a link).
+pub fn folder_shape(root: &Path) -> FolderShape {
+    let mut shape = FolderShape {
+        is_project: has_project_file(&names_in(root)),
+        ..Default::default()
+    };
+    let Ok(entries) = fs::read_dir(root) else {
+        return shape;
+    };
+    let dirs = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            !name.starts_with('.') && !is_excluded(&entry.path(), &name, true)
+        })
+        .take(SHAPE_MAX_DIRS);
+    for entry in dirs {
+        let names = names_in(&entry.path());
+        if names.iter().any(|name| name == ".git") {
+            shape.repos += 1;
+        }
+        if has_project_file(&names)
+            || names
+                .iter()
+                .any(|name| PROJECT_NOTES.contains(&name.as_str()))
+        {
+            shape.projects += 1;
+        }
+    }
+    shape
 }
 
 // ─── Writing (the source) ────────────────────────────────────────────────
@@ -909,6 +1023,9 @@ pub fn check_manifest(
     }
     if !manifest.cwd_relative.is_empty() && relative_components(&manifest.cwd_relative).is_none() {
         return Err(invalid("the agent's directory"));
+    }
+    if manifest.copies_folder && manifest.creates_folder {
+        return Err(invalid("the folder is both copied and made empty"));
     }
     let mut total: u64 = manifest.folder_bytes;
     let mut seen: BTreeSet<(HistoryRoot, &str)> = BTreeSet::new();

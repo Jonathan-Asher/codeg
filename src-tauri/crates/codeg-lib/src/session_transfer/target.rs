@@ -8,7 +8,8 @@
 //!   `archived_sessions/`, pi's session directory (and pi-acp's session map
 //!   entry for the session, when it has one);
 //! * the session's folder, only when it did not exist (a copy never lands in
-//!   or over an existing directory), inside the home, not hidden;
+//!   or over an existing directory), inside the home, not hidden — copied,
+//!   or made empty when only the history goes;
 //! * codeg's own staging directory under its data dir.
 //!
 //! Order: extract into staging (every entry checked, history paths
@@ -413,6 +414,7 @@ pub async fn probe_with_env(
         replace_allowed: true,
         max_bundle_bytes: import_limits().max_bytes,
         free_bytes: None,
+        can_create_folder: true,
     };
     if !env.store_inside_home(request.agent_type) {
         response.refusal = Some(TransferRefusal::AgentStoreOutsideHome.code().to_string());
@@ -556,6 +558,7 @@ where
             return Err(TransferRefusal::TransferFailed.error_with(Some(e.to_string())));
         }
     };
+    let folder_created = committed.folder_made();
     committed.commit();
 
     let identity = crate::instance_identity::current();
@@ -588,6 +591,8 @@ where
         extracted.history_files,
         if manifest.copies_folder {
             "copied"
+        } else if folder_created {
+            "made empty"
         } else {
             "already here"
         },
@@ -604,6 +609,7 @@ where
         replaced: existing_id.is_some(),
         history_files: extracted.history_files,
         folder_copied: manifest.copies_folder,
+        folder_created,
         bytes: extracted.bytes,
     })
 }
@@ -626,13 +632,19 @@ pub fn extract_checked<R: io::Read>(
             &manifest.folder,
             &manifest.cwd_relative,
         )?;
-        match (manifest.copies_folder, folder_state(&paths.root)) {
-            (true, FolderState::Missing) | (false, FolderState::Exists) => {}
-            (true, _) => return Err(TransferRefusal::TargetFolderConflict.into()),
-            (false, _) => {
+        match (
+            manifest.copies_folder,
+            manifest.creates_folder,
+            folder_state(&paths.root),
+        ) {
+            (true, false, FolderState::Missing)
+            | (false, _, FolderState::Exists)
+            | (false, true, FolderState::Missing) => {}
+            (false, false, FolderState::Missing) => {
                 return Err(TransferRefusal::TargetFolderConflict
                     .error_with(Some("the folder is not here".into())))
             }
+            _ => return Err(TransferRefusal::TargetFolderConflict.into()),
         }
         if !folder_writable(&paths.root) {
             return Err(TransferRefusal::TargetFolderNotWritable.into());
@@ -677,6 +689,8 @@ enum Undo {
 pub struct Committed {
     steps: Vec<Undo>,
     placed: Vec<PathBuf>,
+    /// The folder was missing and made empty (only the history went).
+    folder_made: bool,
 }
 
 impl Committed {
@@ -707,6 +721,11 @@ impl Committed {
                 tracing::error!("[session-transfer] could not undo {step:?}: {e}");
             }
         }
+    }
+
+    /// Whether the commit made the missing folder, empty.
+    pub fn folder_made(&self) -> bool {
+        self.folder_made
     }
 
     /// The import is final: drop what codeg cached under the paths it wrote.
@@ -854,6 +873,11 @@ pub fn commit_files(
         if fs::symlink_metadata(&resolved.root).is_ok() {
             return Err(TransferRefusal::TargetFolderConflict.into());
         }
+    } else if manifest.creates_folder {
+        // Made when still missing; a folder there by now is used as it is.
+        if fs::symlink_metadata(&resolved.root).is_ok() && !resolved.root.is_dir() {
+            return Err(TransferRefusal::TargetFolderConflict.into());
+        }
     } else if !resolved.root.is_dir() {
         return Err(
             TransferRefusal::TargetFolderConflict.error_with(Some("the folder is not here".into()))
@@ -947,6 +971,12 @@ fn place_all(
             committed.made_dirs(parent, false)?;
         }
         committed.place(&staged_folder_path(staging), &resolved.root)?;
+    } else if manifest.creates_folder && fs::symlink_metadata(&resolved.root).is_err() {
+        // Only the history goes: the folder, and the agent's directory in
+        // it, are made empty so the session opens there. Each one made is
+        // undone (when still empty) if the import fails.
+        committed.made_dirs(&resolved.cwd, false)?;
+        committed.folder_made = true;
     }
     for (from, to, occupied) in plan {
         if let Some(parent) = to.parent() {
