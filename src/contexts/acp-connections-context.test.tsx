@@ -34,10 +34,13 @@ import {
 } from "@/stores/outside-writer-store"
 import { clearSessionBusy, sessionBusyFor } from "@/stores/session-busy-store"
 import {
+  BACKGROUND_TAB_KEEPALIVE_MS,
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
   IDLE_SWEEP_INTERVAL_MS,
+  IDLE_WINDOW_KEEPALIVE_MS,
 } from "@/lib/constants"
+import { startWindowIdleTracking } from "@/lib/window-idle"
 import { DelegationProvider } from "@/contexts/delegation-context"
 import { TaskProvider } from "@/contexts/task-context"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
@@ -746,6 +749,98 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
         true
       )
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("stops keepalive touches for an idle background open tab once past BACKGROUND_TAB_KEEPALIVE_MS", async () => {
+    vi.useFakeTimers()
+    try {
+      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+      })
+      const handlers = latestAttachHandlers()
+      emitAcpEvent(handlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+      h.actions!.setActiveKey("other-tab")
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+
+      // Advance past BACKGROUND_TAB_KEEPALIVE_MS so the idle background tab
+      // hands off to backend WarmPolicy / idle_sweep.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKGROUND_TAB_KEEPALIVE_MS + 10)
+      })
+      h.acpTouchConnection.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS * 2)
+      })
+      expect(h.acpTouchConnection).not.toHaveBeenCalled()
+
+      // A prompting background tab must still be probed.
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS + 10)
+      })
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("stops keepalive touches for an idle active tab after IDLE_WINDOW_KEEPALIVE_MS and reconciles on focus", async () => {
+    vi.useFakeTimers()
+    let focused = true
+    const hasFocusSpy = vi
+      .spyOn(document, "hasFocus")
+      .mockImplementation(() => focused)
+    const stopIdle = startWindowIdleTracking()
+    try {
+      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+      })
+      emitAcpEvent(latestAttachHandlers(), {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+      h.actions!.setActiveKey(TAB)
+
+      focused = false
+      window.dispatchEvent(new Event("blur"))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(IDLE_WINDOW_KEEPALIVE_MS + 10)
+      })
+      h.acpTouchConnection.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS * 2)
+      })
+      expect(h.acpTouchConnection).not.toHaveBeenCalled()
+
+      // Returning to focus reconciles immediately.
+      h.acpTouchConnection.mockResolvedValueOnce(false)
+      focused = true
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"))
+      })
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn", true)
+      expect(h.store!.getConnection(TAB)?.status).toBe("disconnected")
+    } finally {
+      stopIdle()
+      hasFocusSpy.mockRestore()
       vi.useRealTimers()
     }
   })

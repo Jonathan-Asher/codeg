@@ -1410,7 +1410,9 @@ fn terminal_env_from_runtime(runtime_env: &BTreeMap<String, String>) -> BTreeMap
     runtime_env
         .iter()
         .filter(|(k, _)| {
-            k.starts_with("GIT_CONFIG_") || k.as_str() == crate::cli_run::CLI_CALLER_ENV
+            k.starts_with("GIT_CONFIG_")
+                || k.as_str() == crate::cli_run::CLI_CALLER_ENV
+                || k.as_str() == crate::acp::escaped_process_watch::OWNER_PID_ENV
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
@@ -62376,11 +62378,13 @@ mod tests {
     fn terminals_get_the_git_helper_and_the_connection_id_but_no_secrets() {
         let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
         let caller = crate::cli_run::CLI_CALLER_ENV;
+        let owner = crate::acp::escaped_process_watch::OWNER_PID_ENV;
         let runtime_env = BTreeMap::from([
             pair("GIT_CONFIG_COUNT", "1"),
             pair("GIT_CONFIG_KEY_0", "credential.helper"),
             pair("ANTHROPIC_API_KEY", "sk-secret"),
             pair(caller, "conn-7"),
+            pair(owner, "950"),
         ]);
         assert_eq!(
             terminal_env_from_runtime(&runtime_env),
@@ -62388,6 +62392,7 @@ mod tests {
                 pair("GIT_CONFIG_COUNT", "1"),
                 pair("GIT_CONFIG_KEY_0", "credential.helper"),
                 pair(caller, "conn-7"),
+                pair(owner, "950"),
             ])
         );
     }

@@ -3494,11 +3494,27 @@
     .animate-pulse,
     .animate-ping,
     .activity-shimmer,
+    .activity-shimmer-light,
     .forge-progress,
+    .motion-spin,
+    .motion-spin-small,
+    .motion-typing > span,
+    .motion-skeleton,
+    .canvas-breathe-ring,
+    .pa-setup-halo,
+    [data-pa-switch-bar] > span,
     [class*="browser-loading_"],
     [class*="canvas-breathe_"]
   ),
-:is(.conversation-tab-hidden, [data-window-idle]) .codeg-composer-flow::before {
+:is(.conversation-tab-hidden, [data-window-idle])
+  :is(
+    .codeg-composer-flow::before,
+    .activity-shimmer-light::before,
+    .pa-setup-ripple::before,
+    .pa-setup-ripple::after
+  ),
+:is(.conversation-tab-hidden, [data-window-idle]) .pa-face,
+:is(.conversation-tab-hidden, [data-window-idle]) .pa-face * {
   animation-play-state: paused !important;
 }
 

@@ -34,11 +34,14 @@ use model::{plan_update, tray_view, waiting_sessions, RemoteSnapshot, TrayView, 
 use poll::{fetch_pending, FetchError, RemoteTarget, Remotes};
 
 /// How often the saved connections (and what each server said it is) are
-/// read again, so one added, edited or deleted is followed without a restart.
-const CONNECTIONS_REFRESH: Duration = Duration::from_secs(30);
+/// read again as a backstop; mutations already notify via [`connections_changed`].
+const CONNECTIONS_REFRESH: Duration = Duration::from_secs(300);
 
 /// The event channel whose frames carry a server's whole pending list.
 const PENDING_ITEMS_CHANNEL: &str = crate::pending::PENDING_ITEMS_EVENT;
+const WS_READY_CHANNEL: &str = "__ready__";
+const WS_DISCONNECTED_CHANNEL: &str = "__disconnected__";
+const WS_UNAUTHORIZED_CHANNEL: &str = "__unauthorized__";
 
 enum Msg {
     /// This instance's list changed.
@@ -47,6 +50,11 @@ enum Msg {
     Frame {
         connection_id: i32,
         items: Vec<WaitingItem>,
+    },
+    /// A remote window's event socket opened or closed.
+    SocketLive {
+        connection_id: i32,
+        live: bool,
     },
     /// A poll came back.
     Polled {
@@ -79,7 +87,24 @@ pub fn note_local(snapshot: &crate::pending::PendingSnapshot) {
 /// remote proxy). Only the pending list is read; everything else is one
 /// string comparison.
 pub fn observe_remote_frame(connection_id: i32, frame: &serde_json::Value) {
-    if frame.get("channel").and_then(serde_json::Value::as_str) != Some(PENDING_ITEMS_CHANNEL) {
+    let Some(channel) = frame.get("channel").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    if channel == WS_READY_CHANNEL {
+        send(Msg::SocketLive {
+            connection_id,
+            live: true,
+        });
+        return;
+    }
+    if channel == WS_DISCONNECTED_CHANNEL || channel == WS_UNAUTHORIZED_CHANNEL {
+        send(Msg::SocketLive {
+            connection_id,
+            live: false,
+        });
+        return;
+    }
+    if channel != PENDING_ITEMS_CHANNEL {
         return;
     }
     let Some(payload) = frame.get("payload") else {
@@ -92,6 +117,14 @@ pub fn observe_remote_frame(connection_id: i32, frame: &serde_json::Value) {
         }),
         Err(e) => tracing::debug!("[attention] unreadable pending list from {connection_id}: {e}"),
     }
+}
+
+/// A remote window's event socket task ended; resume normal HTTP polling.
+pub fn note_remote_socket_closed(connection_id: i32) {
+    send(Msg::SocketLive {
+        connection_id,
+        live: false,
+    });
 }
 
 /// The tray's language changed (`windows::refresh_tray_menu`).
@@ -225,6 +258,12 @@ async fn run(
                     items,
                 } => {
                     remotes.apply_frame(connection_id, items, now);
+                }
+                Msg::SocketLive {
+                    connection_id,
+                    live,
+                } => {
+                    remotes.set_socket_live(connection_id, live, now);
                 }
                 Msg::Polled {
                     connection_id,

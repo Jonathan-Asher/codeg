@@ -19,6 +19,7 @@ import {
   personalAgentTimelineUpdatedSince,
 } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { getWindowIdle, subscribeWindowIdle } from "@/lib/window-idle"
 import {
   PERSONAL_AGENT_CHANGED_EVENT,
   type DispatchInfo,
@@ -885,8 +886,23 @@ function usePersonalAgentStore(
         running = false
       }
     }
-    const timer = setInterval(() => void poll(), ELSEWHERE_POLL_MS)
-    return () => clearInterval(timer)
+    const isActiveWindow = () =>
+      (typeof document === "undefined" || !document.hidden) && !getWindowIdle()
+    const pollIfActive = () => {
+      if (isActiveWindow()) void poll()
+    }
+    const timer = setInterval(pollIfActive, ELSEWHERE_POLL_MS)
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", pollIfActive)
+    }
+    const offIdle = subscribeWindowIdle(pollIfActive)
+    return () => {
+      clearInterval(timer)
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", pollIfActive)
+      }
+      offIdle()
+    }
   }, [elsewhere, refresh, merge, fetchDispatches, botId])
 
   const needsOwner =

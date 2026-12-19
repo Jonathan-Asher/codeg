@@ -767,10 +767,37 @@ pub struct ConnectionManager {
     /// Per-conversation selection persistence: the serialized persister and
     /// the one-writer-per-row authority map (see `acp::selection`).
     pub(crate) selection: Arc<crate::acp::selection::SelectionPersister>,
+    /// Recently disconnected connections (`connection_id -> disconnected_at`),
+    /// bounded to [`RETIRED_LOG_CAP`], for the escaped detached-helper
+    /// watchdog (`acp::escaped_process_watch`).
+    retired_connections: Arc<std::sync::Mutex<RetiredConnections>>,
 }
 
 /// How many settled questions and plan approvals the manager remembers.
 const ANSWER_LOG_CAP: usize = 512;
+
+/// How many recently disconnected connections the manager remembers for
+/// escaped-process attribution.
+const RETIRED_LOG_CAP: usize = 512;
+
+#[derive(Default)]
+struct RetiredConnections {
+    order: std::collections::VecDeque<String>,
+    by_id: HashMap<String, chrono::DateTime<chrono::Utc>>,
+}
+
+impl RetiredConnections {
+    fn record(&mut self, id: &str, at: chrono::DateTime<chrono::Utc>) {
+        if self.by_id.insert(id.to_string(), at).is_none() {
+            self.order.push_back(id.to_string());
+        }
+        while self.order.len() > RETIRED_LOG_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.by_id.remove(&old);
+            }
+        }
+    }
+}
 
 /// The settled requests, oldest first, and their resolutions by id.
 #[derive(Default)]
@@ -1051,6 +1078,7 @@ impl ConnectionManager {
             answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
+            retired_connections: Arc::new(std::sync::Mutex::new(RetiredConnections::default())),
         }
     }
 
@@ -1074,6 +1102,7 @@ impl ConnectionManager {
             answers: self.answers.clone(),
             relocated: self.relocated.clone(),
             selection: self.selection.clone(),
+            retired_connections: self.retired_connections.clone(),
         }
     }
 
@@ -1169,6 +1198,7 @@ impl ConnectionManager {
             answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
+            retired_connections: Arc::new(std::sync::Mutex::new(RetiredConnections::default())),
         }
     }
 
@@ -1590,6 +1620,10 @@ impl ConnectionManager {
             runtime_env.insert(
                 crate::cli_run::CLI_CALLER_ENV.to_string(),
                 connection_id.clone(),
+            );
+            runtime_env.insert(
+                crate::acp::escaped_process_watch::OWNER_PID_ENV.to_string(),
+                std::process::id().to_string(),
             );
 
             // One live process per agent session. Reuse above only matches a
@@ -2147,6 +2181,63 @@ impl ConnectionManager {
             }
         }
         disconnected
+    }
+
+    /// Snapshot of connection activity and protected child PIDs for the
+    /// escaped detached-helper watchdog (`acp::escaped_process_watch`).
+    pub async fn escaped_watch_snapshot(
+        &self,
+    ) -> crate::acp::escaped_process_watch::ConnectionWatchSnapshot {
+        use crate::acp::escaped_process_watch::{ConnectionActivity, ConnectionWatchSnapshot};
+        let now = chrono::Utc::now();
+        let mut snap = ConnectionWatchSnapshot::default();
+        {
+            let connections = self.connections.lock().await;
+            for (id, conn) in connections.iter() {
+                let child_pid = conn.child_pid.load(std::sync::atomic::Ordering::SeqCst);
+                if child_pid > 0 {
+                    snap.protected_pids.insert(child_pid);
+                }
+                let activity = match conn.state.try_read() {
+                    Ok(state) => {
+                        let busy = state.status != ConnectionStatus::Connected
+                            || state.turn_in_flight
+                            || state.attach_phase.is_attaching()
+                            || state.pending_question.is_some()
+                            || state.pending_plan_approval.is_some()
+                            || teardown_blocker(&state, now, |child| {
+                                connections.contains_key(child)
+                            })
+                            .is_some();
+                        if busy {
+                            ConnectionActivity::Busy
+                        } else {
+                            ConnectionActivity::Idle {
+                                last_turn_completed_at: state.last_turn_completed_at,
+                            }
+                        }
+                    }
+                    // Writer holds the lock: treat as busy on this tick.
+                    Err(_) => ConnectionActivity::Busy,
+                };
+                snap.connections.insert(id.clone(), activity);
+            }
+            let mut draining = self.draining.lock().await;
+            prune_reaped(&mut draining);
+            for child in draining.iter() {
+                let pid = child.pid.load(std::sync::atomic::Ordering::SeqCst);
+                if pid > 0 {
+                    snap.protected_pids.insert(pid);
+                }
+            }
+        }
+        snap.retired = self
+            .retired_connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_id
+            .clone();
+        snap
     }
 
     /// Compare each running connection's spawn-time config fingerprint against a
@@ -6398,6 +6489,10 @@ impl ConnectionManager {
             let removed = connections.remove(conn_id);
             if let Some(conn) = &removed {
                 self.park_draining(conn).await;
+                self.retired_connections
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record(conn_id, chrono::Utc::now());
             }
             removed
         };

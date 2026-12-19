@@ -69,6 +69,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 /// How often the poll task reads the pool.
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// How often the poll task re-checks for a config file when no local pool is
+/// configured (the usage screen's refresh still checks on demand).
+const UNCONFIGURED_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// A reading this fresh is reused by the poll task instead of fetched again
 /// (the screen's refresh may just have fetched one).
 const POLL_MIN_AGE: Duration = Duration::from_secs(20);
@@ -1629,7 +1632,9 @@ pub async fn run_usage_pool(emitter: EventEmitter, db: sea_orm::DatabaseConnecti
             }
             logged = state;
         }
-        tokio::time::sleep(if exhausted {
+        tokio::time::sleep(if reading.is_none() {
+            UNCONFIGURED_POLL_INTERVAL
+        } else if exhausted {
             EXHAUSTED_POLL_INTERVAL
         } else {
             POLL_INTERVAL

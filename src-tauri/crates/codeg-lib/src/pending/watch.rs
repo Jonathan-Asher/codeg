@@ -354,6 +354,12 @@ impl Watch {
         }
     }
 
+    /// Whether any pending item is currently waiting (used to slow the
+    /// backstop poll when idle while staying event-driven on the bus).
+    fn has_pending(&self) -> bool {
+        self.published.unwrap_or(0) > 0
+    }
+
     async fn pass(&mut self) {
         self.pass_at(Utc::now(), &presence::snapshot()).await;
     }
@@ -423,9 +429,14 @@ pub fn pending_watch_task(
         let (jobs, jobs_rx) = mpsc::unbounded_channel();
         tokio::spawn(deliver_jobs(ApnsSink { db: db.clone() }, jobs_rx));
         let mut watch = Watch::new(manager, db, emitter, jobs);
-        let mut tick = tokio::time::interval(TICK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        watch.pass().await;
+        const IDLE_BACKSTOP: Duration = Duration::from_secs(30);
         loop {
+            let sleep_for = if watch.has_pending() {
+                TICK
+            } else {
+                IDLE_BACKSTOP
+            };
             tokio::select! {
                 msg = rx.recv() => match msg {
                     Ok(envelope) => {
@@ -436,7 +447,7 @@ pub fn pending_watch_task(
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                _ = tick.tick() => {}
+                _ = tokio::time::sleep(sleep_for) => {}
             }
             watch.pass().await;
         }

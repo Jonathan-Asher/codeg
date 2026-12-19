@@ -214,6 +214,17 @@ impl LiveHub {
             .map(|(b, _)| *b)
             .collect()
     }
+
+    pub(super) fn is_bot_busy(&self, bot: i32) -> bool {
+        self.lock()
+            .slots
+            .get(&bot)
+            .is_some_and(|s| s.busy)
+    }
+
+    pub(super) fn any_busy(&self) -> bool {
+        self.lock().slots.values().any(|s| s.busy)
+    }
 }
 
 /// What the database says of an assistant.

@@ -1648,8 +1648,12 @@ impl Runner {
             fired.extend(alarm.health_checked(health, in_use, now, wall));
             (fired, alarm.broken())
         });
+        // Poll every 5 min only while an open Claude session is actively
+        // affected by a broken sign-in. A quiet SignedOut notice with zero
+        // open Claude sessions checks on the normal 30-min cadence (starting
+        // a Claude session or signing in triggers an immediate check anyway).
         self.next_check = now
-            + if broken {
+            + if broken && active {
                 BROKEN_CHECK_INTERVAL
             } else {
                 CHECK_INTERVAL

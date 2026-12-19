@@ -20,8 +20,16 @@
  * normal window: nothing renders it either way.
  */
 
+import { getWindowIdle, subscribeWindowIdle } from "./window-idle"
+
 /** How long a background tab's deltas coalesce: one batch a second. */
 export const HIDDEN_STREAM_FLUSH_MS = 1000
+/**
+ * How long the front tab's deltas coalesce while the window is unfocused
+ * (`getWindowIdle()`): still updates live once a second if visible beside
+ * another app, while avoiding 60fps layout and GPU commits while out of focus.
+ */
+export const UNFOCUSED_STREAM_FLUSH_MS = 1000
 /**
  * How long deltas coalesce while the whole page is hidden (the window
  * minimized, covered, the app hidden): every tab, the front one included.
@@ -57,17 +65,20 @@ function notify(contextKey: string): void {
   }
 }
 
-function onVisibilityChange(): void {
-  if (!pageVisible()) return
+function flushShownViews(): void {
+  if (!pageVisible() || getWindowIdle()) return
   for (const [key, entry] of views) {
     if (entry.shown) notify(key)
   }
 }
 
 function listen(): void {
-  if (listening || typeof document === "undefined") return
+  if (listening) return
   listening = true
-  document.addEventListener("visibilitychange", onVisibilityChange)
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", flushShownViews)
+  }
+  subscribeWindowIdle(flushShownViews)
 }
 
 export interface StreamView {
@@ -98,7 +109,7 @@ export function registerStreamView(
       const entry = current()
       if (!entry || entry.shown === next) return
       entry.shown = next
-      if (next && pageVisible()) notify(contextKey)
+      if (next && pageVisible() && !getWindowIdle()) notify(contextKey)
     },
     dispose() {
       if (current()) views.delete(contextKey)
@@ -116,6 +127,7 @@ export function streamHoldMs(contextKey: string): number | null {
   const entry = views.get(contextKey)
   if (!entry) return null
   if (!pageVisible()) return PAGE_HIDDEN_STREAM_FLUSH_MS
+  if (getWindowIdle()) return UNFOCUSED_STREAM_FLUSH_MS
   return entry.shown ? null : HIDDEN_STREAM_FLUSH_MS
 }
 

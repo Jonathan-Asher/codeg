@@ -1920,7 +1920,7 @@ fn spawn_pet_hover_watcher(app: AppHandle) {
     const BOUNDS_REFRESH_TICKS: u8 = 5;
 
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(80));
+        let mut interval = tokio::time::interval(Duration::from_millis(150));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // Start fresh: prior pet sessions may have left the flag set to
         // true, and we must guarantee an enter event next time the cursor

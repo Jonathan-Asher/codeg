@@ -722,3 +722,40 @@ fn a_tray_entry_id_carries_its_link() {
     assert_eq!(tray_attention_link("tray:show"), None);
     assert_eq!(tray_attention_link(TRAY_MENU_ID_ATTENTION_PREFIX), None);
 }
+
+#[test]
+fn live_event_socket_stretches_http_poll_to_backstop_and_restores_on_close() {
+    use super::poll::WS_BACKSTOP_POLL_INTERVAL;
+    let t0 = Instant::now();
+    let mut remotes = Remotes::default();
+    remotes.sync(
+        vec![RemoteTarget {
+            connection_id: 7,
+            name: "Box".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            token: "tok".into(),
+            headers: vec![],
+            instance_id: None,
+        }],
+        t0,
+    );
+    // Take initial due poll and succeed.
+    let due = remotes.take_due(t0);
+    assert_eq!(due.len(), 1);
+    remotes.apply_poll(7, due[0].generation, Ok(vec![]), t0);
+    assert_eq!(remotes.next_due(), Some(t0 + POLL_INTERVAL));
+
+    // Socket comes up -> stretches next poll to WS_BACKSTOP_POLL_INTERVAL.
+    remotes.set_socket_live(7, true, t0);
+    assert_eq!(remotes.next_due(), Some(t0 + WS_BACKSTOP_POLL_INTERVAL));
+
+    // Receiving a frame keeps the backstop cadence.
+    let t1 = t0 + Duration::from_secs(2);
+    remotes.apply_frame(7, vec![], t1);
+    assert_eq!(remotes.next_due(), Some(t1 + WS_BACKSTOP_POLL_INTERVAL));
+
+    // Socket closes -> immediately pulls next poll back to POLL_INTERVAL.
+    let t2 = t1 + Duration::from_secs(3);
+    remotes.set_socket_live(7, false, t2);
+    assert_eq!(remotes.next_due(), Some(t2 + POLL_INTERVAL));
+}

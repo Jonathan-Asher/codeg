@@ -3,11 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   HIDDEN_STREAM_FLUSH_MS,
   PAGE_HIDDEN_STREAM_FLUSH_MS,
+  UNFOCUSED_STREAM_FLUSH_MS,
   onStreamViewShown,
   registerStreamView,
   resetStreamVisibilityForTests,
   streamHoldMs,
 } from "./stream-visibility"
+import { startWindowIdleTracking } from "./window-idle"
 
 let pageState: DocumentVisibilityState = "visible"
 
@@ -102,5 +104,36 @@ describe("stream visibility", () => {
     off()
     view.update(true)
     expect(shown).not.toHaveBeenCalled()
+  })
+
+  it("throttles the front view while the window is unfocused and flushes on focus", () => {
+    let focused = true
+    const hasFocusSpy = vi
+      .spyOn(document, "hasFocus")
+      .mockImplementation(() => focused)
+    const stopIdle = startWindowIdleTracking()
+    const shown = vi.fn()
+    const off = onStreamViewShown(shown)
+    try {
+      registerStreamView("tab-1", true)
+      registerStreamView("tab-2", false)
+      expect(streamHoldMs("tab-1")).toBeNull()
+
+      focused = false
+      window.dispatchEvent(new Event("blur"))
+      expect(streamHoldMs("tab-1")).toBe(UNFOCUSED_STREAM_FLUSH_MS)
+      expect(streamHoldMs("tab-2")).toBe(UNFOCUSED_STREAM_FLUSH_MS)
+      expect(shown).not.toHaveBeenCalled()
+
+      focused = true
+      window.dispatchEvent(new Event("focus"))
+      expect(streamHoldMs("tab-1")).toBeNull()
+      expect(streamHoldMs("tab-2")).toBe(HIDDEN_STREAM_FLUSH_MS)
+      expect(shown.mock.calls).toEqual([["tab-1"]])
+    } finally {
+      off()
+      stopIdle()
+      hasFocusSpy.mockRestore()
+    }
   })
 })

@@ -162,10 +162,13 @@ import {
   localizeConfigValueLabel,
 } from "@/lib/agent-label-vocabulary"
 import {
+  BACKGROUND_TAB_KEEPALIVE_MS,
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
   IDLE_SWEEP_INTERVAL_MS,
+  IDLE_WINDOW_KEEPALIVE_MS,
 } from "@/lib/constants"
+import { getWindowIdle, subscribeWindowIdle } from "@/lib/window-idle"
 import {
   notifyDesktop,
   withDesktopNotificationsSuppressed,
@@ -8496,7 +8499,56 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const pending = new Map<string, Set<string>>()
     let disposed = false
+    let windowIdleSince: number | null = getWindowIdle() ? Date.now() : null
+    const probeConnection = (
+      contextKey: string,
+      connectionId: string,
+      viewed: boolean
+    ) => {
+      // A slow IPC must not leave another unresolved probe on every tick.
+      const contexts = pending.get(connectionId) ?? new Set<string>()
+      if (contexts.has(contextKey)) return
+      contexts.add(contextKey)
+      pending.set(connectionId, contexts)
+      void isConnectionLiveOnBackend(connectionId, viewed)
+        .then((live) => {
+          if (!disposed && !live) markConnectionGone(contextKey, connectionId)
+        })
+        .finally(() => {
+          contexts.delete(contextKey)
+          if (contexts.size === 0) pending.delete(connectionId)
+        })
+    }
+    const stopWindowIdle = subscribeWindowIdle(() => {
+      if (getWindowIdle()) {
+        windowIdleSince ??= Date.now()
+      } else {
+        const wasLongIdle =
+          windowIdleSince !== null &&
+          Date.now() - windowIdleSince >= IDLE_WINDOW_KEEPALIVE_MS
+        windowIdleSince = null
+        // When returning to a window that was idle long enough for the
+        // backend to reclaim its idle active tab, reconcile immediately so
+        // status reflects reality before the next 30s tick.
+        if (wasLongIdle) {
+          const activeKey = storeRef.current.activeKey
+          const conn = activeKey
+            ? storeRef.current.connections.get(activeKey)
+            : undefined
+          if (
+            activeKey &&
+            conn &&
+            !conn.isDelegationChild &&
+            conn.status !== "disconnected" &&
+            conn.status !== "error"
+          ) {
+            probeConnection(activeKey, conn.connectionId, true)
+          }
+        }
+      }
+    })
     const timer = setInterval(() => {
+      const now = Date.now()
       const currentActiveKey = storeRef.current.activeKey
       const currentOpenTabKeys = heldOpenKeys()
       const seen = new Set<string>()
@@ -8505,6 +8557,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         connectionId: string
         viewed: boolean
       }[] = []
+      const windowIdleTooLong =
+        windowIdleSince !== null &&
+        now - windowIdleSince >= IDLE_WINDOW_KEEPALIVE_MS
       const consider = (contextKey: string) => {
         if (seen.has(contextKey)) return
         seen.add(contextKey)
@@ -8515,35 +8570,53 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // released by `detachDelegationChild`; settling one here would fight
         // that lifecycle.
         if (conn.isDelegationChild) return
+        const isActiveTab = contextKey === currentActiveKey
+        const hasPendingPrompt =
+          conn.pendingPermission != null ||
+          conn.pendingQuestion != null ||
+          conn.pendingAskQuestion != null ||
+          conn.pendingPlanApproval != null
+        const mustKeepAlive =
+          conn.status !== "connected" ||
+          isConnectionBusy(conn) ||
+          hasPendingPrompt
+        if (!mustKeepAlive) {
+          if (isActiveTab) {
+            // Stop pinning an idle active tab once the whole window has been
+            // unfocused/hidden past IDLE_WINDOW_KEEPALIVE_MS; WarmPolicy
+            // still holds it warm for 20 min before reclaiming idle agents
+            // and their MCP children.
+            if (windowIdleTooLong) return
+          } else {
+            // Stop pinning untouched idle background open tabs forever so
+            // backend WarmPolicy (3 most recent tabs for 20 min) and
+            // idle_sweep can reclaim idle agents and MCP helpers.
+            let lastActive = lastActivityRef.current.get(contextKey)
+            if (lastActive === undefined) {
+              lastActive = now
+              lastActivityRef.current.set(contextKey, now)
+            }
+            if (now - lastActive >= BACKGROUND_TAB_KEEPALIVE_MS) return
+          }
+        }
         toTouch.push({
           contextKey,
           connectionId: conn.connectionId,
           // The active tab is the session on screen: ranks it for the
           // backend's warm set of recently viewed sessions.
-          viewed: contextKey === currentActiveKey,
+          viewed: isActiveTab,
         })
       }
       if (currentActiveKey) consider(currentActiveKey)
       for (const contextKey of currentOpenTabKeys) consider(contextKey)
       for (const { contextKey, connectionId, viewed } of toTouch) {
-        // A slow IPC must not leave another unresolved probe on every tick.
-        const contexts = pending.get(connectionId) ?? new Set<string>()
-        if (contexts.has(contextKey)) continue
-        contexts.add(contextKey)
-        pending.set(connectionId, contexts)
-        void isConnectionLiveOnBackend(connectionId, viewed)
-          .then((live) => {
-            if (!disposed && !live) markConnectionGone(contextKey, connectionId)
-          })
-          .finally(() => {
-            contexts.delete(contextKey)
-            if (contexts.size === 0) pending.delete(connectionId)
-          })
+        probeConnection(contextKey, connectionId, viewed)
       }
     }, CONNECTION_KEEPALIVE_INTERVAL_MS)
 
     return () => {
       disposed = true
+      stopWindowIdle()
       clearInterval(timer)
     }
   }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])

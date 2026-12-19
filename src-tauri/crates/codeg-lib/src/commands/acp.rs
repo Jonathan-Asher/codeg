@@ -12302,6 +12302,7 @@ fn is_volatile_fingerprint_key(key: &str) -> bool {
         // must not flag running sessions as stale either.
         || key == crate::acp::prompt_suggestions::PROMPT_SUGGESTIONS_ENV
         || key == crate::cli_run::CLI_CALLER_ENV
+        || key == crate::acp::escaped_process_watch::OWNER_PID_ENV
         // A conversation's own Bypass permissions choice is not configuration:
         // switching it restarts that one session, which is never stale for it.
         // Nor is the ask guard that follows from it.
