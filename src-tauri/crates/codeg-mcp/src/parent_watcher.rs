@@ -116,19 +116,27 @@ pub async fn wait_for_parent_exit(pid: u32, interval: Duration) {
     }
 }
 
-/// Zero-wakeup macOS parent-exit wait using `kqueue` (`EVFILT_PROC` /
-/// `NOTE_EXIT`) registered with Tokio's `AsyncFd`. Returns `true` once the
-/// parent has exited (or was already gone), or `false` if kqueue setup could
-/// not monitor `pid` so the caller should fall back to polling.
+/// Result of registering a macOS `kqueue` `EVFILT_PROC`/`NOTE_EXIT` watch.
 #[cfg(target_os = "macos")]
-async fn kqueue_wait_for_exit(pid: u32) -> bool {
+enum KqueueAttach {
+    /// Watching `pid` via this `kqueue` descriptor.
+    Watching(std::os::fd::OwnedFd),
+    /// Parent already exited (`ESRCH`) before we could attach.
+    AlreadyGone,
+    /// `kqueue` setup failed for another reason; caller should fall back to polling.
+    Fallback,
+}
+
+/// Synchronously open a `kqueue` and register `EVFILT_PROC`/`NOTE_EXIT` for
+/// `pid`. Kept out of the `async fn` so `libc::kevent` (which holds a raw
+/// `*mut c_void` `udata` field and is `!Send`) never lives across an `.await`.
+#[cfg(target_os = "macos")]
+fn register_kqueue_proc_exit(pid: u32) -> KqueueAttach {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use tokio::io::unix::AsyncFd;
-    use tokio::io::Interest;
 
     let raw_kq = unsafe { libc::kqueue() };
     if raw_kq < 0 {
-        return false;
+        return KqueueAttach::Fallback;
     }
     // SAFETY: `raw_kq` is a freshly created valid kqueue descriptor.
     let kq = unsafe { OwnedFd::from_raw_fd(raw_kq) };
@@ -156,12 +164,61 @@ async fn kqueue_wait_for_exit(pid: u32) -> bool {
         )
     };
     if rc < 0 {
-        // ESRCH means the parent already exited before we attached.
-        return matches!(
+        if matches!(
             std::io::Error::last_os_error().raw_os_error(),
             Some(e) if e == libc::ESRCH
-        );
+        ) {
+            return KqueueAttach::AlreadyGone;
+        }
+        return KqueueAttach::Fallback;
     }
+    KqueueAttach::Watching(kq)
+}
+
+/// Non-blocking drain of one event from `kq_fd`, returning `true` if
+/// `EVFILT_PROC`/`NOTE_EXIT` fired.
+#[cfg(target_os = "macos")]
+fn poll_kqueue_proc_exit(kq_fd: std::os::fd::RawFd) -> bool {
+    let mut out = libc::kevent {
+        ident: 0,
+        filter: 0,
+        flags: 0,
+        fflags: 0,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let zero = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let n = unsafe {
+        libc::kevent(
+            kq_fd,
+            std::ptr::null(),
+            0,
+            &mut out,
+            1,
+            &zero,
+        )
+    };
+    n > 0 && out.filter == libc::EVFILT_PROC && (out.fflags & libc::NOTE_EXIT) != 0
+}
+
+/// Zero-wakeup macOS parent-exit wait using `kqueue` (`EVFILT_PROC` /
+/// `NOTE_EXIT`) registered with Tokio's `AsyncFd`. Returns `true` once the
+/// parent has exited (or was already gone), or `false` if kqueue setup could
+/// not monitor `pid` so the caller should fall back to polling.
+#[cfg(target_os = "macos")]
+async fn kqueue_wait_for_exit(pid: u32) -> bool {
+    use std::os::fd::AsRawFd;
+    use tokio::io::unix::AsyncFd;
+    use tokio::io::Interest;
+
+    let kq = match register_kqueue_proc_exit(pid) {
+        KqueueAttach::Watching(kq) => kq,
+        KqueueAttach::AlreadyGone => return true,
+        KqueueAttach::Fallback => return false,
+    };
 
     let Ok(async_fd) = AsyncFd::with_interest(kq, Interest::READABLE) else {
         return false;
@@ -171,32 +228,7 @@ async fn kqueue_wait_for_exit(pid: u32) -> bool {
         let Ok(mut guard) = async_fd.readable().await else {
             return !parent_alive(pid);
         };
-        let mut out = libc::kevent {
-            ident: 0,
-            filter: 0,
-            flags: 0,
-            fflags: 0,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        };
-        let zero = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        let n = unsafe {
-            libc::kevent(
-                async_fd.as_raw_fd(),
-                std::ptr::null(),
-                0,
-                &mut out,
-                1,
-                &zero,
-            )
-        };
-        if n > 0 && out.filter == libc::EVFILT_PROC && (out.fflags & libc::NOTE_EXIT) != 0 {
-            return true;
-        }
-        if !parent_alive(pid) {
+        if poll_kqueue_proc_exit(async_fd.as_raw_fd()) || !parent_alive(pid) {
             return true;
         }
         guard.clear_ready();
