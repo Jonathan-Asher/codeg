@@ -1103,9 +1103,9 @@ mod tests {
             assert!(victims.is_empty());
         }
 
-        // Owner PID 400 exited -> reaped after 2 hot intervals.
+        // Owner PID 400 exited -> reaped on the 2nd hot interval (i=4 -> strike 1, i=5 -> strike 2).
         let mut victims = Vec::new();
-        for i in 4..7u64 {
+        for i in 4..6u64 {
             let s = [sample(777, 10, "ardia", i * 1_500)];
             victims = tracker.step(
                 &s,
@@ -1115,6 +1115,9 @@ mod tests {
                 |_| tags("other-conn", Some(400), false),
                 |_| false,
             );
+            if i == 4 {
+                assert!(victims.is_empty());
+            }
         }
         assert_eq!(victims.len(), 1);
         assert_eq!(victims[0].reason, ReapReason::OwnerProcessGone);
