@@ -1159,6 +1159,15 @@ mod tests {
     }
 
     #[test]
+    fn parse_nul_argv_splits_proc_cmdline_entries() {
+        assert_eq!(
+            parse_nul_argv(b"/usr/local/bin/ardia\0daemon\0\0"),
+            vec!["/usr/local/bin/ardia", "daemon"]
+        );
+        assert!(parse_nul_argv(b"").is_empty());
+    }
+
+    #[test]
     fn classify_only_allows_known_runaways_and_spares_apps_and_services() {
         // Known runaways
         assert_eq!(
