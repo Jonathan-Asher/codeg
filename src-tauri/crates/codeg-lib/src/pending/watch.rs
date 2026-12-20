@@ -357,7 +357,7 @@ impl Watch {
     /// Whether the watch should stay on the 1-second tick: either a pending
     /// item is waiting or a badge count change is still settling (~3 s).
     fn needs_fast_tick(&self) -> bool {
-        with_engine(super::engine::Engine::needs_fast_tick)
+        with_engine(|e| e.needs_fast_tick())
     }
 
     async fn pass(&mut self) {

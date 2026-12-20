@@ -8220,7 +8220,10 @@ impl ConnectionManager {
         // (peer-close) at the same instant; the resolved-event below still clears
         // the card.
         let _ = entry.sender.send(outcome);
-        if matches!(origin, crate::acp::types::AnswerOrigin::User) {
+        if matches!(
+            resolution.origin,
+            Some(crate::acp::types::AnswerOrigin::User)
+        ) {
             self.note_client_interaction(&entry.parent_connection_id)
                 .await;
         }
@@ -8461,7 +8464,10 @@ impl ConnectionManager {
         // (teardown) at the same instant; the resolved event below still clears
         // the card.
         let _ = entry.sender.send(answer);
-        if matches!(origin, crate::acp::types::AnswerOrigin::User) {
+        if matches!(
+            resolution.origin,
+            Some(crate::acp::types::AnswerOrigin::User)
+        ) {
             self.note_client_interaction(&entry.parent_connection_id)
                 .await;
         }
