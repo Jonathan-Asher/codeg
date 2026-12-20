@@ -2383,7 +2383,6 @@ interface ScheduledWorkState {
   wakeupUntilMs: number | null
   wakeupCallId: string | null
   crons: ReadonlyMap<string, number>
-  cronFallbacks: ReadonlySet<string>
 }
 
 const DEFAULT_WAKEUP_DELAY_SECS = 3600
@@ -2496,7 +2495,6 @@ function applyScheduledWorkToolCall(
     wakeupUntilMs: null,
     wakeupCallId: null,
     crons: new Map<string, number>(),
-    cronFallbacks: new Set<string>(),
   }
   const status = (params.status ?? "").toLowerCase()
   const isFailed =
@@ -2537,15 +2535,9 @@ function applyScheduledWorkToolCall(
 
   if (kind === "CronCreate") {
     const crons = new Map(prev.crons)
-    const fallbacks = new Set(prev.cronFallbacks)
     if (isFailed) {
       crons.delete(params.toolCallId)
-      fallbacks.delete(params.toolCallId)
-      const next: ScheduledWorkState = {
-        ...prev,
-        crons,
-        cronFallbacks: fallbacks,
-      }
+      const next: ScheduledWorkState = { ...prev, crons }
       const active = computeScheduledWorkActive(next, now)
       return {
         hasScheduledWork: active,
@@ -2561,39 +2553,25 @@ function applyScheduledWorkToolCall(
       extractCronJobIdFromText(params.content)
     if (jobId) {
       crons.delete(params.toolCallId)
-      fallbacks.delete(params.toolCallId)
       crons.set(jobId, until)
     } else {
       crons.set(params.toolCallId, until)
-      fallbacks.add(params.toolCallId)
     }
-    const next: ScheduledWorkState = {
-      ...prev,
-      crons,
-      cronFallbacks: fallbacks,
-    }
+    const next: ScheduledWorkState = { ...prev, crons }
     return {
       hasScheduledWork: computeScheduledWorkActive(next, now),
       scheduledWork: next,
     }
   }
 
-  // CronDelete
+  // CronDelete: only remove the exact matching cron id; never drop an
+  // unrelated cron when the deleted id is untracked.
   if (!isCompleted) return null
-  const crons = new Map(prev.crons)
-  const fallbacks = new Set(prev.cronFallbacks)
   const targetId = extractCronJobIdFromText(params.rawInput)
-  if (targetId && crons.has(targetId)) {
-    crons.delete(targetId)
-    fallbacks.delete(targetId)
-  } else {
-    const firstFallback = fallbacks.values().next().value
-    if (firstFallback !== undefined) {
-      fallbacks.delete(firstFallback)
-      crons.delete(firstFallback)
-    }
-  }
-  const next: ScheduledWorkState = { ...prev, crons, cronFallbacks: fallbacks }
+  if (!targetId || !prev.crons.has(targetId)) return null
+  const crons = new Map(prev.crons)
+  crons.delete(targetId)
+  const next: ScheduledWorkState = { ...prev, crons }
   const active = computeScheduledWorkActive(next, now)
   return {
     hasScheduledWork: active,

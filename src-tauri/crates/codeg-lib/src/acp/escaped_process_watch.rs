@@ -54,6 +54,10 @@ pub const KEEP_ALIVE_ENV: &str = "CODEG_KEEP_ALIVE";
 /// Env toggle to disable the watchdog (`0`, `false`, `off`).
 pub const WATCH_ENABLED_ENV: &str = "CODEG_ESCAPED_PROCESS_WATCH";
 
+/// Environment variable set by `agent-browser` on its detached daemon binary
+/// (`agent-browser-darwin-arm64` / `agent-browser-*` launched with no CLI args).
+pub const AGENT_BROWSER_DAEMON_ENV: &str = "AGENT_BROWSER_DAEMON";
+
 /// Default scan cadence.
 pub const WATCH_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -128,6 +132,7 @@ pub struct ProcessDetails {
     pub caller_conn_id: Option<String>,
     pub owner_pid: Option<u32>,
     pub keep_alive: bool,
+    pub agent_browser_daemon_env: bool,
 }
 
 /// Narrow allowlist of detached daemons that are known to spin CPU indefinitely
@@ -268,7 +273,12 @@ fn path_basename(s: &str) -> &str {
 
 /// Classify a detached process into `NeverStop`, `Allowlisted(KnownRunaway)`,
 /// or `LogOnly`.
-pub fn classify_process(exec_path: &str, argv: &[String], comm: &str) -> ProcessDisposition {
+pub fn classify_process(
+    exec_path: &str,
+    argv: &[String],
+    comm: &str,
+    agent_browser_daemon_env: bool,
+) -> ProcessDisposition {
     if is_inside_app_bundle(exec_path, argv) {
         return ProcessDisposition::NeverStop;
     }
@@ -292,37 +302,41 @@ pub fn classify_process(exec_path: &str, argv: &[String], comm: &str) -> Process
         return ProcessDisposition::Allowlisted(KnownRunaway::ArdiaDaemon);
     }
 
-    // 2. `agent-browser daemon` (native binary or node wrapper invoking agent-browser)
-    let is_agent_browser_bin = exec_base == "agent-browser"
-        || argv0_base == "agent-browser"
-        || comm_base == "agent-browser";
+    // 2. `agent-browser` daemon: either the native binary
+    //    (`agent-browser`, `agent-browser-darwin-arm64`, `agent-browser-*`)
+    //    launched with `AGENT_BROWSER_DAEMON=1` (typically zero CLI args) or
+    //    `daemon`/`--daemon`, or a JS wrapper running agent-browser as a daemon.
+    let is_agent_browser_name =
+        |s: &str| s == "agent-browser" || s.starts_with("agent-browser-");
+    let is_agent_browser_bin = is_agent_browser_name(&exec_base)
+        || is_agent_browser_name(&argv0_base)
+        || is_agent_browser_name(&comm_base);
     let invokes_agent_browser_script = (matches!(
         exec_base.as_str(),
         "node" | "bun" | "deno"
     ) || matches!(argv0_base.as_str(), "node" | "bun" | "deno"))
         && args_lower.iter().skip(1).any(|a| {
             let b = path_basename(a);
-            b == "agent-browser"
+            is_agent_browser_name(b)
                 || b == "agent-browser.js"
                 || b == "agent-browser.mjs"
                 || a.contains("/agent-browser/")
         });
-    if (is_agent_browser_bin || invokes_agent_browser_script) && has_daemon_arg {
+    if (is_agent_browser_bin || invokes_agent_browser_script)
+        && (has_daemon_arg || agent_browser_daemon_env)
+    {
         return ProcessDisposition::Allowlisted(KnownRunaway::AgentBrowserDaemon);
     }
 
-    // 3. Claude Telegram `bun` plugin (e.g. `bun .../telegram/.../server.ts`
-    //    or `bun ... telegram@claude-plugins-official ...`).
+    // 3. Claude Telegram `bun` plugin (must live under `.claude/plugins` or
+    //    `claude-plugins-official` — never match an unrelated bun Telegram server).
     let is_bun = exec_base == "bun" || argv0_base == "bun" || comm_base == "bun";
     if is_bun {
         let mentions_telegram = args_lower.iter().skip(1).any(|a| a.contains("telegram"));
-        let mentions_claude_plugin = args_lower.iter().skip(1).any(|a| {
-            a.contains("claude-plugins")
-                || a.contains(".claude/plugins")
-                || a.contains("server.ts")
-                || a.contains("mcp")
+        let in_claude_plugins = args_lower.iter().skip(1).any(|a| {
+            a.contains(".claude/plugins") || a.contains("claude-plugins-official")
         });
-        if mentions_telegram && mentions_claude_plugin {
+        if mentions_telegram && in_claude_plugins {
             return ProcessDisposition::Allowlisted(KnownRunaway::ClaudeTelegramBunPlugin);
         }
     }
@@ -452,7 +466,12 @@ impl EscapedProcessTracker {
                 continue;
             };
 
-            let disposition = classify_process(&details.exec_path, &details.argv, &sample.comm);
+            let disposition = classify_process(
+                &details.exec_path,
+                &details.argv,
+                &sample.comm,
+                details.agent_browser_daemon_env,
+            );
             if disposition == ProcessDisposition::NeverStop {
                 prev.strikes = 0;
                 continue;
@@ -623,6 +642,10 @@ pub(crate) fn parse_nul_environ_into(bytes: &[u8], details: &mut ProcessDetails)
         } else if key == KEEP_ALIVE_ENV.as_bytes() {
             if let Ok(s) = std::str::from_utf8(val) {
                 details.keep_alive = is_truthy_env(s);
+            }
+        } else if key == AGENT_BROWSER_DAEMON_ENV.as_bytes() {
+            if let Ok(s) = std::str::from_utf8(val) {
+                details.agent_browser_daemon_env = is_truthy_env(s);
             }
         }
     }
@@ -1122,6 +1145,7 @@ mod tests {
             caller_conn_id: Some(conn.to_string()),
             owner_pid: owner,
             keep_alive,
+            agent_browser_daemon_env: false,
         })
     }
 
@@ -1150,11 +1174,14 @@ mod tests {
 
         let mut buf = Vec::new();
         buf.extend_from_slice(&1i32.to_ne_bytes());
-        buf.extend_from_slice(b"/bin/tool\0");
-        buf.extend_from_slice(b"tool\0");
-        buf.extend_from_slice(b"CODEG_CLI_CALLER=conn-1\0CODEG_KEEP_ALIVE=1\0\0");
+        buf.extend_from_slice(b"/bin/agent-browser-darwin-arm64\0");
+        buf.extend_from_slice(b"agent-browser-darwin-arm64\0");
+        buf.extend_from_slice(
+            b"CODEG_CLI_CALLER=conn-1\0CODEG_KEEP_ALIVE=1\0AGENT_BROWSER_DAEMON=1\0\0",
+        );
         let parsed = parse_kern_procargs2(&buf).expect("parsed");
         assert!(parsed.keep_alive);
+        assert!(parsed.agent_browser_daemon_env);
         assert_eq!(parsed.caller_conn_id.as_deref(), Some("conn-1"));
     }
 
@@ -1174,15 +1201,37 @@ mod tests {
             classify_process(
                 "/usr/local/bin/ardia",
                 &["ardia".into(), "daemon".into()],
-                "ardia"
+                "ardia",
+                false,
             ),
             ProcessDisposition::Allowlisted(KnownRunaway::ArdiaDaemon)
         );
         assert_eq!(
             classify_process(
+                "/opt/homebrew/lib/node_modules/agent-browser/bin/agent-browser-darwin-arm64",
+                &["/opt/homebrew/lib/node_modules/agent-browser/bin/agent-browser-darwin-arm64"
+                    .into()],
+                "agent-browser-darwin-arm64",
+                true,
+            ),
+            ProcessDisposition::Allowlisted(KnownRunaway::AgentBrowserDaemon)
+        );
+        // Same binary without AGENT_BROWSER_DAEMON=1 and without daemon arg is LogOnly.
+        assert_eq!(
+            classify_process(
+                "/opt/homebrew/lib/node_modules/agent-browser/bin/agent-browser-darwin-arm64",
+                &["agent-browser-darwin-arm64".into()],
+                "agent-browser-darwin-arm64",
+                false,
+            ),
+            ProcessDisposition::LogOnly
+        );
+        assert_eq!(
+            classify_process(
                 "/opt/homebrew/bin/agent-browser",
                 &["agent-browser".into(), "daemon".into()],
-                "agent-browser"
+                "agent-browser",
+                false,
             ),
             ProcessDisposition::Allowlisted(KnownRunaway::AgentBrowserDaemon)
         );
@@ -1194,7 +1243,8 @@ mod tests {
                     "/opt/homebrew/lib/node_modules/agent-browser/dist/cli.js".into(),
                     "daemon".into()
                 ],
-                "node"
+                "node",
+                false,
             ),
             ProcessDisposition::Allowlisted(KnownRunaway::AgentBrowserDaemon)
         );
@@ -1206,9 +1256,23 @@ mod tests {
                     "/Users/u/.claude/plugins/cache/claude-plugins-official/telegram/1.0/server.ts"
                         .into()
                 ],
-                "bun"
+                "bun",
+                false,
             ),
             ProcessDisposition::Allowlisted(KnownRunaway::ClaudeTelegramBunPlugin)
+        );
+        // Unrelated bun Telegram MCP server outside .claude/plugins -> LogOnly
+        assert_eq!(
+            classify_process(
+                "/Users/u/.bun/bin/bun",
+                &[
+                    "bun".into(),
+                    "/Users/u/work/my-telegram-mcp/server.ts".into()
+                ],
+                "bun",
+                false,
+            ),
+            ProcessDisposition::LogOnly
         );
 
         // .app bundles and binaries inside them -> NeverStop
@@ -1216,15 +1280,20 @@ mod tests {
             classify_process(
                 "/Applications/Xcode.app/Contents/MacOS/Xcode",
                 &["/Applications/Xcode.app/Contents/MacOS/Xcode".into()],
-                "Xcode"
+                "Xcode",
+                false,
             ),
             ProcessDisposition::NeverStop
         );
         assert_eq!(
             classify_process(
                 "/Applications/Ardia.app/Contents/MacOS/Ardia",
-                &["/Applications/Ardia.app/Contents/MacOS/Ardia".into(), "daemon".into()],
-                "Ardia"
+                &[
+                    "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
+                    "daemon".into()
+                ],
+                "Ardia",
+                false,
             ),
             ProcessDisposition::NeverStop
         );
@@ -1232,7 +1301,8 @@ mod tests {
             classify_process(
                 "/Applications/codeg.app/Contents/MacOS/codeg",
                 &["codeg".into()],
-                "codeg"
+                "codeg",
+                false,
             ),
             ProcessDisposition::NeverStop
         );
@@ -1242,7 +1312,8 @@ mod tests {
             classify_process(
                 "/opt/homebrew/bin/cloud-sql-proxy",
                 &["cloud-sql-proxy".into(), "legalix-sources-prod".into()],
-                "cloud-sql-proxy"
+                "cloud-sql-proxy",
+                false,
             ),
             ProcessDisposition::LogOnly
         );
@@ -1250,7 +1321,8 @@ mod tests {
             classify_process(
                 "/opt/homebrew/bin/node",
                 &["node".into(), "fwd.ts".into()],
-                "node"
+                "node",
+                false,
             ),
             ProcessDisposition::LogOnly
         );
@@ -1258,7 +1330,8 @@ mod tests {
             classify_process(
                 "/Users/u/.bun/bin/bun",
                 &["bun".into(), "run".into(), "dev".into()],
-                "bun"
+                "bun",
+                false,
             ),
             ProcessDisposition::LogOnly
         );
@@ -1266,7 +1339,8 @@ mod tests {
             classify_process(
                 "/opt/homebrew/bin/ardia",
                 &["ardia".into(), "open".into(), "https://example.com".into()],
-                "ardia"
+                "ardia",
+                false,
             ),
             ProcessDisposition::LogOnly
         );

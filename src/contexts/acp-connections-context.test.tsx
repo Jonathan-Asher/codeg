@@ -916,9 +916,33 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
       })
       expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
 
-      // Once CronDelete removes it, the background tab becomes idle-capped again.
+      // Deleting an untracked id must not drop the active cron.
       emitAcpEvent(handlers, {
         seq: 4,
+        connection_id: "spawned-conn",
+        type: "tool_call",
+        tool_call_id: "tc-cron-del-other",
+        title: "CronDelete",
+        kind: "other",
+        status: "completed",
+        content: null,
+        raw_input: JSON.stringify({ id: "untracked-99" }),
+        raw_output: null,
+        locations: null,
+        meta: { claudeCode: { toolName: "CronDelete" } },
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKGROUND_TAB_KEEPALIVE_MS + 10)
+      })
+      h.acpTouchConnection.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS + 10)
+      })
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+
+      // Once CronDelete removes the matching id, the background tab becomes idle-capped again.
+      emitAcpEvent(handlers, {
+        seq: 5,
         connection_id: "spawned-conn",
         type: "tool_call",
         tool_call_id: "tc-cron-del",

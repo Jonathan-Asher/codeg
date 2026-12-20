@@ -840,11 +840,9 @@ pub struct SessionState {
     pub scheduled_wakeup_call_id: Option<String>,
     /// Active Claude `CronCreate` jobs (keyed by parsed job id, or fallback
     /// `tool_call_id`) mapped to their bounded expiry (72 h recurring, 24 h
-    /// one-shot). Removed on `CronDelete` or session switch. Backend-internal.
+    /// one-shot). Removed on matching `CronDelete` or session switch.
+    /// Backend-internal.
     pub scheduled_crons: BTreeMap<String, DateTime<Utc>>,
-    /// Entries in `scheduled_crons` whose key fell back to `tool_call_id`
-    /// because the `CronCreate` output did not expose a parseable job id.
-    pub scheduled_cron_fallbacks: BTreeSet<String>,
     /// No client owns this connection right now: its surface let go of it
     /// (`ConnectionManager::release`) or it was opened speculatively
     /// (`ConnectionManager::preconnect`). Viewer discovery skips it, so the
@@ -1450,7 +1448,6 @@ impl SessionState {
             scheduled_wakeup_until: None,
             scheduled_wakeup_call_id: None,
             scheduled_crons: BTreeMap::new(),
-            scheduled_cron_fallbacks: BTreeSet::new(),
             parked: false,
             speculative: false,
             keeps_transcript: true,
@@ -1821,7 +1818,6 @@ impl SessionState {
                     self.scheduled_wakeup_until = None;
                     self.scheduled_wakeup_call_id = None;
                     self.scheduled_crons.clear();
-                    self.scheduled_cron_fallbacks.clear();
                 }
                 self.external_id = Some(session_id.clone());
                 self.status = ConnectionStatus::Connected;
@@ -2820,7 +2816,6 @@ impl SessionState {
             ScheduledToolKind::CronCreate => {
                 if tc.status == ToolCallStatus::Failed {
                     self.scheduled_crons.remove(tool_call_id);
-                    self.scheduled_cron_fallbacks.remove(tool_call_id);
                     return;
                 }
                 let recurring = tc
@@ -2836,27 +2831,19 @@ impl SessionState {
                 let until = now + chrono::Duration::seconds(ttl_secs);
                 if let Some(job_id) = extract_cron_job_id_from_call(tc) {
                     self.scheduled_crons.remove(tool_call_id);
-                    self.scheduled_cron_fallbacks.remove(tool_call_id);
                     self.scheduled_crons.insert(job_id, until);
                 } else {
                     self.scheduled_crons.insert(tool_call_id.to_string(), until);
-                    self.scheduled_cron_fallbacks
-                        .insert(tool_call_id.to_string());
                 }
             }
             ScheduledToolKind::CronDelete => {
                 if tc.status != ToolCallStatus::Completed {
                     return;
                 }
-                let target_id = extract_cron_id_from_value(tc.input.as_ref());
-                if let Some(id) = target_id {
-                    self.scheduled_cron_fallbacks.remove(&id);
-                    if self.scheduled_crons.remove(&id).is_some() {
-                        return;
-                    }
-                }
-                if let Some(fallback) = self.scheduled_cron_fallbacks.pop_first() {
-                    self.scheduled_crons.remove(&fallback);
+                // Only remove the exact matching cron id; never drop an
+                // unrelated cron when the deleted id is untracked.
+                if let Some(id) = extract_cron_id_from_value(tc.input.as_ref()) {
+                    self.scheduled_crons.remove(&id);
                 }
             }
         }
@@ -8711,6 +8698,39 @@ mod tests {
         });
         assert!(s.scheduled_crons.contains_key("abc12345"));
         assert!(!s.scheduled_crons.contains_key("tc-cron-1"));
+
+        // Deleting an untracked id must never drop an unrelated cron (even an
+        // unparsed fallback cron entry).
+        s.apply_event(&AcpEvent::ToolCall {
+            tool_call_id: "tc-cron-fallback".into(),
+            title: "CronCreate".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            content: Some("Scheduled recurring job".into()),
+            raw_input: None,
+            raw_output: None,
+            locations: None,
+            meta: Some(serde_json::json!({ "claudeCode": { "toolName": "CronCreate" } })),
+            images: None,
+        });
+        s.apply_event(&AcpEvent::ToolCall {
+            tool_call_id: "tc-del-unknown".into(),
+            title: "CronDelete".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            content: None,
+            raw_input: Some(r#"{"id":"nonexistent-id"}"#.into()),
+            raw_output: None,
+            locations: None,
+            meta: Some(serde_json::json!({ "claudeCode": { "toolName": "CronDelete" } })),
+            images: None,
+        });
+        assert!(s.scheduled_crons.contains_key("abc12345"));
+        assert!(
+            s.scheduled_crons.contains_key("tc-cron-fallback"),
+            "deleting an untracked id must not drop another cron"
+        );
+        s.scheduled_crons.remove("tc-cron-fallback");
 
         s.apply_event(&AcpEvent::ToolCall {
             tool_call_id: "tc-del-1".into(),

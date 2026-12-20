@@ -1873,7 +1873,6 @@ impl ConnectionManager {
         state.parked = false;
         state.speculative = false;
         state.last_viewed_at = Some(now);
-        state.last_client_interaction_at = Some(now);
         state.last_activity_at = now;
     }
 
@@ -1924,8 +1923,7 @@ impl ConnectionManager {
             // nothing for anyone to come back to.
             let reopenable = state.keeps_transcript
                 && (state.requested_session_id.is_some() || state.turns_completed > 0);
-            let client_warm = warm.is_client_warm(state.last_client_interaction_at, now);
-            let keep = busy || (reopenable && (warm_ids.contains(conn_id) || client_warm));
+            let keep = busy || (reopenable && warm_ids.contains(conn_id));
             if keep {
                 state.parked = true;
                 // The idle allowance runs from the moment nobody shows it.
@@ -2799,8 +2797,8 @@ impl ConnectionManager {
             s.rewind_hold = None;
             s.turn_in_flight = true;
             if reply_token.is_none()
-                && (user_message.is_some()
-                    || crate::acp::session_state::owner_composes_prompts(&s.owner_window_label))
+                && user_message.is_some()
+                && crate::acp::session_state::owner_composes_prompts(&s.owner_window_label)
             {
                 let now = chrono::Utc::now();
                 s.last_client_interaction_at = Some(now);
@@ -14067,7 +14065,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sweep_and_release_keep_client_touched_sessions_warm_for_30_min() {
+    async fn sweep_keeps_client_touched_sessions_warm_for_30_min_without_overriding_release() {
         let mgr = ConnectionManager::new();
         // Outside the 1-slot warm_set, idle for 10 min (> 5 min base),
         // but touched by a phone/client 15 min ago (< 30 min client warm).
@@ -14087,13 +14085,6 @@ mod tests {
         assert_eq!(n, 0);
         assert_eq!(live_ids(&mgr).await, vec!["phone-session", "top-desktop"]);
 
-        // Releasing phone-session parks it warm even though it is outside the 1-slot warm set.
-        let outcome = mgr
-            .release_with("phone-session", warm_policy(1, 1200))
-            .await
-            .unwrap();
-        assert_eq!(outcome, ReleaseOutcome::KeptWarm);
-
         // Once the client interaction ages past 30 min, the idle sweep reclaims it.
         {
             let state = mgr.get_state("phone-session").await.unwrap();
@@ -14107,6 +14098,102 @@ mod tests {
             .await;
         assert_eq!(n, 1);
         assert_eq!(live_ids(&mgr).await, vec!["top-desktop"]);
+
+        // Explicitly closing/releasing a session outside warm_set must NOT keep
+        // it parked solely because of last_client_interaction_at.
+        insert_viewed_connection(&mgr, "closed-tab", Some(900), 0).await;
+        {
+            let state = mgr.get_state("closed-tab").await.unwrap();
+            let mut s = state.write().await;
+            s.last_client_interaction_at = Some(chrono::Utc::now());
+        }
+        let outcome = mgr
+            .release_with("closed-tab", warm_policy(1, 1200))
+            .await
+            .unwrap();
+        assert_eq!(outcome, ReleaseOutcome::Disconnected);
+
+        // Opening a session on desktop (claim_for_view) must NOT stamp
+        // last_client_interaction_at.
+        insert_viewed_connection(&mgr, "browsed", None, 30).await;
+        mgr.claim_for_view("browsed").await;
+        assert!(
+            mgr.get_state("browsed")
+                .await
+                .unwrap()
+                .read()
+                .await
+                .last_client_interaction_at
+                .is_none(),
+            "claim_for_view must not arm the 30-min client-warm window"
+        );
+
+        // Non-UI prompt owners (automation, cli-run, personal_agent, chat_channel)
+        // must NOT stamp last_client_interaction_at even when user_message is Some.
+        let _rx_auto =
+            insert_live_connection(&mgr, "auto-conn", AgentType::ClaudeCode, None).await;
+        {
+            let state = mgr.get_state("auto-conn").await.unwrap();
+            state.write().await.owner_window_label = "automation".to_string();
+        }
+        mgr.send_prompt_inner(
+            "auto-conn",
+            vec![PromptInputBlock::Text { text: "run".into() }],
+            Some((
+                "msg-1".into(),
+                vec![crate::acp::UserMessageBlock::Text { text: "run".into() }],
+            )),
+            PromptTalk::default(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            mgr.get_state("auto-conn")
+                .await
+                .unwrap()
+                .read()
+                .await
+                .last_client_interaction_at
+                .is_none(),
+            "automation prompts must not arm the 30-min client-warm window"
+        );
+
+        // A real user prompt on a composing window ("web") DOES stamp it.
+        let _rx_web =
+            insert_live_connection(&mgr, "web-conn", AgentType::ClaudeCode, None).await;
+        {
+            let state = mgr.get_state("web-conn").await.unwrap();
+            state.write().await.owner_window_label = "web".to_string();
+        }
+        mgr.send_prompt_inner(
+            "web-conn",
+            vec![PromptInputBlock::Text { text: "hi".into() }],
+            Some((
+                "msg-2".into(),
+                vec![crate::acp::UserMessageBlock::Text { text: "hi".into() }],
+            )),
+            PromptTalk::default(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            mgr.get_state("web-conn")
+                .await
+                .unwrap()
+                .read()
+                .await
+                .last_client_interaction_at
+                .is_some(),
+            "user prompts on a composing window must arm the 30-min client-warm window"
+        );
     }
 
     #[tokio::test]
