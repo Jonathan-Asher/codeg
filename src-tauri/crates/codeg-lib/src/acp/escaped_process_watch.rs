@@ -551,13 +551,24 @@ mod platform {
     /// From `<sys/proc_info.h>`: list processes whose parent PID equals `typeinfo`.
     const PROC_PPID_ONLY: u32 = 6;
 
+    #[repr(C)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    extern "C" {
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> libc::c_int;
+    }
+
     fn mach_ticks_to_ns(ticks: u64) -> u64 {
         static TIMEBASE: std::sync::OnceLock<(u128, u128)> = std::sync::OnceLock::new();
         let &(numer, denom) = TIMEBASE.get_or_init(|| {
-            let mut info = libc::mach_timebase_info { numer: 1, denom: 1 };
-            // SAFETY: `info` points to a valid writable `mach_timebase_info`.
+            let mut info = MachTimebaseInfo { numer: 1, denom: 1 };
+            // SAFETY: `info` points to a valid writable `MachTimebaseInfo`
+            // matching Apple's `mach_timebase_info_data_t` ABI.
             unsafe {
-                libc::mach_timebase_info(&mut info);
+                mach_timebase_info(&mut info);
             }
             let denom = if info.denom == 0 { 1 } else { info.denom };
             (u128::from(info.numer), u128::from(denom))
