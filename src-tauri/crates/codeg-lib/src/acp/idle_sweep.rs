@@ -48,13 +48,20 @@ pub const DEFAULT_WARM_SESSIONS: usize = 3;
 /// How long a warm session may sit idle before it is reclaimed, by default
 /// (20 minutes).
 pub const DEFAULT_WARM_IDLE_TIMEOUT_SECS: u64 = 20 * 60;
+/// How long a session recently touched by a client (phone, web, or desktop
+/// prompt/answer/attach) stays warm regardless of warm-slot count (30 minutes).
+pub const DEFAULT_CLIENT_WARM_TIMEOUT_SECS: u64 = 30 * 60;
 
-/// Longer idle allowance for the sessions the user viewed most recently.
+/// Longer idle allowance for the sessions the user viewed most recently, plus
+/// a per-interaction warm window for any session a client (such as a phone
+/// that does not send keepalives) recently touched.
 ///
 /// The `slots` connections with the most recent `last_viewed_at` (a UI opened
-/// or showed them) are reclaimed only after `idle_timeout`; every other idle
-/// connection keeps the normal threshold. A connection nobody ever viewed (a
-/// speculative pre-connect, a delegation child, an automation) is never warm.
+/// or showed them) are reclaimed only after `idle_timeout`; any connection
+/// with a `last_client_interaction_at` within `client_warm_timeout` is also
+/// held warm; every other idle connection keeps the normal threshold. A
+/// connection nobody ever viewed or touched (a speculative pre-connect, a
+/// delegation child, an automation) is never warm.
 ///
 /// The price is memory: each warm Claude Code session holds its node adapter,
 /// the `claude` CLI and that CLI's MCP server children.
@@ -62,19 +69,23 @@ pub const DEFAULT_WARM_IDLE_TIMEOUT_SECS: u64 = 20 * 60;
 pub struct WarmPolicy {
     pub slots: usize,
     pub idle_timeout: Duration,
+    pub client_warm_timeout: Duration,
 }
 
 impl WarmPolicy {
-    /// No warm set: every connection gets the normal idle threshold.
+    /// No warm set and no client-interaction warm window: every connection gets
+    /// the normal idle threshold.
     pub const fn disabled() -> Self {
         Self {
             slots: 0,
             idle_timeout: Duration::ZERO,
+            client_warm_timeout: Duration::ZERO,
         }
     }
 
-    /// `CODEG_ACP_WARM_SESSIONS` (count, `0` disables) and
-    /// `CODEG_ACP_WARM_IDLE_TIMEOUT_SECS` (`0` disables), else the defaults.
+    /// `CODEG_ACP_WARM_SESSIONS` (count, `0` disables),
+    /// `CODEG_ACP_WARM_IDLE_TIMEOUT_SECS` (`0` disables), and
+    /// `CODEG_ACP_CLIENT_WARM_TIMEOUT_SECS` (`0` disables), else the defaults.
     /// Unparseable values fall back to the defaults.
     pub fn from_env() -> Self {
         let slots = std::env::var("CODEG_ACP_WARM_SESSIONS")
@@ -85,12 +96,22 @@ impl WarmPolicy {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(DEFAULT_WARM_IDLE_TIMEOUT_SECS);
+        let client_secs = std::env::var("CODEG_ACP_CLIENT_WARM_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_CLIENT_WARM_TIMEOUT_SECS);
+        let client_warm_timeout = Duration::from_secs(client_secs);
         if slots == 0 || secs == 0 {
-            return Self::disabled();
+            return Self {
+                slots: 0,
+                idle_timeout: Duration::ZERO,
+                client_warm_timeout,
+            };
         }
         Self {
             slots,
             idle_timeout: Duration::from_secs(secs),
+            client_warm_timeout,
         }
     }
 
@@ -102,6 +123,23 @@ impl WarmPolicy {
 
     pub fn is_enabled(&self) -> bool {
         self.slots > 0 && !self.idle_timeout.is_zero()
+    }
+
+    /// Whether a client interaction at `last_client_interaction_at` still holds
+    /// this connection warm at `now`.
+    pub fn is_client_warm(
+        &self,
+        last_client_interaction_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> bool {
+        if self.client_warm_timeout.is_zero() {
+            return false;
+        }
+        let Some(at) = last_client_interaction_at else {
+            return false;
+        };
+        chrono::Duration::from_std(self.client_warm_timeout)
+            .is_ok_and(|window| now.signed_duration_since(at) < window)
     }
 
     /// The idle threshold for a connection: the warm allowance when it is in
@@ -184,6 +222,7 @@ mod tests {
         WarmPolicy {
             slots,
             idle_timeout: Duration::from_secs(secs),
+            client_warm_timeout: Duration::from_secs(DEFAULT_CLIENT_WARM_TIMEOUT_SECS),
         }
     }
 
@@ -237,12 +276,26 @@ mod tests {
         assert_eq!(WarmPolicy::disabled().threshold(base, true), base);
     }
 
+    #[test]
+    fn client_warm_holds_recent_interactions_within_window() {
+        let now = Utc::now();
+        let warm = policy(3, 1200);
+        assert!(warm.is_client_warm(Some(now - chrono::Duration::seconds(600)), now));
+        assert!(!warm.is_client_warm(
+            Some(now - chrono::Duration::seconds(DEFAULT_CLIENT_WARM_TIMEOUT_SECS as i64 + 1)),
+            now
+        ));
+        assert!(!warm.is_client_warm(None, now));
+        assert!(!WarmPolicy::disabled().is_client_warm(Some(now), now));
+    }
+
     /// Env parsing in one test, for the same reason as
     /// `idle_timeout_env_parsing`: the variables are process-global.
     #[test]
     fn warm_policy_env_parsing() {
         std::env::remove_var("CODEG_ACP_WARM_SESSIONS");
         std::env::remove_var("CODEG_ACP_WARM_IDLE_TIMEOUT_SECS");
+        std::env::remove_var("CODEG_ACP_CLIENT_WARM_TIMEOUT_SECS");
         assert_eq!(
             WarmPolicy::from_env(),
             policy(DEFAULT_WARM_SESSIONS, DEFAULT_WARM_IDLE_TIMEOUT_SECS)
@@ -250,17 +303,29 @@ mod tests {
 
         std::env::set_var("CODEG_ACP_WARM_SESSIONS", "5");
         std::env::set_var("CODEG_ACP_WARM_IDLE_TIMEOUT_SECS", "600");
-        assert_eq!(WarmPolicy::from_env(), policy(5, 600));
+        std::env::set_var("CODEG_ACP_CLIENT_WARM_TIMEOUT_SECS", "900");
+        assert_eq!(
+            WarmPolicy::from_env(),
+            WarmPolicy {
+                slots: 5,
+                idle_timeout: Duration::from_secs(600),
+                client_warm_timeout: Duration::from_secs(900),
+            }
+        );
 
         std::env::set_var("CODEG_ACP_WARM_SESSIONS", "0");
         assert!(!WarmPolicy::from_env().is_enabled());
 
         std::env::set_var("CODEG_ACP_WARM_SESSIONS", "2");
         std::env::set_var("CODEG_ACP_WARM_IDLE_TIMEOUT_SECS", "0");
-        assert!(!WarmPolicy::from_env().is_enabled());
+        std::env::set_var("CODEG_ACP_CLIENT_WARM_TIMEOUT_SECS", "0");
+        let off = WarmPolicy::from_env();
+        assert!(!off.is_enabled());
+        assert_eq!(off.client_warm_timeout, Duration::ZERO);
 
         std::env::set_var("CODEG_ACP_WARM_SESSIONS", "lots");
         std::env::set_var("CODEG_ACP_WARM_IDLE_TIMEOUT_SECS", "soon");
+        std::env::set_var("CODEG_ACP_CLIENT_WARM_TIMEOUT_SECS", "forever");
         assert_eq!(
             WarmPolicy::from_env(),
             policy(DEFAULT_WARM_SESSIONS, DEFAULT_WARM_IDLE_TIMEOUT_SECS)
@@ -268,6 +333,7 @@ mod tests {
 
         std::env::remove_var("CODEG_ACP_WARM_SESSIONS");
         std::env::remove_var("CODEG_ACP_WARM_IDLE_TIMEOUT_SECS");
+        std::env::remove_var("CODEG_ACP_CLIENT_WARM_TIMEOUT_SECS");
     }
 
     #[test]

@@ -1531,8 +1531,9 @@ pub fn critical_watch_task(
         });
         let mut links: HashMap<String, i32> = HashMap::new();
         let mut watching = evaluate(&manager, &db, &emitter).await;
+        let mut next_eval =
+            tokio::time::Instant::now() + if watching { TICK } else { IDLE_TICK };
         loop {
-            let sleep_for = if watching { TICK } else { IDLE_TICK };
             tokio::select! {
                 msg = rx.recv() => match msg {
                     Ok(envelope) => on_envelope(&manager, &mut links, &envelope).await,
@@ -1544,9 +1545,13 @@ pub fn critical_watch_task(
                 },
                 _ = CRITICAL_WAKE.notified() => {
                     watching = evaluate(&manager, &db, &emitter).await;
+                    next_eval = tokio::time::Instant::now()
+                        + if watching { TICK } else { IDLE_TICK };
                 }
-                _ = tokio::time::sleep(sleep_for) => {
+                _ = tokio::time::sleep_until(next_eval) => {
                     watching = evaluate(&manager, &db, &emitter).await;
+                    next_eval = tokio::time::Instant::now()
+                        + if watching { TICK } else { IDLE_TICK };
                 }
             }
         }

@@ -197,6 +197,9 @@ export interface UseConnectionReturn {
    *  ending the parent cancels them. See
    *  `ConnectionState.delegatedChildren`. */
   delegatedChildren: string[]
+  /** Whether the session has an active Claude `ScheduleWakeup` timer or
+   *  `CronCreate` job living in the agent CLI. */
+  hasScheduledWork: boolean
   connect: (
     agentType: AgentType,
     workingDir?: string,
@@ -452,6 +455,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const backgroundTasks = connection?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
   const delegatedChildren =
     connection?.delegatedChildren ?? EMPTY_DELEGATED_CHILDREN
+  const hasScheduledWork = connection?.hasScheduledWork ?? false
 
   const connect = useCallback(
     (
@@ -619,6 +623,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       nativeSteering,
       backgroundTasks,
       delegatedChildren,
+      hasScheduledWork,
       connect,
       disconnect,
       release,
@@ -688,6 +693,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       nativeSteering,
       backgroundTasks,
       delegatedChildren,
+      hasScheduledWork,
       connect,
       disconnect,
       release,

@@ -916,7 +916,15 @@ async fn the_watch_pushes_reminds_and_clears_through_apns() {
     watch.pass_at(after(61), &away).await;
     assert_eq!(snapshot().count, 0);
     assert_eq!(pending_count(), 0);
+    assert!(
+        with_engine(Engine::needs_fast_tick),
+        "fast 1 s tick must stay active while the badge-clear settles (~3 s)"
+    );
     watch.pass_at(after(64), &away).await;
+    assert!(
+        !with_engine(Engine::needs_fast_tick),
+        "fast tick relaxes to idle backstop once the badge has settled"
+    );
     deliver_all(&mut rx, &sink).await;
     let seen = mock.seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3);

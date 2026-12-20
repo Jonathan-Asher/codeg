@@ -452,13 +452,23 @@ async fn handle_client_msg(
             idle_secs,
             conversation_ids,
             talking,
-        } => presence.report(PresenceReport {
-            visible,
-            focused,
-            idle_secs,
-            conversation_ids,
-            talking,
-        }),
+        } => {
+            if visible && focused && idle_secs < 120 {
+                for &conv_id in &conversation_ids {
+                    state
+                        .connection_manager
+                        .note_client_interaction_by_conversation(conv_id)
+                        .await;
+                }
+            }
+            presence.report(PresenceReport {
+                visible,
+                focused,
+                idle_secs,
+                conversation_ids,
+                talking,
+            });
+        }
     }
 }
 

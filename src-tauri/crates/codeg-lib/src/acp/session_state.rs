@@ -825,6 +825,26 @@ pub struct SessionState {
     /// `idle_sweep::WarmPolicy`. `None` for a connection nobody looked at: a
     /// speculative pre-connect, a delegation child, an automation run.
     pub last_viewed_at: Option<DateTime<Utc>>,
+    /// When a client (phone, web, or desktop) last explicitly interacted with
+    /// this session (prompt, steering note, permission/question/plan answer,
+    /// WS attach, mode/config switch, or active focus). Distinct from
+    /// `last_viewed_at` (which periodic desktop keepalives bump): holds the
+    /// session warm for `WarmPolicy::client_warm_timeout` (30 min by default)
+    /// even when the client (such as a phone) never sends keepalives.
+    /// Backend-internal.
+    pub last_client_interaction_at: Option<DateTime<Utc>>,
+    /// Expiry bound for an active Claude `ScheduleWakeup` timer (scheduled
+    /// delay plus a small grace window), paired with the tool-call id that
+    /// armed it so a failed update clears it. Backend-internal.
+    pub scheduled_wakeup_until: Option<DateTime<Utc>>,
+    pub scheduled_wakeup_call_id: Option<String>,
+    /// Active Claude `CronCreate` jobs (keyed by parsed job id, or fallback
+    /// `tool_call_id`) mapped to their bounded expiry (72 h recurring, 24 h
+    /// one-shot). Removed on `CronDelete` or session switch. Backend-internal.
+    pub scheduled_crons: BTreeMap<String, DateTime<Utc>>,
+    /// Entries in `scheduled_crons` whose key fell back to `tool_call_id`
+    /// because the `CronCreate` output did not expose a parseable job id.
+    pub scheduled_cron_fallbacks: BTreeSet<String>,
     /// No client owns this connection right now: its surface let go of it
     /// (`ConnectionManager::release`) or it was opened speculatively
     /// (`ConnectionManager::preconnect`). Viewer discovery skips it, so the
@@ -1426,6 +1446,11 @@ impl SessionState {
             event_seq: 0,
             last_activity_at: Utc::now(),
             last_viewed_at: None,
+            last_client_interaction_at: None,
+            scheduled_wakeup_until: None,
+            scheduled_wakeup_call_id: None,
+            scheduled_crons: BTreeMap::new(),
+            scheduled_cron_fallbacks: BTreeSet::new(),
             parked: false,
             speculative: false,
             keeps_transcript: true,
@@ -1791,6 +1816,12 @@ impl SessionState {
                     // Remote Control belongs to the session left behind, whose
                     // CLI goes when codeg closes it after the fork.
                     self.remote_control = None;
+                    // In-CLI scheduled wakeups and session crons belong to the
+                    // session left behind as well.
+                    self.scheduled_wakeup_until = None;
+                    self.scheduled_wakeup_call_id = None;
+                    self.scheduled_crons.clear();
+                    self.scheduled_cron_fallbacks.clear();
                 }
                 self.external_id = Some(session_id.clone());
                 self.status = ConnectionStatus::Connected;
@@ -2034,6 +2065,7 @@ impl SessionState {
                     meta.as_ref(),
                     images.as_deref(),
                 );
+                self.record_scheduled_work_from_tool_call(tool_call_id);
                 // Anchor the tool call in `live_message.content` so snapshot
                 // reload preserves position relative to surrounding text /
                 // thinking blocks. Idempotent by id: a second ToolCall (or a
@@ -2067,6 +2099,7 @@ impl SessionState {
                     meta.as_ref(),
                     images.as_deref(),
                 );
+                self.record_scheduled_work_from_tool_call(tool_call_id);
                 // Defensive: if a ToolCallUpdate arrives before its initial
                 // ToolCall (unusual ordering / replay), ensure the ref block
                 // still gets anchored. Idempotent so the normal-flow case is
@@ -2746,6 +2779,87 @@ impl SessionState {
             }
         }
         self.last_activity_at = Utc::now();
+    }
+
+    /// Whether this connection has an active Claude `ScheduleWakeup` timer or
+    /// `CronCreate` job that lives in the agent CLI and would be lost if the
+    /// connection were reaped between fires.
+    pub fn has_scheduled_work(&self, now: DateTime<Utc>) -> bool {
+        self.scheduled_wakeup_until
+            .is_some_and(|until| now < until)
+            || self.scheduled_crons.values().any(|until| now < *until)
+    }
+
+    fn record_scheduled_work_from_tool_call(&mut self, tool_call_id: &str) {
+        let Some(tc) = self.active_tool_calls.get(tool_call_id) else {
+            return;
+        };
+        let Some(kind) = claude_scheduled_tool_kind(tc) else {
+            return;
+        };
+        let now = Utc::now();
+        match kind {
+            ScheduledToolKind::ScheduleWakeup => {
+                if tc.status == ToolCallStatus::Failed {
+                    if self.scheduled_wakeup_call_id.as_deref() == Some(tool_call_id) {
+                        self.scheduled_wakeup_until = None;
+                        self.scheduled_wakeup_call_id = None;
+                    }
+                    return;
+                }
+                const DEFAULT_WAKEUP_DELAY_SECS: i64 = 3600;
+                const MAX_WAKEUP_DELAY_SECS: i64 = 24 * 3600;
+                const WAKEUP_GRACE_SECS: i64 = 120;
+                let delay_secs = extract_wakeup_delay_secs(tc.input.as_ref())
+                    .unwrap_or(DEFAULT_WAKEUP_DELAY_SECS)
+                    .clamp(1, MAX_WAKEUP_DELAY_SECS);
+                let until = now + chrono::Duration::seconds(delay_secs + WAKEUP_GRACE_SECS);
+                self.scheduled_wakeup_until = Some(until);
+                self.scheduled_wakeup_call_id = Some(tool_call_id.to_string());
+            }
+            ScheduledToolKind::CronCreate => {
+                if tc.status == ToolCallStatus::Failed {
+                    self.scheduled_crons.remove(tool_call_id);
+                    self.scheduled_cron_fallbacks.remove(tool_call_id);
+                    return;
+                }
+                let recurring = tc
+                    .input
+                    .as_ref()
+                    .and_then(|v| v.get("recurring"))
+                    .and_then(|v| v.as_bool());
+                let ttl_secs = if recurring == Some(false) {
+                    24 * 3600
+                } else {
+                    72 * 3600
+                };
+                let until = now + chrono::Duration::seconds(ttl_secs);
+                if let Some(job_id) = extract_cron_job_id_from_call(tc) {
+                    self.scheduled_crons.remove(tool_call_id);
+                    self.scheduled_cron_fallbacks.remove(tool_call_id);
+                    self.scheduled_crons.insert(job_id, until);
+                } else {
+                    self.scheduled_crons.insert(tool_call_id.to_string(), until);
+                    self.scheduled_cron_fallbacks
+                        .insert(tool_call_id.to_string());
+                }
+            }
+            ScheduledToolKind::CronDelete => {
+                if tc.status != ToolCallStatus::Completed {
+                    return;
+                }
+                let target_id = extract_cron_id_from_value(tc.input.as_ref());
+                if let Some(id) = target_id {
+                    self.scheduled_cron_fallbacks.remove(&id);
+                    if self.scheduled_crons.remove(&id).is_some() {
+                        return;
+                    }
+                }
+                if let Some(fallback) = self.scheduled_cron_fallbacks.pop_first() {
+                    self.scheduled_crons.remove(&fallback);
+                }
+            }
+        }
     }
 
     /// Whether this connection has launched background work (async sub-agent /
@@ -3469,6 +3583,7 @@ impl SessionState {
             background_outstanding_tasks: self.background_outstanding_tasks.clone(),
             awaiting_background: self.awaiting_background
                 && self.status == ConnectionStatus::Prompting,
+            has_scheduled_work: self.has_scheduled_work(Utc::now()),
             feedback_tool_available: self.feedback_tool_available,
             native_steering_available: self.native_steering_available,
             modes: self.modes.clone(),
@@ -3652,6 +3767,105 @@ fn is_marker_call(meta: Option<&serde_json::Value>) -> bool {
         || meta.get("codeg.systemNote").is_some()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScheduledToolKind {
+    ScheduleWakeup,
+    CronCreate,
+    CronDelete,
+}
+
+fn claude_scheduled_tool_kind(tc: &ToolCallState) -> Option<ScheduledToolKind> {
+    let meta_name = tc
+        .meta
+        .as_ref()
+        .and_then(|m| m.get("claudeCode"))
+        .and_then(|cc| cc.get("toolName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim);
+    let label = tc.label.trim();
+    let name = meta_name.filter(|s| !s.is_empty()).unwrap_or(label);
+    if name.eq_ignore_ascii_case("ScheduleWakeup") || label.starts_with("ScheduleWakeup") {
+        Some(ScheduledToolKind::ScheduleWakeup)
+    } else if name.eq_ignore_ascii_case("CronCreate") || label.starts_with("CronCreate") {
+        Some(ScheduledToolKind::CronCreate)
+    } else if name.eq_ignore_ascii_case("CronDelete") || label.starts_with("CronDelete") {
+        Some(ScheduledToolKind::CronDelete)
+    } else {
+        None
+    }
+}
+
+fn extract_wakeup_delay_secs(input: Option<&serde_json::Value>) -> Option<i64> {
+    let obj = input?.as_object()?;
+    let val = obj
+        .get("delaySeconds")
+        .or_else(|| obj.get("delay_seconds"))?;
+    if let Some(i) = val.as_i64() {
+        Some(i)
+    } else if let Some(u) = val.as_u64() {
+        i64::try_from(u).ok()
+    } else {
+        val.as_f64()
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .map(|f| f.ceil() as i64)
+    }
+}
+
+fn extract_cron_id_from_value(value: Option<&serde_json::Value>) -> Option<String> {
+    let obj = value?.as_object()?;
+    for key in ["id", "job_id", "jobId"] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_cron_id_from_text(text: &str) -> Option<String> {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(text) {
+        if let Some(id) = extract_cron_id_from_value(Some(&json)) {
+            return Some(id);
+        }
+    }
+    for marker in ["job_id:", "jobId:", "id:"] {
+        if let Some(idx) = text.find(marker) {
+            let rest = text[idx + marker.len()..].trim_start();
+            let token: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
+fn extract_cron_job_id_from_call(tc: &ToolCallState) -> Option<String> {
+    if let Some(output) = &tc.output {
+        match output {
+            ToolCallOutput::Json { value } => {
+                if let Some(id) = extract_cron_id_from_value(Some(value)) {
+                    return Some(id);
+                }
+            }
+            ToolCallOutput::Text { content } => {
+                if let Some(id) = extract_cron_id_from_text(content) {
+                    return Some(id);
+                }
+            }
+            ToolCallOutput::Error { .. } => {}
+        }
+    }
+    tc.content
+        .as_deref()
+        .and_then(extract_cron_id_from_text)
+}
+
 /// `to_snapshot()` 的输出——前端可消费的 wire shape。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveSessionSnapshot {
@@ -3731,6 +3945,11 @@ pub struct LiveSessionSnapshot {
     /// payloads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_background: bool,
+    /// Whether the session has an active Claude `ScheduleWakeup` timer or
+    /// `CronCreate` job living in the agent CLI (see
+    /// `SessionState::has_scheduled_work`). Omitted when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_scheduled_work: bool,
     /// Whether this agent has the `check_user_feedback` tool (see
     /// `SessionState.feedback_tool_available`). `#[serde(default)]` so older
     /// payloads deserialize to `false`; the frontend gates the feedback bar on
@@ -8421,5 +8640,107 @@ mod tests {
             s.record_prompt_suggestion_report(6, SuggestionAction::Accepted),
             [ACCEPTED_COUNTER_KEY]
         );
+    }
+
+    #[test]
+    fn schedule_wakeup_and_cron_create_count_as_scheduled_work() {
+        let mut s = fresh_state();
+        let now = Utc::now();
+        assert!(!s.has_scheduled_work(now));
+
+        // ScheduleWakeup with 300 s delay arms scheduled work until delay + grace.
+        s.apply_event(&AcpEvent::ToolCall {
+            tool_call_id: "tc-wakeup".into(),
+            title: "ScheduleWakeup".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            content: None,
+            raw_input: Some(r#"{"delaySeconds":300,"reason":"poll deploy"}"#.into()),
+            raw_output: None,
+            locations: None,
+            meta: Some(serde_json::json!({ "claudeCode": { "toolName": "ScheduleWakeup" } })),
+            images: None,
+        });
+        assert!(s.has_scheduled_work(Utc::now()));
+        assert!(s.to_snapshot().has_scheduled_work);
+        assert!(
+            !s.has_scheduled_work(Utc::now() + chrono::Duration::seconds(500)),
+            "wakeup must expire after delay + grace"
+        );
+
+        // A failed update clears the armed wakeup.
+        s.apply_event(&AcpEvent::ToolCallUpdate {
+            tool_call_id: "tc-wakeup".into(),
+            title: None,
+            status: Some("failed".into()),
+            content: None,
+            raw_input: None,
+            raw_output: None,
+            locations: None,
+            meta: None,
+            images: None,
+        });
+        assert!(!s.has_scheduled_work(Utc::now()));
+
+        // CronCreate arms a cron job and CronDelete clears it by job id.
+        s.apply_event(&AcpEvent::ToolCall {
+            tool_call_id: "tc-cron-1".into(),
+            title: "CronCreate".into(),
+            kind: "other".into(),
+            status: "in_progress".into(),
+            content: None,
+            raw_input: Some(r#"{"cron":"*/5 * * * *","recurring":true}"#.into()),
+            raw_output: None,
+            locations: None,
+            meta: Some(serde_json::json!({ "claudeCode": { "toolName": "CronCreate" } })),
+            images: None,
+        });
+        assert!(s.has_scheduled_work(Utc::now()));
+        s.apply_event(&AcpEvent::ToolCallUpdate {
+            tool_call_id: "tc-cron-1".into(),
+            title: None,
+            status: Some("completed".into()),
+            content: None,
+            raw_input: None,
+            raw_output: Some(r#"{"id":"abc12345"}"#.into()),
+            locations: None,
+            meta: None,
+            images: None,
+        });
+        assert!(s.scheduled_crons.contains_key("abc12345"));
+        assert!(!s.scheduled_crons.contains_key("tc-cron-1"));
+
+        s.apply_event(&AcpEvent::ToolCall {
+            tool_call_id: "tc-del-1".into(),
+            title: "CronDelete".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            content: None,
+            raw_input: Some(r#"{"id":"abc12345"}"#.into()),
+            raw_output: None,
+            locations: None,
+            meta: Some(serde_json::json!({ "claudeCode": { "toolName": "CronDelete" } })),
+            images: None,
+        });
+        assert!(!s.has_scheduled_work(Utc::now()));
+
+        // Session change clears any remaining scheduled work.
+        s.apply_event(&AcpEvent::ToolCall {
+            tool_call_id: "tc-cron-2".into(),
+            title: "CronCreate".into(),
+            kind: "other".into(),
+            status: "completed".into(),
+            content: Some("Scheduled recurring job (id: deadbeef)".into()),
+            raw_input: None,
+            raw_output: None,
+            locations: None,
+            meta: Some(serde_json::json!({ "claudeCode": { "toolName": "CronCreate" } })),
+            images: None,
+        });
+        assert!(s.has_scheduled_work(Utc::now()));
+        s.apply_event(&AcpEvent::SessionStarted {
+            session_id: "new-forked-session".into(),
+        });
+        assert!(!s.has_scheduled_work(Utc::now()));
     }
 }

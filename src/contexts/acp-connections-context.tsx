@@ -20,7 +20,7 @@ import {
   type ReactNode,
 } from "react"
 import { useTranslations } from "next-intl"
-import { subscribe, getEventStream } from "@/lib/platform"
+import { subscribe, getEventStream, isLocalDesktop } from "@/lib/platform"
 import type {
   AttachHandlers,
   EventStreamSubscription,
@@ -712,6 +712,16 @@ export interface ConnectionState {
    * when the parent goes.
    */
   delegatedChildren: string[]
+  /**
+   * Whether the session has an active Claude `ScheduleWakeup` timer or
+   * `CronCreate` job living in the agent CLI (mirrored from the snapshot and
+   * updated live on tool calls). Exempts the connection from idle sweeps and
+   * keepalive caps so scheduled wakeups/crons fire on time.
+   */
+  hasScheduledWork: boolean
+  /** Local expiry bookkeeping for `ScheduleWakeup` / `CronCreate` calls seen
+   *  live; `null` when none have been observed (allocates nothing). */
+  scheduledWork?: ScheduledWorkState | null
   /**
    * Tool-call context observed OUT-OF-TURN (status !== "prompting"), kept
    * ONLY so a background permission request can still render its command/
@@ -2365,6 +2375,232 @@ function applyStreamingAction(
   }
 }
 
+/** Live-surface key for hidden parked tab sets — held against the frontend
+ *  idle sweep, NOT treated as on-screen by the local-desktop keepalive cap. */
+const PARKED_VIEWS_SURFACE = "parked-space-views"
+
+interface ScheduledWorkState {
+  wakeupUntilMs: number | null
+  wakeupCallId: string | null
+  crons: ReadonlyMap<string, number>
+  cronFallbacks: ReadonlySet<string>
+}
+
+const DEFAULT_WAKEUP_DELAY_SECS = 3600
+const MAX_WAKEUP_DELAY_SECS = 24 * 3600
+const WAKEUP_GRACE_SECS = 120
+const CRON_RECURRING_TTL_MS = 72 * 3600 * 1000
+const CRON_ONESHOT_TTL_MS = 24 * 3600 * 1000
+
+function classifyClaudeScheduledTool(
+  title: string | null | undefined,
+  meta: Record<string, unknown> | null | undefined
+): "ScheduleWakeup" | "CronCreate" | "CronDelete" | null {
+  const metaName = extractClaudeCodeToolName(meta)
+  const label = (title ?? "").trim()
+  const name = metaName ?? label
+  const lower = name.toLowerCase()
+  if (lower === "schedulewakeup" || label.startsWith("ScheduleWakeup")) {
+    return "ScheduleWakeup"
+  }
+  if (lower === "croncreate" || label.startsWith("CronCreate")) {
+    return "CronCreate"
+  }
+  if (lower === "crondelete" || label.startsWith("CronDelete")) {
+    return "CronDelete"
+  }
+  return null
+}
+
+function tryParseJsonObject(
+  raw: string | null | undefined
+): Record<string, unknown> | null {
+  if (!raw) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    // partial or non-JSON text
+  }
+  return null
+}
+
+function extractCronJobIdFromText(
+  text: string | null | undefined
+): string | null {
+  if (!text) return null
+  const obj = tryParseJsonObject(text)
+  if (obj) {
+    for (const key of ["id", "job_id", "jobId"]) {
+      const val = obj[key]
+      if (typeof val === "string" && val.trim().length > 0) return val.trim()
+    }
+  }
+  const match = /(?:job_id|jobId|id)\s*:\s*([A-Za-z0-9_-]+)/.exec(text)
+  return match ? match[1] : null
+}
+
+function computeScheduledWorkActive(
+  sw: ScheduledWorkState,
+  now: number
+): boolean {
+  if (sw.wakeupUntilMs !== null && now < sw.wakeupUntilMs) return true
+  for (const until of sw.crons.values()) {
+    if (now < until) return true
+  }
+  return false
+}
+
+function connectionHasLiveScheduledWork(
+  conn: ConnectionState,
+  now = Date.now()
+): boolean {
+  if (conn.scheduledWork) {
+    return computeScheduledWorkActive(conn.scheduledWork, now)
+  }
+  return conn.hasScheduledWork
+}
+
+function isLiveConnectionBusy(
+  conn: ConnectionState,
+  now = Date.now()
+): boolean {
+  return isConnectionBusy({
+    ...conn,
+    hasScheduledWork: connectionHasLiveScheduledWork(conn, now),
+  })
+}
+
+function applyScheduledWorkToolCall(
+  conn: ConnectionState,
+  params: {
+    toolCallId: string
+    title: string | null | undefined
+    status: string | null | undefined
+    rawInput: string | null | undefined
+    rawOutput: string | null | undefined
+    content: string | null | undefined
+    meta: Record<string, unknown> | null | undefined
+  }
+): {
+  hasScheduledWork: boolean
+  scheduledWork: ScheduledWorkState | null
+} | null {
+  const kind = classifyClaudeScheduledTool(params.title, params.meta)
+  if (!kind) return null
+
+  const now = Date.now()
+  const prev: ScheduledWorkState = conn.scheduledWork ?? {
+    wakeupUntilMs: null,
+    wakeupCallId: null,
+    crons: new Map<string, number>(),
+    cronFallbacks: new Set<string>(),
+  }
+  const status = (params.status ?? "").toLowerCase()
+  const isFailed =
+    status === "failed" || status === "error" || status === "cancelled"
+  const isCompleted = status === "completed" || status === "done"
+
+  if (kind === "ScheduleWakeup") {
+    if (isFailed) {
+      if (prev.wakeupCallId !== params.toolCallId) return null
+      const next: ScheduledWorkState = {
+        ...prev,
+        wakeupUntilMs: null,
+        wakeupCallId: null,
+      }
+      const active = computeScheduledWorkActive(next, now)
+      return {
+        hasScheduledWork: active,
+        scheduledWork: active ? next : null,
+      }
+    }
+    const input = tryParseJsonObject(params.rawInput)
+    const rawDelay = input?.delaySeconds ?? input?.delay_seconds
+    const parsedDelay =
+      typeof rawDelay === "number" && Number.isFinite(rawDelay) && rawDelay > 0
+        ? Math.ceil(rawDelay)
+        : DEFAULT_WAKEUP_DELAY_SECS
+    const delaySecs = Math.min(Math.max(parsedDelay, 1), MAX_WAKEUP_DELAY_SECS)
+    const next: ScheduledWorkState = {
+      ...prev,
+      wakeupUntilMs: now + (delaySecs + WAKEUP_GRACE_SECS) * 1000,
+      wakeupCallId: params.toolCallId,
+    }
+    return {
+      hasScheduledWork: computeScheduledWorkActive(next, now),
+      scheduledWork: next,
+    }
+  }
+
+  if (kind === "CronCreate") {
+    const crons = new Map(prev.crons)
+    const fallbacks = new Set(prev.cronFallbacks)
+    if (isFailed) {
+      crons.delete(params.toolCallId)
+      fallbacks.delete(params.toolCallId)
+      const next: ScheduledWorkState = {
+        ...prev,
+        crons,
+        cronFallbacks: fallbacks,
+      }
+      const active = computeScheduledWorkActive(next, now)
+      return {
+        hasScheduledWork: active,
+        scheduledWork: active ? next : null,
+      }
+    }
+    const input = tryParseJsonObject(params.rawInput)
+    const ttlMs =
+      input?.recurring === false ? CRON_ONESHOT_TTL_MS : CRON_RECURRING_TTL_MS
+    const until = now + ttlMs
+    const jobId =
+      extractCronJobIdFromText(params.rawOutput) ??
+      extractCronJobIdFromText(params.content)
+    if (jobId) {
+      crons.delete(params.toolCallId)
+      fallbacks.delete(params.toolCallId)
+      crons.set(jobId, until)
+    } else {
+      crons.set(params.toolCallId, until)
+      fallbacks.add(params.toolCallId)
+    }
+    const next: ScheduledWorkState = {
+      ...prev,
+      crons,
+      cronFallbacks: fallbacks,
+    }
+    return {
+      hasScheduledWork: computeScheduledWorkActive(next, now),
+      scheduledWork: next,
+    }
+  }
+
+  // CronDelete
+  if (!isCompleted) return null
+  const crons = new Map(prev.crons)
+  const fallbacks = new Set(prev.cronFallbacks)
+  const targetId = extractCronJobIdFromText(params.rawInput)
+  if (targetId && crons.has(targetId)) {
+    crons.delete(targetId)
+    fallbacks.delete(targetId)
+  } else {
+    const firstFallback = fallbacks.values().next().value
+    if (firstFallback !== undefined) {
+      fallbacks.delete(firstFallback)
+      crons.delete(firstFallback)
+    }
+  }
+  const next: ScheduledWorkState = { ...prev, crons, cronFallbacks: fallbacks }
+  const active = computeScheduledWorkActive(next, now)
+  return {
+    hasScheduledWork: active,
+    scheduledWork: active ? next : null,
+  }
+}
+
 /** Newest out-of-turn tool-call contexts kept per connection (see
  *  `ConnectionState.outOfTurnToolCalls`). Permission enrichment only ever
  *  needs the last few. */
@@ -2575,6 +2811,8 @@ function connectionsReducer(
         nativeSteering: false,
         backgroundTasks: EMPTY_BACKGROUND_TASKS,
         delegatedChildren: EMPTY_DELEGATED_CHILDREN,
+        hasScheduledWork: false,
+        scheduledWork: null,
         outOfTurnToolCalls: null,
         hasPrompted: false,
         cancelledTurn: null,
@@ -2648,6 +2886,8 @@ function connectionsReducer(
         nativeSteering: false,
         backgroundTasks: EMPTY_BACKGROUND_TASKS,
         delegatedChildren: EMPTY_DELEGATED_CHILDREN,
+        hasScheduledWork: false,
+        scheduledWork: null,
         outOfTurnToolCalls: null,
         hasPrompted: false,
         cancelledTurn: null,
@@ -2913,6 +3153,14 @@ function connectionsReducer(
         // Current state too, and the only way a client that attaches while a
         // delegation runs learns of it: the running frame is one-shot.
         delegatedChildren: action.patch.delegatedChildren,
+        hasScheduledWork:
+          action.patch.hasScheduledWork === undefined
+            ? current.hasScheduledWork
+            : action.patch.hasScheduledWork,
+        scheduledWork:
+          action.patch.hasScheduledWork === false
+            ? null
+            : (current.scheduledWork ?? null),
         sessionFailures: mergedSessionFailures,
         toolApprovals: mergedToolApprovals,
         asyncTasks: mergedAsyncTasks,
@@ -3194,9 +3442,19 @@ function connectionsReducer(
           raw_input: action.raw_input,
           meta,
         }
+        const scheduledPatch = applyScheduledWorkToolCall(conn, {
+          toolCallId: action.tool_call_id,
+          title: action.title,
+          status: action.status,
+          rawInput: action.raw_input,
+          rawOutput: action.raw_output,
+          content: action.content,
+          meta,
+        })
         const next = new Map(state)
         next.set(action.contextKey, {
           ...conn,
+          ...(scheduledPatch ?? {}),
           outOfTurnToolCalls: recordOutOfTurnToolCall(
             conn.outOfTurnToolCalls,
             info
@@ -3271,9 +3529,23 @@ function connectionsReducer(
       }
       const nextLiveMessage = { ...prev, content: newContent }
       const nextInfo = findLiveToolCallInfo(newContent, action.tool_call_id)
+      const scheduledPatch = applyScheduledWorkToolCall(conn, {
+        toolCallId: action.tool_call_id,
+        title: nextInfo?.title ?? action.title,
+        status: nextInfo?.status ?? action.status,
+        rawInput: nextInfo?.raw_input ?? action.raw_input,
+        rawOutput:
+          action.raw_output ??
+          (nextInfo && nextInfo.raw_output_chunks.length > 0
+            ? nextInfo.raw_output_chunks.join("")
+            : null),
+        content: nextInfo?.content ?? action.content,
+        meta: nextInfo?.meta ?? meta,
+      })
       const next = new Map(state)
       next.set(action.contextKey, {
         ...conn,
+        ...(scheduledPatch ?? {}),
         liveMessage: nextLiveMessage,
         pendingPermission: mergePendingPermissionWithLiveInfo(
           conn.pendingPermission,
@@ -3303,9 +3575,19 @@ function connectionsReducer(
           raw_input: action.raw_input ?? existing?.raw_input ?? null,
           meta: action.meta ?? existing?.meta ?? null,
         }
+        const scheduledPatch = applyScheduledWorkToolCall(conn, {
+          toolCallId: action.tool_call_id,
+          title: merged.title,
+          status: action.status,
+          rawInput: merged.raw_input,
+          rawOutput: action.raw_output,
+          content: action.content,
+          meta: merged.meta,
+        })
         const next = new Map(state)
         next.set(action.contextKey, {
           ...conn,
+          ...(scheduledPatch ?? {}),
           outOfTurnToolCalls: recordOutOfTurnToolCall(
             conn.outOfTurnToolCalls,
             merged
@@ -3364,9 +3646,23 @@ function connectionsReducer(
 
       const nextLiveMessage = { ...prev, content: newContent }
       const nextInfo = findLiveToolCallInfo(newContent, action.tool_call_id)
+      const scheduledPatch = applyScheduledWorkToolCall(conn, {
+        toolCallId: action.tool_call_id,
+        title: nextInfo?.title ?? action.title,
+        status: nextInfo?.status ?? action.status,
+        rawInput: nextInfo?.raw_input ?? action.raw_input,
+        rawOutput:
+          action.raw_output ??
+          (nextInfo && nextInfo.raw_output_chunks.length > 0
+            ? nextInfo.raw_output_chunks.join("")
+            : null),
+        content: nextInfo?.content ?? action.content,
+        meta: nextInfo?.meta ?? action.meta,
+      })
       const next = new Map(state)
       next.set(action.contextKey, {
         ...conn,
+        ...(scheduledPatch ?? {}),
         liveMessage: nextLiveMessage,
         pendingPermission: mergePendingPermissionWithLiveInfo(
           conn.pendingPermission,
@@ -3643,6 +3939,8 @@ function connectionsReducer(
         // And Remote Control: codeg closes the session a fork leaves, and its
         // CLI with it.
         remoteControl: forked ? null : conn.remoteControl,
+        hasScheduledWork: forked ? false : conn.hasScheduledWork,
+        scheduledWork: forked ? null : (conn.scheduledWork ?? null),
       })
       return next
     }
@@ -5017,6 +5315,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // CONNECTION_IDLE_TIMEOUT_MS while the card is still on screen. Keyed by
   // source so two registrars never clobber each other's set.
   const extraLiveKeysRef = useRef(new Map<string, Set<string>>())
+
+  /** Whether `contextKey` is registered on a visible (non-parked) live surface
+   *  such as a visible canvas card, Quick Ask window, split/tiled pane, voice
+   *  overlay, or open ask drawer. */
+  const isOnScreenLiveSurfaceKey = useCallback(
+    (contextKey: string): boolean => {
+      for (const [source, keys] of extraLiveKeysRef.current) {
+        if (source === PARKED_VIEWS_SURFACE) continue
+        if (keys.has(contextKey)) return true
+      }
+      return false
+    },
+    []
+  )
 
   /** Every contextKey a visible surface is currently holding open. */
   const heldOpenKeys = useCallback((): Set<string> => {
@@ -8524,25 +8836,31 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         windowIdleSince ??= Date.now()
       } else {
         const wasLongIdle =
+          isLocalDesktop() &&
           windowIdleSince !== null &&
           Date.now() - windowIdleSince >= IDLE_WINDOW_KEEPALIVE_MS
         windowIdleSince = null
-        // When returning to a window that was idle long enough for the
-        // backend to reclaim its idle active tab, reconcile immediately so
-        // status reflects reality before the next 30s tick.
+        // When returning to a local desktop window that was idle long enough
+        // for the backend to reclaim idle on-screen surfaces, reconcile them
+        // immediately so status reflects reality before the next 30s tick.
         if (wasLongIdle) {
           const activeKey = storeRef.current.activeKey
-          const conn = activeKey
-            ? storeRef.current.connections.get(activeKey)
-            : undefined
-          if (
-            activeKey &&
-            conn &&
-            !conn.isDelegationChild &&
-            conn.status !== "disconnected" &&
-            conn.status !== "error"
-          ) {
-            probeConnection(activeKey, conn.connectionId, true)
+          const reconcileKeys = new Set<string>()
+          if (activeKey) reconcileKeys.add(activeKey)
+          for (const [source, keys] of extraLiveKeysRef.current) {
+            if (source === PARKED_VIEWS_SURFACE) continue
+            for (const key of keys) reconcileKeys.add(key)
+          }
+          for (const key of reconcileKeys) {
+            const conn = storeRef.current.connections.get(key)
+            if (
+              conn &&
+              !conn.isDelegationChild &&
+              conn.status !== "disconnected" &&
+              conn.status !== "error"
+            ) {
+              probeConnection(key, conn.connectionId, key === activeKey)
+            }
           }
         }
       }
@@ -8557,7 +8875,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         connectionId: string
         viewed: boolean
       }[] = []
+      // Only local desktop windows (potentially running on laptop battery)
+      // apply idle keepalive caps. Remote desktop windows and web browsers
+      // connected to a headless server box do not cap keepalives.
+      const applyIdleKeepaliveCaps = isLocalDesktop()
       const windowIdleTooLong =
+        applyIdleKeepaliveCaps &&
         windowIdleSince !== null &&
         now - windowIdleSince >= IDLE_WINDOW_KEEPALIVE_MS
       const consider = (contextKey: string) => {
@@ -8571,6 +8894,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // that lifecycle.
         if (conn.isDelegationChild) return
         const isActiveTab = contextKey === currentActiveKey
+        const isOnScreen = isActiveTab || isOnScreenLiveSurfaceKey(contextKey)
         const hasPendingPrompt =
           conn.pendingPermission != null ||
           conn.pendingQuestion != null ||
@@ -8578,19 +8902,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           conn.pendingPlanApproval != null
         const mustKeepAlive =
           conn.status !== "connected" ||
-          isConnectionBusy(conn) ||
+          isLiveConnectionBusy(conn, now) ||
           hasPendingPrompt
-        if (!mustKeepAlive) {
-          if (isActiveTab) {
-            // Stop pinning an idle active tab once the whole window has been
-            // unfocused/hidden past IDLE_WINDOW_KEEPALIVE_MS; WarmPolicy
-            // still holds it warm for 20 min before reclaiming idle agents
-            // and their MCP children.
+        if (applyIdleKeepaliveCaps && !mustKeepAlive) {
+          if (isOnScreen) {
+            // Active tab, split/tiled visible tabs, visible canvas tiles,
+            // Quick Ask, voice, and open ask drawer all count as on-screen:
+            // keep alive while the window is active, and pause only once the
+            // whole window has been unfocused/hidden past
+            // IDLE_WINDOW_KEEPALIVE_MS (backend WarmPolicy + 30-min
+            // client-warm still hold recently touched sessions warm).
             if (windowIdleTooLong) return
           } else {
             // Stop pinning untouched idle background open tabs forever so
-            // backend WarmPolicy (3 most recent tabs for 20 min) and
-            // idle_sweep can reclaim idle agents and MCP helpers.
+            // backend WarmPolicy (3 most recent tabs for 20 min, plus 30-min
+            // client-warm) and idle_sweep can reclaim idle agents and MCP
+            // helpers on battery.
             let lastActive = lastActivityRef.current.get(contextKey)
             if (lastActive === undefined) {
               lastActive = now
@@ -8619,7 +8946,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       stopWindowIdle()
       clearInterval(timer)
     }
-  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
+  }, [
+    heldOpenKeys,
+    isConnectionLiveOnBackend,
+    isOnScreenLiveSurfaceKey,
+    markConnectionGone,
+  ])
 
   // ── Idle sweep timer ──
   // Complements the backend keepalive: this sweep targets connections
@@ -8661,7 +8993,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // preview releases use, so the busy owner a closed tab left behind
         // becomes reclaimable here once its work settles: the watcher's
         // `outstanding: 0` or the task's terminal frame re-arms this sweep.
-        if (isConnectionBusy(conn)) continue
+        if (isLiveConnectionBusy(conn, now)) continue
         const lastActive = lastActivityRef.current.get(contextKey) ?? 0
         if (now - lastActive > CONNECTION_IDLE_TIMEOUT_MS) {
           toDisconnect.push({
@@ -8739,7 +9071,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // page (the i18n boot gate swaps it out while a new locale loads).
           // A busy owner is left to the backend sweep, which spares it until
           // its work settles — the same rule as a closed tab.
-          if (conn && isConnectionBusy(conn)) busy = true
+          if (conn && isLiveConnectionBusy(conn)) busy = true
         }
         if (owned && !busy) acpDisconnect(connectionId, true).catch(() => {})
       }
@@ -9703,7 +10035,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // Owners only: a viewer's disconnect just detaches (it never
       // acpDisconnects), and leaving one attached would leak its subscription
       // — the idle sweep skips viewers.
-      if (conn && !conn.isViewer && isConnectionBusy(conn)) return
+      if (conn && !conn.isViewer && isLiveConnectionBusy(conn)) return
       await release(contextKey)
     },
     [release]

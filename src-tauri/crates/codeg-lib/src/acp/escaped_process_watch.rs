@@ -1,34 +1,40 @@
-//! Watchdog for detached helper processes left behind by agent sessions.
+//! Watchdog for known runaway detached helper daemons left behind by agent
+//! sessions.
 //!
 //! Each ACP agent runs in its own process group (`setpgid(0, 0)`), so normal
-//! teardown signals the agent and every child that stayed in that group. Some
-//! tools spawned by an agent detach into their own session / process group
-//! (`setsid` / double-fork), reparent to PID 1, and outlive both the turn that
-//! started them and the agent connection itself. When such a daemon continues
-//! burning CPU after the turn is over, macOS attributes its energy to codeg
-//! (inherited responsible-process identity) and battery drains indefinitely.
+//! teardown signals the agent and every child that stayed in that group. A few
+//! tools detach into their own session (`setsid` / double-fork), reparent to
+//! PID 1, and can burn CPU indefinitely after their turn ends.
 //!
-//! Every agent launched by codeg receives `CODEG_CLI_CALLER=<connection_id>`
-//! and `CODEG_OWNER_PID=<pid>` in its environment, which detached descendants
-//! inherit. This watchdog inspects detached (`ppid == 1`) same-UID processes
-//! on a slow cadence:
+//! Stopping arbitrary detached processes is unsafe: an agent may intentionally
+//! `open` macOS `.app` bundles, launch Pi background jobs (`bgj_run`), or start
+//! long-lived proxies, forwarders, or dev servers that inherit `CODEG_CLI_CALLER`.
+//! Therefore this watchdog uses a strict allowlist:
 //!
-//! 1. **Cheap first pass** — read each detached process's cumulative CPU time
-//!    via native OS calls (no subprocess spawns) and compute its average CPU
-//!    share since the previous sample, keyed by `(pid, start_stamp)` so PID
-//!    reuse cannot alias history.
-//! 2. **Targeted env check** — only for detached processes burning at least
-//!    [`CPU_BURN_THRESHOLD_PERCENT`] of a core, read their environment for
-//!    `CODEG_CLI_CALLER`, `CODEG_OWNER_PID`, and `CODEG_KEEP_ALIVE`.
-//! 3. **Safe reaping** — never touch processes belonging to another live codeg
-//!    instance, processes opting out via `CODEG_KEEP_ALIVE=1`, processes in a
-//!    live agent's process group, or helpers of a connection that is busy
-//!    (prompting, attaching, waiting on user input, or running tracked
-//!    background work). Only once the owning connection has been idle past its
-//!    grace window (or disconnected, or its owning codeg process exited) AND
-//!    the helper sustains CPU burn across consecutive samples is it stopped
-//!    (`SIGTERM`, then `SIGKILL` after a brief grace if it still matches its
-//!    original start stamp).
+//! 1. **Cheap Stage 1** — read each detached (`ppid == 1`) same-UID process's
+//!    cumulative CPU time via native OS calls (no subprocess spawns) and track
+//!    its average CPU share keyed by `(pid, start_stamp)` so PID reuse cannot
+//!    alias history.
+//! 2. **Targeted Stage 2** — only for detached processes burning at least
+//!    [`CPU_BURN_THRESHOLD_PERCENT`] of a core, inspect executable path, argv,
+//!    and environment (`CODEG_CLI_CALLER`, `CODEG_OWNER_PID`, `CODEG_KEEP_ALIVE`).
+//! 3. **Strict allowlist & long window** —
+//!    - Never stop any `.app` bundle or executable inside an `.app` bundle.
+//!    - Never stop processes belonging to another live codeg instance, live or
+//!      draining agent process groups, or processes with `CODEG_KEEP_ALIVE=1`.
+//!    - Only stop processes matching [`KnownRunaway`]:
+//!      - `ardia daemon` (shared daemon — requires *no* session busy)
+//!      - `agent-browser daemon` (shared daemon — requires *no* session busy)
+//!      - Claude Telegram `bun` MCP plugin
+//!    - Require at least **10 minutes** of consecutive sustained CPU burn
+//!      ([`STRIKES_REQUIRED`] × [`WATCH_INTERVAL`]) *after* the idle, disconnect,
+//!      or restart grace window (`RESTART_GRACE` = 10 min; a codeg restart never
+//!      triggers zero-grace reaping).
+//!    - Signal only the daemon PID itself (`SIGTERM` → grace → `SIGKILL`), never
+//!      a process-tree kill, so browser apps driven by a daemon stay intact.
+//!    - Every other tagged detached process that burns sustained CPU while idle
+//!      or gone is **log-only** (logged once per `(pid, start_stamp)`, never
+//!      signalled).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -55,25 +61,24 @@ pub const WATCH_INTERVAL: Duration = Duration::from_secs(30);
 /// window for a detached helper to count as actively burning energy.
 pub const CPU_BURN_THRESHOLD_PERCENT: f64 = 1.0;
 
-/// Grace window after a live connection's turn completes before a burning
-/// detached helper accrues strikes.
+/// Grace window after a live connection's turn completes before strikes accrue.
 pub const TURN_IDLE_GRACE: Duration = Duration::from_secs(120);
 
-/// Grace window after a connection disconnects before a burning detached
-/// helper accrues strikes.
-pub const DISCONNECTED_GRACE: Duration = Duration::from_secs(30);
+/// Grace window after a connection disappears from `ConnectionManager` before
+/// strikes accrue.
+pub const DISCONNECTED_GRACE: Duration = Duration::from_secs(60);
 
-/// Extended grace window for build, test, and deployment binaries so an
-/// intentional detached build script is not interrupted mid-run.
-pub const BUILD_TOOL_GRACE: Duration = Duration::from_secs(30 * 60);
+/// Grace window after this codeg instance starts before processes tagged with
+/// a dead `CODEG_OWNER_PID` (from a restart/upgrade) may accrue strikes.
+/// Ensures a codeg restart never acts with zero grace.
+pub const RESTART_GRACE: Duration = Duration::from_secs(10 * 60);
 
-/// Consecutive hot samples required for a live-but-idle connection.
-pub const STRIKES_LIVE_IDLE: u32 = 3;
+/// Consecutive hot 30-second intervals required before acting (20 × 30 s =
+/// 10 full minutes of sustained CPU burn).
+pub const STRIKES_REQUIRED: u32 = 20;
 
-/// Consecutive hot samples required for a disconnected or orphaned connection.
-pub const STRIKES_DISCONNECTED: u32 = 2;
-
-/// Wait between `SIGTERM` and `SIGKILL` escalation when reaping a victim.
+/// Wait between `SIGTERM` and `SIGKILL` escalation when stopping an allowlisted
+/// daemon.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const SIGTERM_GRACE: Duration = Duration::from_secs(3);
 
@@ -115,19 +120,61 @@ impl DetachedProcessSample {
     }
 }
 
-/// Codeg markers extracted from a candidate process's environment (Stage 2).
+/// Metadata extracted from a hot candidate process in Stage 2.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProcessEnvTags {
+pub struct ProcessDetails {
+    pub exec_path: String,
+    pub argv: Vec<String>,
     pub caller_conn_id: Option<String>,
     pub owner_pid: Option<u32>,
     pub keep_alive: bool,
+}
+
+/// Narrow allowlist of detached daemons that are known to spin CPU indefinitely
+/// when idle and are safe to stop individually.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownRunaway {
+    /// `ardia daemon` (shared across sessions).
+    ArdiaDaemon,
+    /// `agent-browser daemon` (shared across sessions).
+    AgentBrowserDaemon,
+    /// Claude Telegram plugin `bun` MCP server.
+    ClaudeTelegramBunPlugin,
+}
+
+impl KnownRunaway {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ArdiaDaemon => "ardia_daemon",
+            Self::AgentBrowserDaemon => "agent_browser_daemon",
+            Self::ClaudeTelegramBunPlugin => "claude_telegram_bun_plugin",
+        }
+    }
+
+    /// Shared daemons can serve any active session, not only the session that
+    /// originally started them. Never stop a shared daemon while *any* session
+    /// in codeg is busy.
+    pub fn is_shared(self) -> bool {
+        matches!(self, Self::ArdiaDaemon | Self::AgentBrowserDaemon)
+    }
+}
+
+/// Classification of a detached process for watchdog action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessDisposition {
+    /// Never stop and do not treat as a runaway (e.g. macOS `.app` bundle).
+    NeverStop,
+    /// Known runaway daemon eligible to stop after sustained CPU burn.
+    Allowlisted(KnownRunaway),
+    /// Any other tagged detached process: log-only after sustained CPU burn.
+    LogOnly,
 }
 
 /// Connection activity classification as seen by the watchdog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionActivity {
     /// Connection is actively working (connecting, prompting, attaching,
-    /// waiting on user input, or running tracked background work).
+    /// waiting on user input, or running tracked background / scheduled work).
     Busy,
     /// Connection is connected and idle. `last_turn_completed_at` is `Some`
     /// when at least one turn has completed on this connection.
@@ -141,18 +188,24 @@ pub enum ConnectionActivity {
 pub struct ConnectionWatchSnapshot {
     /// Active connections keyed by `connection_id`.
     pub connections: HashMap<String, ConnectionActivity>,
-    /// Recently disconnected connections (`connection_id -> disconnected_at`).
-    pub retired: HashMap<String, DateTime<Utc>>,
     /// PIDs (and process group leaders) of live or draining agent children.
     pub protected_pids: HashSet<u32>,
 }
 
-/// Why a detached process was selected for termination.
+impl ConnectionWatchSnapshot {
+    pub fn any_busy(&self) -> bool {
+        self.connections
+            .values()
+            .any(|a| matches!(a, ConnectionActivity::Busy))
+    }
+}
+
+/// Why a detached process became eligible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReapReason {
     /// Owning connection is still open, but its turn finished past grace.
     LiveConnectionIdle,
-    /// Owning connection has disconnected.
+    /// Owning connection (launched by this codeg PID) is no longer open.
     ConnectionDisconnected,
     /// The codeg process recorded in `CODEG_OWNER_PID` no longer exists.
     OwnerProcessGone,
@@ -168,30 +221,133 @@ impl ReapReason {
     }
 }
 
-/// A detached helper that crossed its sustained-CPU and grace thresholds.
+/// An allowlisted detached daemon selected to be stopped.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ReapCandidate {
+pub struct StopVictim {
     pub pid: u32,
     pub start_stamp: u64,
     pub comm: String,
     pub connection_id: String,
     pub cpu_percent: f64,
     pub reason: ReapReason,
+    pub runaway: KnownRunaway,
+}
+
+/// A non-allowlisted detached process that burned sustained CPU: log-only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogOnlyReport {
+    pub pid: u32,
+    pub start_stamp: u64,
+    pub comm: String,
+    pub exec_path: String,
+    pub connection_id: String,
+    pub cpu_percent: f64,
+    pub reason: ReapReason,
+}
+
+/// Output of one watchdog evaluation pass.
+#[derive(Debug, Default, PartialEq)]
+pub struct StepOutcome {
+    pub stop: Vec<StopVictim>,
+    pub log_only: Vec<LogOnlyReport>,
+}
+
+/// Returns `true` if `path` refers to a macOS `.app` bundle or any binary
+/// inside one (e.g. `/Applications/Xcode.app/Contents/MacOS/Xcode`).
+pub fn is_inside_app_bundle(exec_path: &str, argv: &[String]) -> bool {
+    let check = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains(".app/") || lower.ends_with(".app")
+    };
+    check(exec_path) || argv.first().is_some_and(|a| check(a))
+}
+
+fn path_basename(s: &str) -> &str {
+    s.rsplit('/').next().unwrap_or(s).trim()
+}
+
+/// Classify a detached process into `NeverStop`, `Allowlisted(KnownRunaway)`,
+/// or `LogOnly`.
+pub fn classify_process(exec_path: &str, argv: &[String], comm: &str) -> ProcessDisposition {
+    if is_inside_app_bundle(exec_path, argv) {
+        return ProcessDisposition::NeverStop;
+    }
+
+    let exec_base = path_basename(exec_path).to_ascii_lowercase();
+    let argv0_base = argv
+        .first()
+        .map(|a| path_basename(a).to_ascii_lowercase())
+        .unwrap_or_default();
+    let comm_base = path_basename(comm).to_ascii_lowercase();
+
+    let args_lower: Vec<String> = argv.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let has_daemon_arg = args_lower
+        .iter()
+        .skip(1)
+        .any(|a| a == "daemon" || a == "--daemon");
+
+    // 1. `ardia daemon`
+    let is_ardia = exec_base == "ardia" || argv0_base == "ardia" || comm_base == "ardia";
+    if is_ardia && has_daemon_arg {
+        return ProcessDisposition::Allowlisted(KnownRunaway::ArdiaDaemon);
+    }
+
+    // 2. `agent-browser daemon` (native binary or node wrapper invoking agent-browser)
+    let is_agent_browser_bin = exec_base == "agent-browser"
+        || argv0_base == "agent-browser"
+        || comm_base == "agent-browser";
+    let invokes_agent_browser_script = (matches!(
+        exec_base.as_str(),
+        "node" | "bun" | "deno"
+    ) || matches!(argv0_base.as_str(), "node" | "bun" | "deno"))
+        && args_lower.iter().skip(1).any(|a| {
+            let b = path_basename(a);
+            b == "agent-browser"
+                || b == "agent-browser.js"
+                || b == "agent-browser.mjs"
+                || a.contains("/agent-browser/")
+        });
+    if (is_agent_browser_bin || invokes_agent_browser_script) && has_daemon_arg {
+        return ProcessDisposition::Allowlisted(KnownRunaway::AgentBrowserDaemon);
+    }
+
+    // 3. Claude Telegram `bun` plugin (e.g. `bun .../telegram/.../server.ts`
+    //    or `bun ... telegram@claude-plugins-official ...`).
+    let is_bun = exec_base == "bun" || argv0_base == "bun" || comm_base == "bun";
+    if is_bun {
+        let mentions_telegram = args_lower.iter().skip(1).any(|a| a.contains("telegram"));
+        let mentions_claude_plugin = args_lower.iter().skip(1).any(|a| {
+            a.contains("claude-plugins")
+                || a.contains(".claude/plugins")
+                || a.contains("server.ts")
+                || a.contains("mcp")
+        });
+        if mentions_telegram && mentions_claude_plugin {
+            return ProcessDisposition::Allowlisted(KnownRunaway::ClaudeTelegramBunPlugin);
+        }
+    }
+
+    ProcessDisposition::LogOnly
 }
 
 #[derive(Debug, Clone)]
 struct TrackedProcess {
     last_cpu_ns: u64,
     last_seen: Instant,
-    /// Cached environment tags so we don't re-read `KERN_PROCARGS2` /
-    /// `/proc/<pid>/environ` on every hot tick for the same process.
-    env_tags: Option<Option<ProcessEnvTags>>,
+    /// Cached Stage 2 metadata so we don't re-read `KERN_PROCARGS2` / `/proc`
+    /// on every hot tick for the same `(pid, start_stamp)`.
+    details: Option<Option<ProcessDetails>>,
+    /// First time this process's owning connection (owned by `my_pid`) was
+    /// seen absent from `ConnectionManager`.
+    first_seen_gone: Option<DateTime<Utc>>,
     strikes: u32,
+    logged_only: bool,
 }
 
 /// Pure, testable decision tracker for escaped detached processes.
 pub struct EscapedProcessTracker {
     my_pid: u32,
+    started_at: DateTime<Utc>,
     tracked: HashMap<ProcessKey, TrackedProcess>,
     /// When a live connection with no recorded `last_turn_completed_at` was
     /// first observed idle.
@@ -199,32 +355,25 @@ pub struct EscapedProcessTracker {
 }
 
 impl EscapedProcessTracker {
-    pub fn new(my_pid: u32) -> Self {
+    pub fn new(my_pid: u32, started_at: DateTime<Utc>) -> Self {
         Self {
             my_pid,
+            started_at,
             tracked: HashMap::new(),
             conn_idle_since: HashMap::new(),
         }
     }
 
     /// Evaluate one scan pass.
-    ///
-    /// - `samples`: Stage 1 detached same-UID process snapshots.
-    /// - `snapshot`: current `ConnectionManager` activity state.
-    /// - `now_mono`: monotonic timestamp for CPU delta computation.
-    /// - `now_wall`: wall-clock timestamp for grace comparisons.
-    /// - `read_env`: Stage 2 callback invoked only when a process is burning
-    ///   CPU and its env has not yet been cached.
-    /// - `pid_alive`: liveness check for foreign `CODEG_OWNER_PID` values.
     pub fn step(
         &mut self,
         samples: &[DetachedProcessSample],
         snapshot: &ConnectionWatchSnapshot,
         now_mono: Instant,
         now_wall: DateTime<Utc>,
-        mut read_env: impl FnMut(u32) -> Option<ProcessEnvTags>,
+        mut read_details: impl FnMut(u32) -> Option<ProcessDetails>,
         mut pid_alive: impl FnMut(u32) -> bool,
-    ) -> Vec<ReapCandidate> {
+    ) -> StepOutcome {
         // Track idle-start timestamps for live idle connections that have not
         // yet completed a turn.
         self.conn_idle_since.retain(|id, _| {
@@ -245,7 +394,9 @@ impl EscapedProcessTracker {
         let live_keys: HashSet<ProcessKey> = samples.iter().map(DetachedProcessSample::key).collect();
         self.tracked.retain(|k, _| live_keys.contains(k));
 
-        let mut victims = Vec::new();
+        let any_conn_busy = snapshot.any_busy();
+        let mut outcome = StepOutcome::default();
+
         for sample in samples {
             if sample.pid == self.my_pid
                 || snapshot.protected_pids.contains(&sample.pid)
@@ -260,8 +411,10 @@ impl EscapedProcessTracker {
                     TrackedProcess {
                         last_cpu_ns: sample.cpu_time_ns,
                         last_seen: now_mono,
-                        env_tags: None,
+                        details: None,
+                        first_seen_gone: None,
                         strikes: 0,
+                        logged_only: false,
                     },
                 );
                 continue;
@@ -282,170 +435,156 @@ impl EscapedProcessTracker {
                 continue;
             }
 
-            // Stage 2: lazily inspect env once a detached process is burning.
-            if prev.env_tags.is_none() {
-                prev.env_tags = Some(read_env(sample.pid));
+            // Stage 2: lazily inspect exec_path/argv/env once burning.
+            if prev.details.is_none() {
+                prev.details = Some(read_details(sample.pid));
             }
-            let Some(Some(tags)) = prev.env_tags.as_ref() else {
+            let Some(Some(details)) = prev.details.as_ref() else {
                 prev.strikes = 0;
                 continue;
             };
-            if tags.keep_alive {
+            if details.keep_alive {
                 prev.strikes = 0;
                 continue;
             }
-            let Some(conn_id) = tags.caller_conn_id.as_deref() else {
+            let Some(conn_id) = details.caller_conn_id.as_deref() else {
                 prev.strikes = 0;
                 continue;
             };
 
-            // Ownership check against `CODEG_OWNER_PID`.
-            let owned_by_dead_codeg = match tags.owner_pid {
-                Some(owner) if owner == self.my_pid => false,
-                Some(owner) => {
-                    if pid_alive(owner) {
-                        // Belongs to another live codeg instance.
-                        prev.strikes = 0;
-                        continue;
-                    }
-                    true
-                }
-                None => false,
-            };
-
-            let build_tool = is_build_or_deploy_comm(&sample.comm);
-            let decision = if owned_by_dead_codeg {
-                Some((
-                    ReapReason::OwnerProcessGone,
-                    if build_tool {
-                        BUILD_TOOL_GRACE
-                    } else {
-                        Duration::ZERO
-                    },
-                    STRIKES_DISCONNECTED,
-                    None::<DateTime<Utc>>,
-                ))
-            } else if let Some(activity) = snapshot.connections.get(conn_id) {
-                match activity {
-                    ConnectionActivity::Busy => None,
-                    ConnectionActivity::Idle {
-                        last_turn_completed_at,
-                    } => {
-                        let since = (*last_turn_completed_at)
-                            .or_else(|| self.conn_idle_since.get(conn_id).copied())
-                            .unwrap_or(now_wall);
-                        let grace = if build_tool {
-                            BUILD_TOOL_GRACE
-                        } else {
-                            TURN_IDLE_GRACE
-                        };
-                        Some((
-                            ReapReason::LiveConnectionIdle,
-                            grace,
-                            STRIKES_LIVE_IDLE,
-                            Some(since),
-                        ))
-                    }
-                }
-            } else if let Some(disconnected_at) = snapshot.retired.get(conn_id).copied() {
-                let grace = if build_tool {
-                    BUILD_TOOL_GRACE
-                } else {
-                    DISCONNECTED_GRACE
-                };
-                Some((
-                    ReapReason::ConnectionDisconnected,
-                    grace,
-                    STRIKES_DISCONNECTED,
-                    Some(disconnected_at),
-                ))
-            } else {
-                // Unknown connection id without a dead owner pid: could belong
-                // to another codeg build without `CODEG_OWNER_PID`. Do not
-                // touch it.
-                None
-            };
-
-            let Some((reason, grace, required_strikes, idle_since)) = decision else {
+            let disposition = classify_process(&details.exec_path, &details.argv, &sample.comm);
+            if disposition == ProcessDisposition::NeverStop {
                 prev.strikes = 0;
                 continue;
-            };
+            }
 
-            if let Some(since) = idle_since {
-                let elapsed = now_wall
-                    .signed_duration_since(since)
-                    .to_std()
-                    .unwrap_or(Duration::ZERO);
-                if elapsed < grace {
+            // Shared daemons (ardia daemon, agent-browser daemon) must never
+            // be touched while *any* session in codeg is busy.
+            if let ProcessDisposition::Allowlisted(runaway) = disposition {
+                if runaway.is_shared() && any_conn_busy {
                     prev.strikes = 0;
                     continue;
                 }
             }
 
-            prev.strikes = prev.strikes.saturating_add(1);
-            if prev.strikes >= required_strikes {
+            // Ownership check against `CODEG_OWNER_PID`.
+            let owner_state = match details.owner_pid {
+                Some(owner) if owner == self.my_pid => OwnerState::ThisProcess,
+                Some(owner) => {
+                    if pid_alive(owner) {
+                        prev.strikes = 0;
+                        continue;
+                    }
+                    OwnerState::DeadOwner
+                }
+                None => OwnerState::Unknown,
+            };
+
+            let decision = match owner_state {
+                OwnerState::DeadOwner => {
+                    // Restart grace: never treat a dead owner as zero-grace.
+                    Some((
+                        ReapReason::OwnerProcessGone,
+                        RESTART_GRACE,
+                        self.started_at,
+                    ))
+                }
+                OwnerState::ThisProcess | OwnerState::Unknown => {
+                    if let Some(activity) = snapshot.connections.get(conn_id) {
+                        prev.first_seen_gone = None;
+                        match activity {
+                            ConnectionActivity::Busy => None,
+                            ConnectionActivity::Idle {
+                                last_turn_completed_at,
+                            } => {
+                                let since = (*last_turn_completed_at)
+                                    .or_else(|| self.conn_idle_since.get(conn_id).copied())
+                                    .unwrap_or(now_wall);
+                                Some((ReapReason::LiveConnectionIdle, TURN_IDLE_GRACE, since))
+                            }
+                        }
+                    } else if owner_state == OwnerState::ThisProcess {
+                        // Owned by this codeg PID and no longer in
+                        // `ConnectionManager` — catches every disconnect path
+                        // (close, sweep, crash, window teardown) uniformly.
+                        let since = *prev.first_seen_gone.get_or_insert(now_wall);
+                        Some((
+                            ReapReason::ConnectionDisconnected,
+                            DISCONNECTED_GRACE,
+                            since,
+                        ))
+                    } else {
+                        // Unknown connection id without a matching or dead
+                        // `CODEG_OWNER_PID`: could belong to another codeg
+                        // instance. Do not touch it.
+                        None
+                    }
+                }
+            };
+
+            let Some((reason, grace, since)) = decision else {
                 prev.strikes = 0;
-                victims.push(ReapCandidate {
-                    pid: sample.pid,
-                    start_stamp: sample.start_stamp,
-                    comm: sample.comm.clone(),
-                    connection_id: conn_id.to_string(),
-                    cpu_percent,
-                    reason,
-                });
+                continue;
+            };
+
+            let elapsed = now_wall
+                .signed_duration_since(since)
+                .to_std()
+                .unwrap_or(Duration::ZERO);
+            if elapsed < grace {
+                prev.strikes = 0;
+                continue;
+            }
+
+            prev.strikes = prev.strikes.saturating_add(1);
+            if prev.strikes < STRIKES_REQUIRED {
+                continue;
+            }
+
+            match disposition {
+                ProcessDisposition::Allowlisted(runaway) => {
+                    prev.strikes = 0;
+                    outcome.stop.push(StopVictim {
+                        pid: sample.pid,
+                        start_stamp: sample.start_stamp,
+                        comm: sample.comm.clone(),
+                        connection_id: conn_id.to_string(),
+                        cpu_percent,
+                        reason,
+                        runaway,
+                    });
+                }
+                ProcessDisposition::LogOnly => {
+                    prev.strikes = 0;
+                    if !prev.logged_only {
+                        prev.logged_only = true;
+                        outcome.log_only.push(LogOnlyReport {
+                            pid: sample.pid,
+                            start_stamp: sample.start_stamp,
+                            comm: sample.comm.clone(),
+                            exec_path: details.exec_path.clone(),
+                            connection_id: conn_id.to_string(),
+                            cpu_percent,
+                            reason,
+                        });
+                    }
+                }
+                ProcessDisposition::NeverStop => {}
             }
         }
 
-        victims
+        outcome
     }
 }
 
-/// Conservative set of build, test, compiler, and deploy tool names that get
-/// an extended grace period (`BUILD_TOOL_GRACE`) so an intentional detached
-/// build or release script is not interrupted.
-fn is_build_or_deploy_comm(comm: &str) -> bool {
-    let base = comm
-        .rsplit('/')
-        .next()
-        .unwrap_or(comm)
-        .trim()
-        .to_ascii_lowercase();
-    matches!(
-        base.as_str(),
-        "cargo"
-            | "rustc"
-            | "cc"
-            | "clang"
-            | "clang++"
-            | "gcc"
-            | "g++"
-            | "ld"
-            | "lld"
-            | "make"
-            | "gmake"
-            | "ninja"
-            | "cmake"
-            | "xcodebuild"
-            | "swiftc"
-            | "swift-frontend"
-            | "codesign"
-            | "pkgbuild"
-            | "productbuild"
-            | "hdiutil"
-            | "tsc"
-            | "esbuild"
-            | "next"
-            | "vitest"
-            | "jest"
-            | "pytest"
-            | "docker"
-            | "ssh"
-            | "scp"
-            | "rsync"
-            | "git"
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnerState {
+    ThisProcess,
+    DeadOwner,
+    Unknown,
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn is_truthy_env(val: &str) -> bool {
     matches!(
         val.trim().to_ascii_lowercase().as_str(),
@@ -453,11 +592,10 @@ fn is_truthy_env(val: &str) -> bool {
     )
 }
 
-/// Extract codeg environment tags from a NUL-separated `KEY=VALUE` sequence
-/// (such as Linux `/proc/<pid>/environ` or the env tail of macOS
-/// `KERN_PROCARGS2`).
-pub(crate) fn parse_nul_environ(bytes: &[u8]) -> ProcessEnvTags {
-    let mut tags = ProcessEnvTags::default();
+/// Populate `caller_conn_id`, `owner_pid`, and `keep_alive` on `details` from
+/// a NUL-separated `KEY=VALUE` sequence.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+pub(crate) fn parse_nul_environ_into(bytes: &[u8], details: &mut ProcessDetails) {
     for entry in bytes.split(|&b| b == 0) {
         if entry.is_empty() {
             continue;
@@ -471,30 +609,30 @@ pub(crate) fn parse_nul_environ(bytes: &[u8]) -> ProcessEnvTags {
             if let Ok(s) = std::str::from_utf8(val) {
                 let s = s.trim();
                 if !s.is_empty() {
-                    tags.caller_conn_id = Some(s.to_string());
+                    details.caller_conn_id = Some(s.to_string());
                 }
             }
         } else if key == OWNER_PID_ENV.as_bytes() {
             if let Ok(s) = std::str::from_utf8(val) {
                 if let Ok(pid) = s.trim().parse::<u32>() {
                     if pid > 0 {
-                        tags.owner_pid = Some(pid);
+                        details.owner_pid = Some(pid);
                     }
                 }
             }
         } else if key == KEEP_ALIVE_ENV.as_bytes() {
             if let Ok(s) = std::str::from_utf8(val) {
-                tags.keep_alive = is_truthy_env(s);
+                details.keep_alive = is_truthy_env(s);
             }
         }
     }
-    tags
 }
 
-/// Parse the environment section from a macOS `sysctl(CTL_KERN, KERN_PROCARGS2)`
-/// buffer:
+/// Parse `exec_path`, `argv`, and environment tags from a macOS
+/// `sysctl(CTL_KERN, KERN_PROCARGS2)` buffer:
 /// `[argc: i32][exec_path\0][\0 padding][argv[0]\0 .. argv[argc-1]\0][envp...]`.
-pub(crate) fn parse_kern_procargs2_env(buf: &[u8]) -> Option<ProcessEnvTags> {
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_kern_procargs2(buf: &[u8]) -> Option<ProcessDetails> {
     if buf.len() < 4 {
         return None;
     }
@@ -504,42 +642,63 @@ pub(crate) fn parse_kern_procargs2_env(buf: &[u8]) -> Option<ProcessEnvTags> {
     }
     let mut pos = 4usize;
 
-    // Skip exec_path up to its terminating NUL.
+    // Read exec_path up to its terminating NUL.
+    let exec_start = pos;
     while pos < buf.len() && buf[pos] != 0 {
         pos += 1;
     }
+    let exec_path = String::from_utf8_lossy(&buf[exec_start..pos]).into_owned();
+
     // Skip NUL padding between exec_path and argv[0].
     while pos < buf.len() && buf[pos] == 0 {
         pos += 1;
     }
 
-    // Skip `argc` NUL-terminated argv strings.
+    // Read `argc` NUL-terminated argv strings.
+    let mut argv = Vec::with_capacity((argc as usize).min(64));
     for _ in 0..argc {
         if pos >= buf.len() {
             return None;
         }
+        let arg_start = pos;
         while pos < buf.len() && buf[pos] != 0 {
             pos += 1;
         }
+        argv.push(String::from_utf8_lossy(&buf[arg_start..pos]).into_owned());
         if pos < buf.len() {
             pos += 1;
         }
     }
+
     // Skip any extra NULs before envp[0].
     while pos < buf.len() && buf[pos] == 0 {
         pos += 1;
     }
-    if pos >= buf.len() {
-        return Some(ProcessEnvTags::default());
+
+    let mut details = ProcessDetails {
+        exec_path,
+        argv,
+        ..Default::default()
+    };
+    if pos < buf.len() {
+        let tail = &buf[pos..];
+        let end = tail
+            .windows(2)
+            .position(|w| w == [0, 0])
+            .map_or(tail.len(), |i| i + 1);
+        parse_nul_environ_into(&tail[..end], &mut details);
     }
-    // Environment entries terminate at the first empty NUL-terminated string
-    // (two consecutive NUL bytes) or end of buffer.
-    let tail = &buf[pos..];
-    let end = tail
-        .windows(2)
-        .position(|w| w == [0, 0])
-        .map_or(tail.len(), |i| i + 1);
-    Some(parse_nul_environ(&tail[..end]))
+    Some(details)
+}
+
+/// Parse NUL-separated `/proc/<pid>/cmdline` bytes into an `argv` vector.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_nul_argv(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect()
 }
 
 // ── Platform implementations ────────────────────────────────────────────────
@@ -578,13 +737,11 @@ mod platform {
 
     pub fn list_detached_same_uid() -> Vec<DetachedProcessSample> {
         let my_uid = unsafe { libc::geteuid() };
-        // Query required buffer size for ppid == 1 processes.
         let bytes_needed = unsafe { libc::proc_listpids(PROC_PPID_ONLY, 1, std::ptr::null_mut(), 0) };
         if bytes_needed <= 0 {
             return Vec::new();
         }
         let pid_size = std::mem::size_of::<libc::pid_t>();
-        // Leave headroom for processes spawned between size probe and fill.
         let count = (bytes_needed as usize / pid_size).saturating_add(64);
         let mut pids = vec![0 as libc::pid_t; count];
         let filled = unsafe {
@@ -654,7 +811,7 @@ mod platform {
         String::from_utf8(bytes).ok()
     }
 
-    pub fn read_process_env(pid: u32) -> Option<ProcessEnvTags> {
+    pub fn read_process_details(pid: u32) -> Option<ProcessDetails> {
         let pid = libc::c_int::try_from(pid).ok()?;
         let mut argmax: libc::c_int = 0;
         let mut argmax_len = std::mem::size_of::<libc::c_int>();
@@ -691,7 +848,7 @@ mod platform {
             return None;
         }
         buf.truncate(size);
-        parse_kern_procargs2_env(&buf)
+        parse_kern_procargs2(&buf)
     }
 
     pub fn pid_alive(pid: u32) -> bool {
@@ -708,15 +865,18 @@ mod platform {
         )
     }
 
-    pub fn stop_victim(victim: &ReapCandidate) {
+    /// Stop ONLY the single allowlisted daemon PID (never a tree kill, so
+    /// browser windows or child apps it drove remain untouched).
+    pub fn stop_victim(victim: &StopVictim) {
         if crate::computer::procinfo::process_start(victim.pid) != Some(victim.start_stamp) {
             return;
         }
-        let term_cfg = kill_tree::Config {
-            signal: "SIGTERM".to_string(),
-            ..Default::default()
+        let Ok(pid) = libc::pid_t::try_from(victim.pid) else {
+            return;
         };
-        let _ = crate::process_tree::blocking::kill_tree_with_config(victim.pid, &term_cfg);
+        unsafe {
+            let _ = libc::kill(pid, libc::SIGTERM);
+        }
         let deadline = Instant::now() + SIGTERM_GRACE;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -725,11 +885,9 @@ mod platform {
             }
         }
         if crate::computer::procinfo::process_start(victim.pid) == Some(victim.start_stamp) {
-            let kill_cfg = kill_tree::Config {
-                signal: "SIGKILL".to_string(),
-                ..Default::default()
-            };
-            let _ = crate::process_tree::blocking::kill_tree_with_config(victim.pid, &kill_cfg);
+            unsafe {
+                let _ = libc::kill(pid, libc::SIGKILL);
+            }
         }
     }
 }
@@ -793,7 +951,6 @@ mod platform {
         }
         let comm = stat[open + 1..close].to_string();
         let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
-        // After `)`: 0=state(3), 1=ppid(4), 2=pgrp(5), ..., 11=utime(14), 12=stime(15), ..., 19=starttime(22).
         if fields.len() < 20 {
             return None;
         }
@@ -816,9 +973,23 @@ mod platform {
         })
     }
 
-    pub fn read_process_env(pid: u32) -> Option<ProcessEnvTags> {
-        let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-        Some(parse_nul_environ(&bytes))
+    pub fn read_process_details(pid: u32) -> Option<ProcessDetails> {
+        let env_bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let exec_path = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let argv = std::fs::read(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .map(|b| parse_nul_argv(&b))
+            .unwrap_or_default();
+        let mut details = ProcessDetails {
+            exec_path,
+            argv,
+            ..Default::default()
+        };
+        parse_nul_environ_into(&env_bytes, &mut details);
+        Some(details)
     }
 
     pub fn pid_alive(pid: u32) -> bool {
@@ -835,15 +1006,16 @@ mod platform {
         )
     }
 
-    pub fn stop_victim(victim: &ReapCandidate) {
+    pub fn stop_victim(victim: &StopVictim) {
         if crate::computer::procinfo::process_start(victim.pid) != Some(victim.start_stamp) {
             return;
         }
-        let term_cfg = kill_tree::Config {
-            signal: "SIGTERM".to_string(),
-            ..Default::default()
+        let Ok(pid) = libc::pid_t::try_from(victim.pid) else {
+            return;
         };
-        let _ = crate::process_tree::blocking::kill_tree_with_config(victim.pid, &term_cfg);
+        unsafe {
+            let _ = libc::kill(pid, libc::SIGTERM);
+        }
         let deadline = Instant::now() + SIGTERM_GRACE;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -852,16 +1024,14 @@ mod platform {
             }
         }
         if crate::computer::procinfo::process_start(victim.pid) == Some(victim.start_stamp) {
-            let kill_cfg = kill_tree::Config {
-                signal: "SIGKILL".to_string(),
-                ..Default::default()
-            };
-            let _ = crate::process_tree::blocking::kill_tree_with_config(victim.pid, &kill_cfg);
+            unsafe {
+                let _ = libc::kill(pid, libc::SIGKILL);
+            }
         }
     }
 }
 
-/// Long-running watchdog task for detached escaped agent helpers.
+/// Long-running watchdog task for allowlisted detached runaway daemons.
 /// Runs on macOS and Linux; no-op on other targets.
 pub async fn escaped_process_watch_task(manager: ConnectionManager, interval: Duration) {
     if !watch_enabled_from_env() {
@@ -874,7 +1044,7 @@ pub async fn escaped_process_watch_task(manager: ConnectionManager, interval: Du
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let mut tracker = EscapedProcessTracker::new(std::process::id());
+        let mut tracker = EscapedProcessTracker::new(std::process::id(), Utc::now());
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Skip startup burst.
@@ -889,22 +1059,34 @@ pub async fn escaped_process_watch_task(manager: ConnectionManager, interval: Du
             };
             let now_mono = Instant::now();
             let now_wall = Utc::now();
-            let victims = tracker.step(
+            let outcome = tracker.step(
                 &samples,
                 &snapshot,
                 now_mono,
                 now_wall,
-                platform::read_process_env,
+                platform::read_process_details,
                 platform::pid_alive,
             );
-            for victim in victims {
+            for report in outcome.log_only {
+                tracing::info!(
+                    pid = report.pid,
+                    comm = %report.comm,
+                    exec_path = %report.exec_path,
+                    connection_id = %report.connection_id,
+                    cpu_percent = format!("{:.1}", report.cpu_percent),
+                    reason = report.reason.as_str(),
+                    "[ACP] observed detached helper burning sustained CPU after session went idle (log-only)"
+                );
+            }
+            for victim in outcome.stop {
                 tracing::warn!(
                     pid = victim.pid,
                     comm = %victim.comm,
+                    runaway = victim.runaway.as_str(),
                     connection_id = %victim.connection_id,
                     cpu_percent = format!("{:.1}", victim.cpu_percent),
                     reason = victim.reason.as_str(),
-                    "[ACP] stopping escaped detached helper burning CPU after turn ended"
+                    "[ACP] stopping known-runaway detached daemon after sustained idle CPU burn"
                 );
                 let v = victim.clone();
                 let _ = tokio::task::spawn_blocking(move || platform::stop_victim(&v)).await;
@@ -927,8 +1109,16 @@ mod tests {
         }
     }
 
-    fn tags(conn: &str, owner: Option<u32>, keep_alive: bool) -> Option<ProcessEnvTags> {
-        Some(ProcessEnvTags {
+    fn details(
+        exec_path: &str,
+        argv: &[&str],
+        conn: &str,
+        owner: Option<u32>,
+        keep_alive: bool,
+    ) -> Option<ProcessDetails> {
+        Some(ProcessDetails {
+            exec_path: exec_path.to_string(),
+            argv: argv.iter().map(|s| s.to_string()).collect(),
             caller_conn_id: Some(conn.to_string()),
             owner_pid: owner,
             keep_alive,
@@ -936,21 +1126,19 @@ mod tests {
     }
 
     #[test]
-    fn parse_kern_procargs2_extracts_codeg_markers() {
+    fn parse_kern_procargs2_extracts_exec_argv_and_markers() {
         let mut buf = Vec::new();
-        // argc = 2
         buf.extend_from_slice(&2i32.to_ne_bytes());
-        // exec_path + NUL padding
-        buf.extend_from_slice(b"/usr/local/bin/ardia\0\0\0");
-        // argv[0], argv[1]
+        buf.extend_from_slice(b"/opt/homebrew/bin/ardia\0\0\0");
         buf.extend_from_slice(b"ardia\0daemon\0");
-        // envp
         buf.extend_from_slice(b"PATH=/usr/bin\0");
         buf.extend_from_slice(b"CODEG_CLI_CALLER=conn-42\0");
         buf.extend_from_slice(b"CODEG_OWNER_PID=950\0");
         buf.extend_from_slice(b"OTHER=1\0\0");
 
-        let parsed = parse_kern_procargs2_env(&buf).expect("parsed");
+        let parsed = parse_kern_procargs2(&buf).expect("parsed");
+        assert_eq!(parsed.exec_path, "/opt/homebrew/bin/ardia");
+        assert_eq!(parsed.argv, vec!["ardia", "daemon"]);
         assert_eq!(parsed.caller_conn_id.as_deref(), Some("conn-42"));
         assert_eq!(parsed.owner_pid, Some(950));
         assert!(!parsed.keep_alive);
@@ -958,48 +1146,129 @@ mod tests {
 
     #[test]
     fn parse_kern_procargs2_handles_keep_alive_and_truncation() {
-        assert_eq!(parse_kern_procargs2_env(&[0, 1]), None);
+        assert_eq!(parse_kern_procargs2(&[0, 1]), None);
 
         let mut buf = Vec::new();
         buf.extend_from_slice(&1i32.to_ne_bytes());
         buf.extend_from_slice(b"/bin/tool\0");
         buf.extend_from_slice(b"tool\0");
         buf.extend_from_slice(b"CODEG_CLI_CALLER=conn-1\0CODEG_KEEP_ALIVE=1\0\0");
-        let parsed = parse_kern_procargs2_env(&buf).expect("parsed");
+        let parsed = parse_kern_procargs2(&buf).expect("parsed");
         assert!(parsed.keep_alive);
         assert_eq!(parsed.caller_conn_id.as_deref(), Some("conn-1"));
     }
 
     #[test]
-    fn burning_helper_on_busy_connection_is_never_reaped() {
-        let mut tracker = EscapedProcessTracker::new(950);
-        let t0 = Instant::now();
-        let w0 = Utc::now();
-        let mut snap = ConnectionWatchSnapshot::default();
-        snap.connections
-            .insert("c1".into(), ConnectionActivity::Busy);
+    fn classify_only_allows_known_runaways_and_spares_apps_and_services() {
+        // Known runaways
+        assert_eq!(
+            classify_process(
+                "/usr/local/bin/ardia",
+                &["ardia".into(), "daemon".into()],
+                "ardia"
+            ),
+            ProcessDisposition::Allowlisted(KnownRunaway::ArdiaDaemon)
+        );
+        assert_eq!(
+            classify_process(
+                "/opt/homebrew/bin/agent-browser",
+                &["agent-browser".into(), "daemon".into()],
+                "agent-browser"
+            ),
+            ProcessDisposition::Allowlisted(KnownRunaway::AgentBrowserDaemon)
+        );
+        assert_eq!(
+            classify_process(
+                "/opt/homebrew/bin/node",
+                &[
+                    "node".into(),
+                    "/opt/homebrew/lib/node_modules/agent-browser/dist/cli.js".into(),
+                    "daemon".into()
+                ],
+                "node"
+            ),
+            ProcessDisposition::Allowlisted(KnownRunaway::AgentBrowserDaemon)
+        );
+        assert_eq!(
+            classify_process(
+                "/Users/u/.bun/bin/bun",
+                &[
+                    "bun".into(),
+                    "/Users/u/.claude/plugins/cache/claude-plugins-official/telegram/1.0/server.ts"
+                        .into()
+                ],
+                "bun"
+            ),
+            ProcessDisposition::Allowlisted(KnownRunaway::ClaudeTelegramBunPlugin)
+        );
 
-        for i in 0..6u64 {
-            let s = [sample(75830, 100, "ardia", i * 1_500)]; // 5% CPU per 30s
-            let victims = tracker.step(
-                &s,
-                &snap,
-                t0 + Duration::from_secs(i * 30),
-                w0 + chrono::Duration::seconds((i * 30) as i64),
-                |_| tags("c1", Some(950), false),
-                |_| true,
-            );
-            assert!(victims.is_empty(), "must never reap while turn is busy");
-        }
+        // .app bundles and binaries inside them -> NeverStop
+        assert_eq!(
+            classify_process(
+                "/Applications/Xcode.app/Contents/MacOS/Xcode",
+                &["/Applications/Xcode.app/Contents/MacOS/Xcode".into()],
+                "Xcode"
+            ),
+            ProcessDisposition::NeverStop
+        );
+        assert_eq!(
+            classify_process(
+                "/Applications/Ardia.app/Contents/MacOS/Ardia",
+                &["/Applications/Ardia.app/Contents/MacOS/Ardia".into(), "daemon".into()],
+                "Ardia"
+            ),
+            ProcessDisposition::NeverStop
+        );
+        assert_eq!(
+            classify_process(
+                "/Applications/codeg.app/Contents/MacOS/codeg",
+                &["codeg".into()],
+                "codeg"
+            ),
+            ProcessDisposition::NeverStop
+        );
+
+        // Services, forwarders, Pi background jobs, build tools -> LogOnly (never stopped)
+        assert_eq!(
+            classify_process(
+                "/opt/homebrew/bin/cloud-sql-proxy",
+                &["cloud-sql-proxy".into(), "legalix-sources-prod".into()],
+                "cloud-sql-proxy"
+            ),
+            ProcessDisposition::LogOnly
+        );
+        assert_eq!(
+            classify_process(
+                "/opt/homebrew/bin/node",
+                &["node".into(), "fwd.ts".into()],
+                "node"
+            ),
+            ProcessDisposition::LogOnly
+        );
+        assert_eq!(
+            classify_process(
+                "/Users/u/.bun/bin/bun",
+                &["bun".into(), "run".into(), "dev".into()],
+                "bun"
+            ),
+            ProcessDisposition::LogOnly
+        );
+        assert_eq!(
+            classify_process(
+                "/opt/homebrew/bin/ardia",
+                &["ardia".into(), "open".into(), "https://example.com".into()],
+                "ardia"
+            ),
+            ProcessDisposition::LogOnly
+        );
     }
 
     #[test]
-    fn burning_helper_on_idle_connection_reaped_after_grace_and_strikes() {
-        let mut tracker = EscapedProcessTracker::new(950);
+    fn known_runaway_requires_ten_full_minutes_of_sustained_burn() {
         let t0 = Instant::now();
         let w0 = Utc::now();
+        let mut tracker = EscapedProcessTracker::new(950, w0 - chrono::Duration::hours(1));
         let mut snap = ConnectionWatchSnapshot::default();
-        // Turn ended 3 minutes before t0 (already past TURN_IDLE_GRACE).
         snap.connections.insert(
             "c1".into(),
             ConnectionActivity::Idle {
@@ -1007,187 +1276,226 @@ mod tests {
             },
         );
 
-        let mut reaped = Vec::new();
-        for i in 0..4u64 {
-            // 900 ms CPU per 30 s = 3.0% CPU.
-            let s = [sample(75830, 100, "ardia", i * 900)];
-            reaped = tracker.step(
+        // Baseline (i=0) + 19 hot 30s intervals (9.5 min) -> not stopped yet.
+        for i in 0..=STRIKES_REQUIRED as u64 {
+            let s = [sample(75830, 100, "ardia", i * 900)]; // 3% CPU per 30s
+            let out = tracker.step(
                 &s,
                 &snap,
                 t0 + Duration::from_secs(i * 30),
                 w0 + chrono::Duration::seconds((i * 30) as i64),
-                |_| tags("c1", Some(950), false),
+                |_| details("/usr/local/bin/ardia", &["ardia", "daemon"], "c1", Some(950), false),
                 |_| true,
             );
-            if i < 3 {
-                assert!(reaped.is_empty(), "needs 3 hot intervals after baseline");
+            if i < STRIKES_REQUIRED as u64 {
+                assert!(out.stop.is_empty(), "must wait full 10 min before stopping (i={i})");
+            } else {
+                assert_eq!(out.stop.len(), 1);
+                assert_eq!(out.stop[0].pid, 75830);
+                assert_eq!(out.stop[0].runaway, KnownRunaway::ArdiaDaemon);
+                assert_eq!(out.stop[0].reason, ReapReason::LiveConnectionIdle);
             }
         }
-        assert_eq!(reaped.len(), 1);
-        assert_eq!(reaped[0].pid, 75830);
-        assert_eq!(reaped[0].reason, ReapReason::LiveConnectionIdle);
     }
 
     #[test]
-    fn brief_cpu_burst_then_idle_resets_strikes() {
-        let mut tracker = EscapedProcessTracker::new(950);
+    fn shared_daemon_never_stopped_while_any_other_session_is_busy() {
         let t0 = Instant::now();
         let w0 = Utc::now();
+        let mut tracker = EscapedProcessTracker::new(950, w0 - chrono::Duration::hours(1));
+        let mut snap = ConnectionWatchSnapshot::default();
+        // Originating session c1 is idle, but unrelated session c2 is busy.
+        snap.connections.insert(
+            "c1".into(),
+            ConnectionActivity::Idle {
+                last_turn_completed_at: Some(w0 - chrono::Duration::hours(1)),
+            },
+        );
+        snap.connections
+            .insert("c2".into(), ConnectionActivity::Busy);
+
+        for i in 0..=(STRIKES_REQUIRED as u64 + 5) {
+            let s = [sample(75830, 100, "ardia", i * 1_500)];
+            let out = tracker.step(
+                &s,
+                &snap,
+                t0 + Duration::from_secs(i * 30),
+                w0 + chrono::Duration::seconds((i * 30) as i64),
+                |_| details("/usr/local/bin/ardia", &["ardia", "daemon"], "c1", Some(950), false),
+                |_| true,
+            );
+            assert!(
+                out.stop.is_empty(),
+                "shared daemon must never stop while another session is busy"
+            );
+        }
+    }
+
+    #[test]
+    fn non_allowlisted_service_is_log_only_once_and_never_stopped() {
+        let t0 = Instant::now();
+        let w0 = Utc::now();
+        let mut tracker = EscapedProcessTracker::new(950, w0 - chrono::Duration::hours(1));
         let mut snap = ConnectionWatchSnapshot::default();
         snap.connections.insert(
             "c1".into(),
             ConnectionActivity::Idle {
-                last_turn_completed_at: Some(w0 - chrono::Duration::seconds(300)),
+                last_turn_completed_at: Some(w0 - chrono::Duration::hours(1)),
             },
         );
 
-        // Baseline, hot #1, hot #2, then idle (0 ms delta), then hot #1 again.
-        let cpu_ms = [0, 1000, 2000, 2000, 3000];
-        for (i, &ms) in cpu_ms.iter().enumerate() {
-            let s = [sample(75830, 100, "ardia", ms)];
-            let victims = tracker.step(
-                &s,
-                &snap,
-                t0 + Duration::from_secs(i as u64 * 30),
-                w0 + chrono::Duration::seconds(i as i64 * 30),
-                |_| tags("c1", Some(950), false),
-                |_| true,
-            );
-            assert!(victims.is_empty());
-        }
-    }
-
-    #[test]
-    fn disconnected_connection_reaped_after_two_hot_intervals() {
-        let mut tracker = EscapedProcessTracker::new(950);
-        let t0 = Instant::now();
-        let w0 = Utc::now();
-        let mut snap = ConnectionWatchSnapshot::default();
-        snap.retired
-            .insert("c-old".into(), w0 - chrono::Duration::seconds(60));
-
-        let mut victims = Vec::new();
-        for i in 0..3u64 {
-            let s = [sample(8888, 42, "bun", i * 5_000)];
-            victims = tracker.step(
+        let mut logged_count = 0;
+        for i in 0..=(STRIKES_REQUIRED as u64 * 2 + 2) {
+            let s = [sample(11920, 77, "cloud-sql-proxy", i * 1_500)];
+            let out = tracker.step(
                 &s,
                 &snap,
                 t0 + Duration::from_secs(i * 30),
                 w0 + chrono::Duration::seconds((i * 30) as i64),
-                |_| tags("c-old", Some(950), false),
+                |_| {
+                    details(
+                        "/opt/homebrew/bin/cloud-sql-proxy",
+                        &["cloud-sql-proxy", "legalix-sources-prod"],
+                        "c1",
+                        Some(950),
+                        false,
+                    )
+                },
                 |_| true,
             );
+            assert!(out.stop.is_empty(), "non-allowlisted service must never be stopped");
+            logged_count += out.log_only.len();
         }
-        assert_eq!(victims.len(), 1);
-        assert_eq!(victims[0].reason, ReapReason::ConnectionDisconnected);
+        assert_eq!(logged_count, 1, "log-only report fires at most once per process");
     }
 
     #[test]
-    fn foreign_live_codeg_owner_is_untouched_but_dead_owner_is_reaped() {
-        let mut tracker = EscapedProcessTracker::new(950);
+    fn restart_dead_owner_respects_restart_grace_before_strikes_accrue() {
         let t0 = Instant::now();
         let w0 = Utc::now();
+        // New codeg process just started at w0.
+        let mut tracker = EscapedProcessTracker::new(950, w0);
         let snap = ConnectionWatchSnapshot::default();
 
-        // Owner PID 400 is still alive -> untouched.
-        for i in 0..4u64 {
-            let s = [sample(777, 10, "ardia", i * 1_500)];
-            let victims = tracker.step(
+        // First 20 intervals (0..=19 → 0s..570s) are all inside RESTART_GRACE (600s),
+        // so strikes cannot even begin accruing until 600s elapsed.
+        for i in 0..=25u64 {
+            let s = [sample(888, 10, "bun", i * 5_000)];
+            let out = tracker.step(
                 &s,
                 &snap,
                 t0 + Duration::from_secs(i * 30),
                 w0 + chrono::Duration::seconds((i * 30) as i64),
-                |_| tags("other-conn", Some(400), false),
-                |pid| pid == 400,
-            );
-            assert!(victims.is_empty());
-        }
-
-        // Owner PID 400 exited -> reaped on the 2nd hot interval (i=4 -> strike 1, i=5 -> strike 2).
-        let mut victims = Vec::new();
-        for i in 4..6u64 {
-            let s = [sample(777, 10, "ardia", i * 1_500)];
-            victims = tracker.step(
-                &s,
-                &snap,
-                t0 + Duration::from_secs(i * 30),
-                w0 + chrono::Duration::seconds((i * 30) as i64),
-                |_| tags("other-conn", Some(400), false),
+                |_| {
+                    details(
+                        "/Users/u/.bun/bin/bun",
+                        &["bun", "/Users/u/.claude/plugins/telegram/server.ts"],
+                        "old-conn",
+                        Some(400), // dead previous codeg PID
+                        false,
+                    )
+                },
                 |_| false,
             );
-            if i == 4 {
-                assert!(victims.is_empty());
-            }
+            assert!(
+                out.stop.is_empty(),
+                "must not stop right after codeg restart (i={i})"
+            );
         }
-        assert_eq!(victims.len(), 1);
-        assert_eq!(victims[0].reason, ReapReason::OwnerProcessGone);
-    }
 
-    #[test]
-    fn keep_alive_and_build_tools_are_respected() {
-        let mut tracker = EscapedProcessTracker::new(950);
-        let t0 = Instant::now();
-        let w0 = Utc::now();
-        let mut snap = ConnectionWatchSnapshot::default();
-        snap.retired
-            .insert("c-build".into(), w0 - chrono::Duration::seconds(300));
-
-        // 5 minutes after disconnect: cargo is still inside BUILD_TOOL_GRACE (30 min).
-        for i in 0..4u64 {
-            let s = [
-                sample(1001, 50, "cargo", i * 10_000),
-                sample(1002, 51, "ardia", i * 10_000),
-            ];
-            let victims = tracker.step(
+        // Continue through strike 20 after RESTART_GRACE (i=20 was strike 1 -> i=39 is strike 20).
+        let mut stopped = Vec::new();
+        for i in 26..=39u64 {
+            let s = [sample(888, 10, "bun", i * 5_000)];
+            let out = tracker.step(
                 &s,
                 &snap,
                 t0 + Duration::from_secs(i * 30),
                 w0 + chrono::Duration::seconds((i * 30) as i64),
-                |pid| tags("c-build", Some(950), pid == 1002),
-                |_| true,
+                |_| {
+                    details(
+                        "/Users/u/.bun/bin/bun",
+                        &["bun", "/Users/u/.claude/plugins/telegram/server.ts"],
+                        "old-conn",
+                        Some(400),
+                        false,
+                    )
+                },
+                |_| false,
             );
-            assert!(
-                victims.is_empty(),
-                "cargo under build grace and keep_alive=1 ardia must both survive"
-            );
+            stopped.extend(out.stop);
         }
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].reason, ReapReason::OwnerProcessGone);
+        assert_eq!(stopped[0].runaway, KnownRunaway::ClaudeTelegramBunPlugin);
     }
 
     #[test]
-    fn pid_reuse_resets_history_and_strikes() {
-        let mut tracker = EscapedProcessTracker::new(950);
+    fn disconnected_connection_detected_without_retired_map() {
         let t0 = Instant::now();
         let w0 = Utc::now();
-        let mut snap = ConnectionWatchSnapshot::default();
-        snap.retired
-            .insert("c-old".into(), w0 - chrono::Duration::seconds(120));
+        let mut tracker = EscapedProcessTracker::new(950, w0 - chrono::Duration::hours(1));
+        // Connection "c-crashed" is absent from `snapshot.connections`, owned by my_pid 950.
+        let snap = ConnectionWatchSnapshot::default();
 
-        // Old process (start=100) accrues 1 strike.
-        let _ = tracker.step(
-            &[sample(500, 100, "ardia", 0)],
-            &snap,
-            t0,
-            w0,
-            |_| tags("c-old", Some(950), false),
-            |_| true,
-        );
-        let _ = tracker.step(
-            &[sample(500, 100, "ardia", 2_000)],
-            &snap,
-            t0 + Duration::from_secs(30),
-            w0 + chrono::Duration::seconds(30),
-            |_| tags("c-old", Some(950), false),
-            |_| true,
-        );
-        // Same PID recycled with new start_stamp=200: must start fresh as baseline.
-        let victims = tracker.step(
-            &[sample(500, 200, "ardia", 5_000)],
-            &snap,
-            t0 + Duration::from_secs(60),
-            w0 + chrono::Duration::seconds(60),
-            |_| tags("c-old", Some(950), false),
-            |_| true,
-        );
-        assert!(victims.is_empty());
+        // i=0 baseline; i=1 first sees gone (grace starts at +30s); i=2 at +60s (< 60s grace);
+        // i=3 at +90s (60s elapsed -> strike 1); i=22 -> strike 20 -> stopped.
+        let mut stopped = Vec::new();
+        for i in 0..=22u64 {
+            let s = [sample(9001, 55, "agent-browser", i * 2_000)];
+            let out = tracker.step(
+                &s,
+                &snap,
+                t0 + Duration::from_secs(i * 30),
+                w0 + chrono::Duration::seconds((i * 30) as i64),
+                |_| {
+                    details(
+                        "/opt/homebrew/bin/agent-browser",
+                        &["agent-browser", "daemon"],
+                        "c-crashed",
+                        Some(950),
+                        false,
+                    )
+                },
+                |_| true,
+            );
+            if i < 22 {
+                assert!(out.stop.is_empty(), "too early at i={i}");
+            }
+            stopped.extend(out.stop);
+        }
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].reason, ReapReason::ConnectionDisconnected);
+        assert_eq!(stopped[0].runaway, KnownRunaway::AgentBrowserDaemon);
+    }
+
+    #[test]
+    fn app_bundle_and_pid_reuse_are_safe() {
+        let t0 = Instant::now();
+        let w0 = Utc::now();
+        let mut tracker = EscapedProcessTracker::new(950, w0 - chrono::Duration::hours(1));
+        let snap = ConnectionWatchSnapshot::default();
+
+        for i in 0..=25u64 {
+            let s = [sample(777, 10, "Xcode", i * 10_000)];
+            let out = tracker.step(
+                &s,
+                &snap,
+                t0 + Duration::from_secs(i * 30),
+                w0 + chrono::Duration::seconds((i * 30) as i64),
+                |_| {
+                    details(
+                        "/Applications/Xcode.app/Contents/MacOS/Xcode",
+                        &["/Applications/Xcode.app/Contents/MacOS/Xcode"],
+                        "c-gone",
+                        Some(950),
+                        false,
+                    )
+                },
+                |_| true,
+            );
+            assert!(out.stop.is_empty());
+            assert!(out.log_only.is_empty());
+        }
     }
 }

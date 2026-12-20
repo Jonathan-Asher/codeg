@@ -244,6 +244,7 @@ function makeConnState(overrides: Partial<ConnectionState>): ConnectionState {
     nativeSteering: false,
     backgroundTasks: [],
     delegatedChildren: [],
+    hasScheduledWork: false,
     outOfTurnToolCalls: null,
     hasPrompted: false,
     cancelledTurn: null,

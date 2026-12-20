@@ -767,37 +767,10 @@ pub struct ConnectionManager {
     /// Per-conversation selection persistence: the serialized persister and
     /// the one-writer-per-row authority map (see `acp::selection`).
     pub(crate) selection: Arc<crate::acp::selection::SelectionPersister>,
-    /// Recently disconnected connections (`connection_id -> disconnected_at`),
-    /// bounded to [`RETIRED_LOG_CAP`], for the escaped detached-helper
-    /// watchdog (`acp::escaped_process_watch`).
-    retired_connections: Arc<std::sync::Mutex<RetiredConnections>>,
 }
 
 /// How many settled questions and plan approvals the manager remembers.
 const ANSWER_LOG_CAP: usize = 512;
-
-/// How many recently disconnected connections the manager remembers for
-/// escaped-process attribution.
-const RETIRED_LOG_CAP: usize = 512;
-
-#[derive(Default)]
-struct RetiredConnections {
-    order: std::collections::VecDeque<String>,
-    by_id: HashMap<String, chrono::DateTime<chrono::Utc>>,
-}
-
-impl RetiredConnections {
-    fn record(&mut self, id: &str, at: chrono::DateTime<chrono::Utc>) {
-        if self.by_id.insert(id.to_string(), at).is_none() {
-            self.order.push_back(id.to_string());
-        }
-        while self.order.len() > RETIRED_LOG_CAP {
-            if let Some(old) = self.order.pop_front() {
-                self.by_id.remove(&old);
-            }
-        }
-    }
-}
 
 /// The settled requests, oldest first, and their resolutions by id.
 #[derive(Default)]
@@ -920,7 +893,7 @@ fn teardown_blocker(
     if state.pending_permission.is_some() {
         return Some(ConnectionBusy::PendingPermission);
     }
-    if state.has_active_background_work(now) {
+    if state.has_active_background_work(now) || state.has_scheduled_work(now) {
         return Some(ConnectionBusy::BackgroundWork);
     }
     // A side question runs beside the turn, never as one, so `Prompting`
@@ -1078,7 +1051,6 @@ impl ConnectionManager {
             answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
-            retired_connections: Arc::new(std::sync::Mutex::new(RetiredConnections::default())),
         }
     }
 
@@ -1102,7 +1074,6 @@ impl ConnectionManager {
             answers: self.answers.clone(),
             relocated: self.relocated.clone(),
             selection: self.selection.clone(),
-            retired_connections: self.retired_connections.clone(),
         }
     }
 
@@ -1198,7 +1169,6 @@ impl ConnectionManager {
             answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
-            retired_connections: Arc::new(std::sync::Mutex::new(RetiredConnections::default())),
         }
     }
 
@@ -1834,6 +1804,35 @@ impl ConnectionManager {
         true
     }
 
+    /// Record an explicit client interaction (prompt, steering note, approval
+    /// answer, WS attach, mode/config switch, or active focus from a phone or
+    /// other client). Holds the connection warm for
+    /// [`WarmPolicy::client_warm_timeout`] (30 min by default) regardless of
+    /// warm-slot count, so phone-driven or multi-client sessions do not suffer
+    /// a cold resume between turns.
+    pub async fn note_client_interaction(&self, conn_id: &str) {
+        let Some(state_arc) = self.get_state(conn_id).await else {
+            return;
+        };
+        let mut state = state_arc.write().await;
+        if matches!(
+            state.status,
+            ConnectionStatus::Disconnected | ConnectionStatus::Error
+        ) {
+            return;
+        }
+        let now = chrono::Utc::now();
+        state.last_client_interaction_at = Some(now);
+        state.last_activity_at = now;
+    }
+
+    /// Same as [`Self::note_client_interaction`], addressed by conversation id.
+    pub async fn note_client_interaction_by_conversation(&self, conversation_id: i32) {
+        if let Some(conn_id) = self.find_connection_by_conversation_id(conversation_id).await {
+            self.note_client_interaction(&conn_id).await;
+        }
+    }
+
     /// A UI connect landed on `conn_id` (spawned or shared through the dedup):
     /// it is that client's connection now. Takes over a parked or speculative
     /// connection — viewer discovery stops skipping it — and marks it viewed.
@@ -1874,6 +1873,7 @@ impl ConnectionManager {
         state.parked = false;
         state.speculative = false;
         state.last_viewed_at = Some(now);
+        state.last_client_interaction_at = Some(now);
         state.last_activity_at = now;
     }
 
@@ -1924,7 +1924,8 @@ impl ConnectionManager {
             // nothing for anyone to come back to.
             let reopenable = state.keeps_transcript
                 && (state.requested_session_id.is_some() || state.turns_completed > 0);
-            let keep = busy || (reopenable && warm_ids.contains(conn_id));
+            let client_warm = warm.is_client_warm(state.last_client_interaction_at, now);
+            let keep = busy || (reopenable && (warm_ids.contains(conn_id) || client_warm));
             if keep {
                 state.parked = true;
                 // The idle allowance runs from the moment nobody shows it.
@@ -2162,6 +2163,9 @@ impl ConnectionManager {
                 {
                     continue;
                 }
+                if warm.is_client_warm(state.last_client_interaction_at, now) {
+                    continue;
+                }
                 let threshold = warm.threshold(idle_timeout, warm_ids.contains(id));
                 let Ok(timeout) = chrono::Duration::from_std(threshold) else {
                     continue;
@@ -2231,12 +2235,6 @@ impl ConnectionManager {
                 }
             }
         }
-        snap.retired = self
-            .retired_connections
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .by_id
-            .clone();
         snap
     }
 
@@ -2515,7 +2513,8 @@ impl ConnectionManager {
                 connection_id: id.clone(),
                 busy: state.turn_in_flight
                     || state.status == ConnectionStatus::Prompting
-                    || state.has_active_background_work(now),
+                    || state.has_active_background_work(now)
+                    || state.has_scheduled_work(now),
                 child_pid: Arc::clone(&conn.child_pid),
             });
         }
@@ -2679,9 +2678,10 @@ impl ConnectionManager {
         };
         let (unclaimed, background) = {
             let s = state.read().await;
+            let now = chrono::Utc::now();
             (
                 s.parked || s.speculative,
-                s.has_active_background_work(chrono::Utc::now()),
+                s.has_active_background_work(now) || s.has_scheduled_work(now),
             )
         };
         if !unclaimed {
@@ -2798,6 +2798,14 @@ impl ConnectionManager {
             }
             s.rewind_hold = None;
             s.turn_in_flight = true;
+            if reply_token.is_none()
+                && (user_message.is_some()
+                    || crate::acp::session_state::owner_composes_prompts(&s.owner_window_label))
+            {
+                let now = chrono::Utc::now();
+                s.last_client_interaction_at = Some(now);
+                s.last_activity_at = now;
+            }
         }
         permit.send(ConnectionCommand::Prompt {
             blocks,
@@ -3228,6 +3236,7 @@ impl ConnectionManager {
         client_id: Option<String>,
         spoken: bool,
     ) -> Result<FeedbackItem, AcpError> {
+        self.note_client_interaction(conn_id).await;
         let id = client_id
             .as_deref()
             .map(str::trim)
@@ -4198,6 +4207,7 @@ impl ConnectionManager {
     }
 
     pub async fn set_mode(&self, conn_id: &str, mode_id: String) -> Result<(), AcpError> {
+        self.note_client_interaction(conn_id).await;
         let cmd_tx = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -4242,6 +4252,7 @@ impl ConnectionManager {
         config_id: String,
         value_id: String,
     ) -> Result<(), AcpError> {
+        self.note_client_interaction(conn_id).await;
         let cmd_tx = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -4949,6 +4960,9 @@ impl ConnectionManager {
         option_id: &str,
         origin: PermissionAnswerOrigin,
     ) -> Result<(), AcpError> {
+        if matches!(origin, PermissionAnswerOrigin::User) {
+            self.note_client_interaction(conn_id).await;
+        }
         let cmd_tx = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -6489,10 +6503,6 @@ impl ConnectionManager {
             let removed = connections.remove(conn_id);
             if let Some(conn) = &removed {
                 self.park_draining(conn).await;
-                self.retired_connections
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .record(conn_id, chrono::Utc::now());
             }
             removed
         };
@@ -8210,6 +8220,10 @@ impl ConnectionManager {
         // (peer-close) at the same instant; the resolved-event below still clears
         // the card.
         let _ = entry.sender.send(outcome);
+        if matches!(origin, crate::acp::types::AnswerOrigin::User) {
+            self.note_client_interaction(&entry.parent_connection_id)
+                .await;
+        }
         if let Some((state, emitter)) = self.get_state_and_emitter(&entry.parent_connection_id).await
         {
             emit_with_state(
@@ -8447,6 +8461,10 @@ impl ConnectionManager {
         // (teardown) at the same instant; the resolved event below still clears
         // the card.
         let _ = entry.sender.send(answer);
+        if matches!(origin, crate::acp::types::AnswerOrigin::User) {
+            self.note_client_interaction(&entry.parent_connection_id)
+                .await;
+        }
         if let Some((state, emitter)) =
             self.get_state_and_emitter(&entry.parent_connection_id).await
         {
@@ -13987,6 +14005,9 @@ mod tests {
         crate::acp::idle_sweep::WarmPolicy {
             slots,
             idle_timeout: Duration::from_secs(secs),
+            client_warm_timeout: Duration::from_secs(
+                crate::acp::idle_sweep::DEFAULT_CLIENT_WARM_TIMEOUT_SECS,
+            ),
         }
     }
 
@@ -14037,6 +14058,80 @@ mod tests {
             .await;
         assert_eq!(n, 1);
         assert_eq!(live_ids(&mgr).await, vec!["viewed-1m"]);
+    }
+
+    #[tokio::test]
+    async fn sweep_and_release_keep_client_touched_sessions_warm_for_30_min() {
+        let mgr = ConnectionManager::new();
+        // Outside the 1-slot warm_set, idle for 10 min (> 5 min base),
+        // but touched by a phone/client 15 min ago (< 30 min client warm).
+        insert_viewed_connection(&mgr, "top-desktop", Some(5), 600).await;
+        insert_viewed_connection(&mgr, "phone-session", Some(900), 600).await;
+        {
+            let state = mgr.get_state("phone-session").await.unwrap();
+            let mut s = state.write().await;
+            s.last_client_interaction_at =
+                Some(chrono::Utc::now() - chrono::Duration::seconds(15 * 60));
+        }
+
+        // Neither is swept while phone-session is inside the 30-min client-warm window.
+        let n = mgr
+            .sweep_idle_with(Duration::from_secs(300), warm_policy(1, 1200))
+            .await;
+        assert_eq!(n, 0);
+        assert_eq!(live_ids(&mgr).await, vec!["phone-session", "top-desktop"]);
+
+        // Releasing phone-session parks it warm even though it is outside the 1-slot warm set.
+        let outcome = mgr
+            .release_with("phone-session", warm_policy(1, 1200))
+            .await
+            .unwrap();
+        assert_eq!(outcome, ReleaseOutcome::KeptWarm);
+
+        // Once the client interaction ages past 30 min, the idle sweep reclaims it.
+        {
+            let state = mgr.get_state("phone-session").await.unwrap();
+            let mut s = state.write().await;
+            s.last_client_interaction_at =
+                Some(chrono::Utc::now() - chrono::Duration::seconds(31 * 60));
+            s.last_activity_at = chrono::Utc::now() - chrono::Duration::seconds(600);
+        }
+        let n = mgr
+            .sweep_idle_with(Duration::from_secs(300), warm_policy(1, 1200))
+            .await;
+        assert_eq!(n, 1);
+        assert_eq!(live_ids(&mgr).await, vec!["top-desktop"]);
+    }
+
+    #[tokio::test]
+    async fn sweep_skips_session_with_active_schedule_wakeup_or_cron() {
+        let mgr = ConnectionManager::new();
+        insert_viewed_connection(&mgr, "cron-session", None, 900).await;
+        {
+            let state = mgr.get_state("cron-session").await.unwrap();
+            let mut s = state.write().await;
+            s.apply_event(&crate::acp::types::AcpEvent::ToolCall {
+                tool_call_id: "tc-cron".into(),
+                title: "CronCreate".into(),
+                kind: "other".into(),
+                status: "completed".into(),
+                content: None,
+                raw_input: Some(r#"{"cron":"*/5 * * * *"}"#.into()),
+                raw_output: Some(r#"{"id":"cron-99"}"#.into()),
+                locations: None,
+                meta: Some(serde_json::json!({ "claudeCode": { "toolName": "CronCreate" } })),
+                images: None,
+            });
+            s.last_activity_at = chrono::Utc::now() - chrono::Duration::seconds(900);
+        }
+        let n = mgr
+            .sweep_idle_with(
+                Duration::from_secs(300),
+                crate::acp::idle_sweep::WarmPolicy::disabled(),
+            )
+            .await;
+        assert_eq!(n, 0, "active CronCreate must exempt the connection from idle sweep");
+        assert_eq!(live_ids(&mgr).await, vec!["cron-session"]);
     }
 
     #[tokio::test]

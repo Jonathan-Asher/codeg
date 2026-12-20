@@ -7955,6 +7955,9 @@ export interface LiveSessionSnapshot {
    *  answered and is idle while background sub-agents run. Absent / omitted
    *  when false. */
   awaiting_background?: boolean
+  /** Whether the session has an active Claude `ScheduleWakeup` timer or
+   *  `CronCreate` job living in the agent CLI. Absent / omitted when false. */
+  has_scheduled_work?: boolean
   /** Those tasks one by one (see `BackgroundOutstandingTask`). Absent /
    *  omitted when empty. */
   background_outstanding_tasks?: BackgroundOutstandingTask[]

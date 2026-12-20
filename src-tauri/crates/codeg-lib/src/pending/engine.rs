@@ -213,6 +213,13 @@ impl Engine {
         self.items.len() as u32
     }
 
+    /// Whether the watch should stay on the 1-second tick: either an item is
+    /// waiting on pushes/reminders or a badge count change (such as clearing
+    /// to 0 after the last item is answered) is still settling.
+    pub fn needs_fast_tick(&self) -> bool {
+        !self.items.is_empty() || self.badge_dirty_since.is_some()
+    }
+
     pub fn snapshot(&self) -> PendingSnapshot {
         let mut items: Vec<PendingItem> = self
             .items

@@ -207,6 +207,11 @@ pub async fn handle_attach(
     let receiver = s.event_stream().subscribe();
     drop(s);
 
+    // Attaching over WebSocket (phone, web, or remote desktop) is a live
+    // client touch: keep the session warm for the client-warm window so phone
+    // users do not cold-resume between turns.
+    manager.note_client_interaction(&connection_id).await;
+
     Ok(AttachOutcome {
         initial_msg,
         receiver,

@@ -30,6 +30,9 @@ export interface ConnectionWork {
   remoteControl: RemoteControlInfo | null
   /** Child connection ids of the codeg delegations still running. */
   delegatedChildren: readonly string[]
+  /** Active Claude `ScheduleWakeup` timer or `CronCreate` job living in the
+   *  agent CLI (reaping the connection would drop the schedule). */
+  hasScheduledWork: boolean
 }
 
 /**
@@ -68,7 +71,8 @@ export function isConnectionBusy(conn: ConnectionWork): boolean {
     conn.backgroundOutstanding > 0 ||
     conn.asyncTasks.some((task) => !isAsyncTaskTerminal(task)) ||
     (conn.remoteControl != null && !conn.remoteControl.at_startup) ||
-    conn.delegatedChildren.length > 0
+    conn.delegatedChildren.length > 0 ||
+    conn.hasScheduledWork
   )
 }
 

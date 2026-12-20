@@ -118,6 +118,9 @@ export interface SnapshotPatch {
    *  agent is idle), so a client attaching mid-hold reads the session as
    *  idle rather than responding. `false` when the server omitted it. */
   awaitingBackground: boolean
+  /** Whether the session has an active Claude `ScheduleWakeup` timer or
+   *  `CronCreate` job living in the agent CLI. `false` when omitted. */
+  hasScheduledWork?: boolean
   /** Whether messages ride the native `_session/steering` channel — how a
    *  message reaches a turn held open for background work. */
   nativeSteering: boolean
@@ -248,6 +251,7 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
     antigravityBypass: wire.antigravity_bypass ?? null,
     backgroundOutstanding: wire.background_outstanding ?? 0,
     awaitingBackground: wire.awaiting_background ?? false,
+    hasScheduledWork: wire.has_scheduled_work ?? false,
     nativeSteering: wire.native_steering_available ?? false,
     backgroundTasks: wire.background_outstanding_tasks ?? [],
     sessionFailures: wire.session_failures ?? [],

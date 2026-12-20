@@ -68,6 +68,7 @@ vi.mock("@/hooks/use-connection", () => {
       asyncTasks: conn.asyncTasks,
       remoteControl: conn.remoteControl,
       delegatedChildren: conn.delegatedChildren,
+      hasScheduledWork: false,
     }),
   }
 })

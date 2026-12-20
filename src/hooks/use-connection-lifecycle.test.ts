@@ -17,6 +17,7 @@ const IDLE_OWNER = {
   asyncTasks: [] as AsyncTaskRecord[],
   remoteControl: null,
   delegatedChildren: [] as string[],
+  hasScheduledWork: false,
 }
 
 function asyncTask(state: string): AsyncTaskRecord {
@@ -85,6 +86,15 @@ describe("shouldDisconnectOnUnmount", () => {
       shouldDisconnectOnUnmount({
         ...IDLE_OWNER,
         delegatedChildren: ["child-conn"],
+      })
+    ).toBe(false)
+  })
+
+  it("keeps an owner alive while Claude ScheduleWakeup or CronCreate is active", () => {
+    expect(
+      shouldDisconnectOnUnmount({
+        ...IDLE_OWNER,
+        hasScheduledWork: true,
       })
     ).toBe(false)
   })

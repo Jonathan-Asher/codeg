@@ -354,10 +354,10 @@ impl Watch {
         }
     }
 
-    /// Whether any pending item is currently waiting (used to slow the
-    /// backstop poll when idle while staying event-driven on the bus).
-    fn has_pending(&self) -> bool {
-        self.published.unwrap_or(0) > 0
+    /// Whether the watch should stay on the 1-second tick: either a pending
+    /// item is waiting or a badge count change is still settling (~3 s).
+    fn needs_fast_tick(&self) -> bool {
+        with_engine(super::engine::Engine::needs_fast_tick)
     }
 
     async fn pass(&mut self) {
@@ -431,12 +431,13 @@ pub fn pending_watch_task(
         let mut watch = Watch::new(manager, db, emitter, jobs);
         watch.pass().await;
         const IDLE_BACKSTOP: Duration = Duration::from_secs(30);
-        loop {
-            let sleep_for = if watch.has_pending() {
+        let mut next_pass = tokio::time::Instant::now()
+            + if watch.needs_fast_tick() {
                 TICK
             } else {
                 IDLE_BACKSTOP
             };
+        loop {
             tokio::select! {
                 msg = rx.recv() => match msg {
                     Ok(envelope) => {
@@ -447,9 +448,15 @@ pub fn pending_watch_task(
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
-                _ = tokio::time::sleep(sleep_for) => {}
+                _ = tokio::time::sleep_until(next_pass) => {}
             }
             watch.pass().await;
+            next_pass = tokio::time::Instant::now()
+                + if watch.needs_fast_tick() {
+                    TICK
+                } else {
+                    IDLE_BACKSTOP
+                };
         }
     }, tracing::info_span!("bg", task = "pending-watch"))
 }

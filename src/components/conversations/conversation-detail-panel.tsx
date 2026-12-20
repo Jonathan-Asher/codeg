@@ -400,6 +400,9 @@ interface ConversationTabViewProps {
 
 /** The live-surface source the parked views' connections are held under. */
 const PARKED_VIEWS_SURFACE = "parked-space-views"
+/** The live-surface source holding every visible tab on screen (including
+ *  split panes and tiled tabs) so keepalives treat them as on-screen. */
+const VISIBLE_TABS_SURFACE = "visible-tabs"
 
 /** What a queued action needs to run (see `lib/pending-actions`). */
 type PendingActionPayload =
@@ -5519,6 +5522,20 @@ export function ConversationDetailPanel() {
     tabsHydrated,
     parkedTabIds
   )
+  // Every currently visible tab on screen (active tab + split/tiled panes)
+  // counts as an on-screen surface for the local-desktop keepalive loop.
+  const onScreenTabsKey = [...onScreenTabIds].sort().join("\n")
+  useEffect(() => {
+    registerLiveSurfaceKeys(
+      VISIBLE_TABS_SURFACE,
+      new Set(onScreenTabsKey ? onScreenTabsKey.split("\n") : [])
+    )
+  }, [onScreenTabsKey, registerLiveSurfaceKeys])
+  useEffect(
+    () => () => registerLiveSurfaceKeys(VISIBLE_TABS_SURFACE, new Set()),
+    [registerLiveSurfaceKeys]
+  )
+
   // The session in front of each parked set stays connected like an open
   // tab's (the idle sweep leaves it, the keepalive touches it), so coming back
   // finds it ready; the others are swept when idle, as nothing shows them.

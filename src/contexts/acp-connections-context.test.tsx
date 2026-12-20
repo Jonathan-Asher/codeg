@@ -79,6 +79,8 @@ const h = vi.hoisted(() => {
     // getEventStream() returns this — default the web/attach stub; set to null
     // per-test to exercise the desktop firehose path.
     eventStreamValue: stream as { attach: typeof attach } | null,
+    // Controls isLocalDesktop() for keepalive-cap tests (false = web/remote).
+    isLocalDesktop: false,
     actions: null as unknown as ReturnType<typeof useAcpActions> | null,
     store: null as unknown as ReturnType<typeof useConnectionStore> | null,
     // api spies
@@ -124,6 +126,7 @@ vi.mock("next-intl", () => ({
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(async () => () => {}),
   getEventStream: () => h.eventStreamValue,
+  isLocalDesktop: () => h.isLocalDesktop,
 }))
 
 vi.mock("@/lib/delegation-seed", () => ({
@@ -224,6 +227,7 @@ beforeEach(() => {
   h.attach.mockClear()
   h.store = null
   h.eventStreamValue = h.stream
+  h.isLocalDesktop = false
   h.buildDelegationSeedEnvelopes.mockClear()
   h.acpGetAgentStatus.mockReset()
   h.acpFindConnectionForConversation.mockReset()
@@ -753,8 +757,9 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     }
   })
 
-  it("stops keepalive touches for an idle background open tab once past BACKGROUND_TAB_KEEPALIVE_MS", async () => {
+  it("stops keepalive touches for an idle background open tab on local desktop once past BACKGROUND_TAB_KEEPALIVE_MS", async () => {
     vi.useFakeTimers()
+    h.isLocalDesktop = true
     try {
       h.acpFindConnectionForConversation.mockResolvedValue(null)
       await mountProvider()
@@ -798,8 +803,150 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     }
   })
 
-  it("stops keepalive touches for an idle active tab after IDLE_WINDOW_KEEPALIVE_MS and reconciles on focus", async () => {
+  it("treats canvas tiles and Quick Ask live surfaces as on-screen (not background-tab capped)", async () => {
     vi.useFakeTimers()
+    h.isLocalDesktop = true
+    try {
+      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+      })
+      emitAcpEvent(latestAttachHandlers(), {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+      h.actions!.setActiveKey("some-other-tab")
+      h.actions!.registerLiveSurfaceKeys("canvas", new Set([TAB]))
+
+      // Past BACKGROUND_TAB_KEEPALIVE_MS, a visible canvas tile must keep
+      // receiving keepalives while the window is active.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKGROUND_TAB_KEEPALIVE_MS + 10)
+      })
+      h.acpTouchConnection.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS + 10)
+      })
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("does not apply idle keepalive caps in web or remote-desktop mode", async () => {
+    vi.useFakeTimers()
+    h.isLocalDesktop = false
+    try {
+      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+      })
+      emitAcpEvent(latestAttachHandlers(), {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+      h.actions!.setActiveKey("other-tab")
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKGROUND_TAB_KEEPALIVE_MS + 10)
+      })
+      h.acpTouchConnection.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS + 10)
+      })
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps a local desktop background tab alive while Claude ScheduleWakeup or CronCreate is active", async () => {
+    vi.useFakeTimers()
+    h.isLocalDesktop = true
+    try {
+      h.acpFindConnectionForConversation.mockResolvedValue(null)
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+      })
+      const handlers = latestAttachHandlers()
+      emitAcpEvent(handlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      })
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "tool_call",
+        tool_call_id: "tc-cron",
+        title: "CronCreate",
+        kind: "other",
+        status: "completed",
+        content: null,
+        raw_input: JSON.stringify({ cron: "*/5 * * * *", recurring: true }),
+        raw_output: JSON.stringify({ id: "cron-42" }),
+        locations: null,
+        meta: { claudeCode: { toolName: "CronCreate" } },
+      })
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      })
+      h.actions!.setActiveKey("other-tab")
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+
+      // Past BACKGROUND_TAB_KEEPALIVE_MS, the active cron keeps the tab alive.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKGROUND_TAB_KEEPALIVE_MS + 10)
+      })
+      h.acpTouchConnection.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS + 10)
+      })
+      expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+
+      // Once CronDelete removes it, the background tab becomes idle-capped again.
+      emitAcpEvent(handlers, {
+        seq: 4,
+        connection_id: "spawned-conn",
+        type: "tool_call",
+        tool_call_id: "tc-cron-del",
+        title: "CronDelete",
+        kind: "other",
+        status: "completed",
+        content: null,
+        raw_input: JSON.stringify({ id: "cron-42" }),
+        raw_output: null,
+        locations: null,
+        meta: { claudeCode: { toolName: "CronDelete" } },
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(BACKGROUND_TAB_KEEPALIVE_MS + 10)
+      })
+      h.acpTouchConnection.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS * 2)
+      })
+      expect(h.acpTouchConnection).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("stops keepalive touches for an idle active tab on local desktop after IDLE_WINDOW_KEEPALIVE_MS and reconciles on focus", async () => {
+    vi.useFakeTimers()
+    h.isLocalDesktop = true
     let focused = true
     const hasFocusSpy = vi
       .spyOn(document, "hasFocus")

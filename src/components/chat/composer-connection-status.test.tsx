@@ -81,6 +81,7 @@ function connected(over: Partial<ConnectionState> = {}): ConnectionState {
     asyncTasks: [],
     remoteControl: null,
     delegatedChildren: [],
+    hasScheduledWork: false,
     ...over,
   } as unknown as ConnectionState
 }
