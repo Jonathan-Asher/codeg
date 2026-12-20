@@ -2,11 +2,14 @@
 
 /**
  * "Move to another computer ▸ <server>": review what a move of the session
- * would do — where its folder lands there (copied, or already there), the
- * agent history that goes, what happens here afterwards — then move it.
- * Large moves need a second confirmation; a session already there needs
- * "replace". The plan is a dry run on both sides; nothing changes until
- * Move. See `lib/session-transfer.ts`.
+ * would do — where its folder lands there (copied, made empty with only the
+ * history going, or already there), the agent history that goes, what
+ * happens here afterwards — then move it. A folder missing there offers
+ * both ways, with "only the history" suggested for a folder too large to
+ * copy, a large one, or a parent of many projects. Large moves need a second
+ * confirmation; a session already there needs "replace". The plan is a dry
+ * run on both sides; nothing changes until Move. See
+ * `lib/session-transfer.ts`.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -24,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import {
   extractAppCommandError,
   toLocalizedErrorMessage,
@@ -32,8 +36,10 @@ import {
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { getAgentLabel } from "@/lib/custom-agents"
 import {
+  folderChoiceOutcome,
   openMovedSession,
   planSessionTransfer,
+  refusalSizes,
   runSessionTransfer,
   type TransferPlan,
 } from "@/lib/session-transfer"
@@ -57,8 +63,35 @@ interface MoveToServerDialogProps {
   onOpenChange: (open: boolean) => void
 }
 
-/** The second line of an error: its detail, when it says more. */
-function errorDetail(error: unknown, shown: string): string | null {
+type Translate = ReturnType<typeof useTranslations<"MoveToServer">>
+
+/**
+ * The sizes a "too large" refusal names, in the user's language ("30.5 GB
+ * to write, 7.0 GB free there"), or null when it names none.
+ */
+function sizesLine(error: unknown, t: Translate): string | null {
+  const sizes = refusalSizes(extractAppCommandError(error))
+  if (!sizes) return null
+  if (sizes.free != null) {
+    return t("sizesFree", {
+      needed: formatBytes(sizes.needed),
+      free: formatBytes(sizes.free),
+    })
+  }
+  return t("sizesLimit", {
+    needed: formatBytes(sizes.needed),
+    limit: formatBytes(sizes.limit ?? 0),
+  })
+}
+
+/** The second line of an error: its sizes, or its detail when it says more. */
+function errorDetail(
+  error: unknown,
+  shown: string,
+  t: Translate
+): string | null {
+  const sizes = sizesLine(error, t)
+  if (sizes) return sizes
   const detail = extractAppCommandError(error)?.detail?.trim()
   return detail && detail !== shown ? detail : null
 }
@@ -83,6 +116,9 @@ export function MoveToServerDialog({
   const [plannedFolder, setPlannedFolder] = useState<string | null>(null)
   const [replace, setReplace] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
+  // A folder missing there: move only the history (made empty there)
+  // rather than copy it. Each plan sets it to what it suggests.
+  const [historyOnly, setHistoryOnly] = useState(false)
   const [moving, setMoving] = useState(false)
   const [moveError, setMoveError] = useState<{
     message: string
@@ -102,6 +138,7 @@ export function MoveToServerDialog({
           setFolderInput(targetFolder ?? result.targetFolder ?? "")
           setReplace(false)
           setConfirmed(false)
+          setHistoryOnly(result.historyOnly)
           setPhase({ kind: "ready", plan: result })
         })
         .catch((err: unknown) => {
@@ -129,11 +166,12 @@ export function MoveToServerDialog({
   )
 
   const ready = phase.kind === "ready" ? phase.plan : null
-  const refusal = ready?.refusal
-    ? toLocalizedErrorMessage(ready.refusal, tError)
+  const choice = ready ? folderChoiceOutcome(ready, historyOnly) : null
+  const refusal = choice?.refusal
+    ? toLocalizedErrorMessage(choice.refusal, tError)
     : null
-  const refusalDetail = ready?.refusal
-    ? errorDetail(ready.refusal, refusal ?? "")
+  const refusalDetail = choice?.refusal
+    ? errorDetail(choice.refusal, refusal ?? "", t)
     : null
   const folderChanged =
     ready != null &&
@@ -141,21 +179,29 @@ export function MoveToServerDialog({
     folderInput.trim() !== (ready.targetFolder ?? "")
   const canMove =
     ready != null &&
+    choice != null &&
     !moving &&
     !folderChanged &&
     ready.target != null &&
-    ready.refusal == null &&
+    choice.refusal == null &&
     (!ready.duplicate || replace) &&
-    (!ready.needsConfirm || confirmed)
+    (!choice.needsConfirm || confirmed)
+
+  const chooseHistoryOnly = useCallback((next: boolean) => {
+    setHistoryOnly(next)
+    // A confirmation was for the other size.
+    setConfirmed(false)
+  }, [])
 
   const handleMove = useCallback(async () => {
-    if (!ready || !canMove) return
+    if (!ready || !choice || !canMove) return
     setMoving(true)
     setMoveError(null)
     try {
       const outcome = await runSessionTransfer(conversationId, connectionId, {
         targetFolder: plannedFolder,
         replace,
+        historyOnly: choice.historyOnly,
       })
       toast.success(t("moved", { server: serverName }), {
         action: {
@@ -173,10 +219,11 @@ export function MoveToServerDialog({
     } catch (err) {
       setMoving(false)
       const message = toLocalizedErrorMessage(err, tError)
-      setMoveError({ message, detail: errorDetail(err, message) })
+      setMoveError({ message, detail: errorDetail(err, message, t) })
     }
   }, [
     canMove,
+    choice,
     connectionId,
     conversationId,
     onOpenChange,
@@ -261,7 +308,13 @@ export function MoveToServerDialog({
                   </Button>
                 ) : null}
               </div>
-              <FolderNote plan={ready} server={serverName} />
+              <FolderNote
+                plan={ready}
+                server={serverName}
+                historyOnly={choice?.historyOnly ?? false}
+                onHistoryOnlyChange={chooseHistoryOnly}
+                disabled={moving}
+              />
             </section>
 
             <section className="flex flex-col gap-1">
@@ -305,21 +358,21 @@ export function MoveToServerDialog({
               </label>
             ) : null}
 
-            {ready.needsConfirm && ready.refusal == null ? (
+            {choice?.needsConfirm && choice.refusal == null ? (
               <label className="flex items-start gap-2">
                 <Checkbox
                   checked={confirmed}
                   onCheckedChange={(value) => setConfirmed(value === true)}
                   disabled={moving}
                   aria-label={t("confirmLarge", {
-                    size: formatBytes(ready.totalBytes),
+                    size: formatBytes(choice.totalBytes),
                     server: serverName,
                   })}
                   data-testid="move-confirm-large"
                 />
                 <span>
                   {t("confirmLarge", {
-                    size: formatBytes(ready.totalBytes),
+                    size: formatBytes(choice.totalBytes),
                     server: serverName,
                   })}
                 </span>
@@ -362,7 +415,7 @@ export function MoveToServerDialog({
           </Button>
           <Button onClick={handleMove} disabled={!canMove}>
             {moving
-              ? t("moving", { size: formatBytes(ready?.totalBytes ?? 0) })
+              ? t("moving", { size: formatBytes(choice?.totalBytes ?? 0) })
               : t("move")}
           </Button>
         </DialogFooter>
@@ -372,36 +425,30 @@ export function MoveToServerDialog({
 }
 
 /** What happens to the folder there. */
-function FolderNote({ plan, server }: { plan: TransferPlan; server: string }) {
+function FolderNote({
+  plan,
+  server,
+  historyOnly,
+  onHistoryOnlyChange,
+  disabled,
+}: {
+  plan: TransferPlan
+  server: string
+  historyOnly: boolean
+  onHistoryOnlyChange: (historyOnly: boolean) => void
+  disabled: boolean
+}) {
   const t = useTranslations("MoveToServer")
   if (plan.target == null) return null
-  if (plan.copiesFolder && plan.folder) {
-    const scan = plan.folder
-    const more = scan.excludedCount - scan.excluded.length
+  if (plan.folderMissing) {
     return (
-      <div className="flex flex-col gap-1" data-testid="move-folder-copy">
-        <p className="text-muted-foreground">
-          {t("folderCopy", {
-            files: scan.files,
-            size: formatBytes(scan.bytes),
-          })}
-        </p>
-        {scan.excludedCount > 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {more > 0
-              ? t("folderExcludedMore", {
-                  names: scan.excluded.join(", "),
-                  count: more,
-                })
-              : t("folderExcluded", { names: scan.excluded.join(", ") })}
-          </p>
-        ) : null}
-        {scan.skipped > 0 ? (
-          <p className="text-xs text-amber-700 dark:text-amber-400">
-            {t("folderSkipped", { count: scan.skipped })}
-          </p>
-        ) : null}
-      </div>
+      <FolderChoice
+        plan={plan}
+        server={server}
+        historyOnly={historyOnly}
+        onHistoryOnlyChange={onHistoryOnlyChange}
+        disabled={disabled}
+      />
     )
   }
   if (plan.target.folderState === "exists") {
@@ -412,6 +459,140 @@ function FolderNote({ plan, server }: { plan: TransferPlan; server: string }) {
     )
   }
   return null
+}
+
+/** Why only the history is suggested, in a line. */
+function SuggestionLine({ plan }: { plan: TransferPlan }) {
+  const t = useTranslations("MoveToServer")
+  let text: string | null = null
+  switch (plan.historyOnlyReason) {
+    case "too_large":
+      text = t("suggestTooLarge")
+      break
+    case "many_projects":
+      text = t("suggestManyProjects", {
+        count: plan.folderShape?.projects ?? 0,
+      })
+      break
+    case "large":
+      text = t("suggestLarge", { size: formatBytes(plan.folder?.bytes ?? 0) })
+      break
+  }
+  if (!text) return null
+  return (
+    <p
+      className="text-xs text-amber-700 dark:text-amber-400"
+      data-testid="move-history-only-reason"
+    >
+      {text}
+    </p>
+  )
+}
+
+/**
+ * A folder missing there: copy it, or move only the history and make it
+ * empty there.
+ */
+function FolderChoice({
+  plan,
+  server,
+  historyOnly,
+  onHistoryOnlyChange,
+  disabled,
+}: {
+  plan: TransferPlan
+  server: string
+  historyOnly: boolean
+  onHistoryOnlyChange: (historyOnly: boolean) => void
+  disabled: boolean
+}) {
+  const t = useTranslations("MoveToServer")
+  const scan = plan.folder
+  const more = scan ? scan.excludedCount - scan.excluded.length : 0
+  const copySizes = plan.copyRefusal ? sizesLine(plan.copyRefusal, t) : null
+  return (
+    <div className="flex flex-col gap-2" data-testid="move-folder-choice">
+      <p className="text-muted-foreground">{t("folderMissing", { server })}</p>
+      <RadioGroup
+        value={historyOnly ? "history" : "copy"}
+        onValueChange={(value) => onHistoryOnlyChange(value === "history")}
+        disabled={disabled}
+        className="gap-2"
+      >
+        <label
+          className="flex items-start gap-2"
+          htmlFor="move-to-server-folder-copy"
+          data-testid="move-folder-copy"
+        >
+          <RadioGroupItem
+            id="move-to-server-folder-copy"
+            value="copy"
+            className="mt-0.5"
+          />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span>
+              {scan
+                ? t("choiceCopy", {
+                    files: scan.files,
+                    size: formatBytes(scan.bytes),
+                  })
+                : t("choiceCopyPlain")}
+            </span>
+            {scan && scan.excludedCount > 0 ? (
+              <span className="text-xs text-muted-foreground">
+                {more > 0
+                  ? t("folderExcludedMore", {
+                      names: scan.excluded.join(", "),
+                      count: more,
+                    })
+                  : t("folderExcluded", { names: scan.excluded.join(", ") })}
+              </span>
+            ) : null}
+            {scan && scan.skipped > 0 ? (
+              <span className="text-xs text-amber-700 dark:text-amber-400">
+                {t("folderSkipped", { count: scan.skipped })}
+              </span>
+            ) : null}
+            {plan.copyRefusal ? (
+              <span
+                className="text-xs text-destructive"
+                data-testid="move-copy-refusal"
+              >
+                {copySizes
+                  ? t("copyTooLarge", { server, sizes: copySizes })
+                  : t("copyTooLargePlain", { server })}
+              </span>
+            ) : null}
+          </span>
+        </label>
+        <label
+          className="flex items-start gap-2"
+          htmlFor="move-to-server-folder-history-only"
+          data-testid="move-folder-history-only"
+        >
+          <RadioGroupItem
+            id="move-to-server-folder-history-only"
+            value="history"
+            className="mt-0.5"
+            disabled={disabled || !plan.historyOnlyAvailable}
+          />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span>{t("choiceHistoryOnly")}</span>
+            <span className="text-xs text-muted-foreground">
+              {t("choiceHistoryOnlyHint", { server })}
+            </span>
+            {plan.historyOnlyAvailable ? (
+              <SuggestionLine plan={plan} />
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                {t("historyOnlyUnavailable", { server })}
+              </span>
+            )}
+          </span>
+        </label>
+      </RadioGroup>
+    </div>
+  )
 }
 
 /**

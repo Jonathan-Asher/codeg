@@ -50,8 +50,10 @@ pub async fn plan_session_transfer(
 }
 
 /// Move `conversation_id` to the saved server `connection_id`, then archive
-/// it here (codeg only).
+/// it here (codeg only). `history_only`: a folder missing there is made
+/// empty and only the history goes.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn run_session_transfer(
     app: tauri::AppHandle,
     db: State<'_, AppDatabase>,
@@ -60,6 +62,7 @@ pub async fn run_session_transfer(
     connection_id: i32,
     target_folder: Option<String>,
     replace: Option<bool>,
+    history_only: Option<bool>,
 ) -> Result<TransferOutcome, AppCommandError> {
     let env = SourceEnv::resolve(&db, &data_dir(&app)).await?;
     let target = TargetLink::from_connection(&db.conn, connection_id).await?;
@@ -73,6 +76,7 @@ pub async fn run_session_transfer(
         RunOptions {
             target_folder,
             replace: replace.unwrap_or(false),
+            history_only: history_only.unwrap_or(false),
         },
     )
     .await

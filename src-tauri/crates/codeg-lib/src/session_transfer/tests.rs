@@ -9,14 +9,17 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 
 use super::bundle::{
-    check_manifest, extract_bundle, history_path_is_valid, is_excluded, scan_folder, write_bundle,
-    ExtractLimits, SourceFile,
+    check_manifest, extract_bundle, folder_shape, history_path_is_valid, is_excluded, scan_folder,
+    write_bundle, ExtractLimits, FolderScan, FolderShape, SourceFile,
 };
 use super::paths::{
     home_relative, normalize_lexically, relative_components, resolve_target_folder, rewrite_lines,
     source_folder_is_safe, PathMap,
 };
-use super::source::{assess, collect_claude, collect_codex, collect_pi, is_duplicate};
+use super::source::{
+    assess, collect_claude, collect_codex, collect_pi, history_only_reason, is_duplicate,
+    settle_plan, TransferPlan,
+};
 use super::target::{commit_files, import_with_env, probe_with_env, resolve_paths, TargetEnv};
 use super::*;
 use crate::db::service::conversation_service;
@@ -104,6 +107,7 @@ fn manifest(
         folder,
         cwd_relative: String::new(),
         copies_folder,
+        creates_folder: false,
         replace: false,
         conversation: meta(),
         files: files
@@ -208,11 +212,21 @@ fn a_move_leaves_room_on_the_target_s_disk() {
         replace_allowed: true,
         max_bundle_bytes,
         free_bytes,
+        can_create_folder: true,
     };
     assert!(check_target_room(4096, &answer(4096, None)).is_ok());
     let too_large = check_target_room(4097, &answer(4096, None)).unwrap_err();
-    assert_eq!(refusal_of(&too_large), Some(TransferRefusal::BundleTooLarge));
-    assert!(too_large.detail.as_deref().is_some_and(|d| d.contains("4096")));
+    assert_eq!(
+        refusal_of(&too_large),
+        Some(TransferRefusal::BundleTooLarge)
+    );
+    assert_eq!(
+        too_large.detail.as_deref(),
+        Some("4.0 KB to send, 4.0 KB at most there")
+    );
+    let params = too_large.i18n_params.as_ref().unwrap();
+    assert_eq!(params.get("needed").map(String::as_str), Some("4097"));
+    assert_eq!(params.get("limit").map(String::as_str), Some("4096"));
     assert_eq!(
         refusal(check_target_room(
             11,
@@ -226,6 +240,34 @@ fn a_move_leaves_room_on_the_target_s_disk() {
         // A path not made yet is measured on the disk it would land on.
         assert!(super::target::free_bytes(&root.join("not/yet")).is_some_and(|free| free > 0));
     }
+}
+
+#[test]
+fn sizes_in_a_refusal_read_as_sizes() {
+    assert_eq!(format_bytes(0), "0 B");
+    assert_eq!(format_bytes(1023), "1023 B");
+    assert_eq!(format_bytes(1536), "1.5 KB");
+    assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
+    assert_eq!(format_bytes(1024 * 1024 - 1), "1.0 MB");
+    assert_eq!(format_bytes(5 * 1024u64.pow(4)), "5.0 TB");
+    // The refusal that stopped a 30 GB folder: sizes, not byte counts, and
+    // the byte counts kept for the dialog to write in the user's language.
+    let error = check_free_space(32_780_572_781, Some(7_489_654_784)).unwrap_err();
+    assert_eq!(refusal_of(&error), Some(TransferRefusal::BundleTooLarge));
+    assert_eq!(
+        error.detail.as_deref(),
+        Some("30.5 GB to write, 7.0 GB free there")
+    );
+    let params = error.i18n_params.as_ref().unwrap();
+    assert_eq!(
+        params.get("code").map(String::as_str),
+        Some("bundle_too_large")
+    );
+    assert_eq!(
+        params.get("needed").map(String::as_str),
+        Some("32780572781")
+    );
+    assert_eq!(params.get("free").map(String::as_str), Some("7489654784"));
 }
 
 // ─── Paths ───────────────────────────────────────────────────────────────
@@ -630,6 +672,282 @@ fn dependencies_and_build_outputs_are_left_out_of_a_folder_copy() {
         vec![".DS_Store", ".venv", "node_modules", "target"]
     );
     assert_eq!(scan.bytes, 9 + 12 + 31 + 29);
+}
+
+#[test]
+fn a_parent_of_many_projects_is_told_from_one_project() {
+    let (_tmp, root) = real_tempdir();
+    // `~/Documents/Work`: notes of its own, and projects of every kind in it.
+    let work = root.join("Work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("CLAUDE.md"), "notes").unwrap();
+    for (dir, marker) in [
+        ("site", ".git/HEAD"),
+        ("api", ".git/HEAD"),
+        ("tool", "Cargo.toml"),
+        ("ios", "App.xcodeproj/project.pbxproj"),
+        ("trip", "CLAUDE.md"),
+        ("scans", "page-1.pdf"),
+        (".hidden-repo", ".git/HEAD"),
+        ("node_modules/pkg", "package.json"),
+    ] {
+        let path = work.join(dir).join(marker);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "x").unwrap();
+    }
+    let shape = folder_shape(&work);
+    assert_eq!(
+        shape,
+        FolderShape {
+            is_project: false,
+            repos: 2,
+            projects: 5,
+        }
+    );
+    assert!(shape.holds_many_projects());
+
+    // A monorepo is one project, however many packages it holds.
+    fs::create_dir_all(work.join(".git")).unwrap();
+    assert!(!folder_shape(&work).holds_many_projects());
+
+    // A project of a few parts is one project too.
+    let app = root.join("app");
+    for part in ["web", "server", "docs"] {
+        fs::create_dir_all(app.join(part)).unwrap();
+    }
+    fs::write(app.join("web/package.json"), "{}").unwrap();
+    fs::write(app.join("server/pyproject.toml"), "").unwrap();
+    let shape = folder_shape(&app);
+    assert_eq!(shape.projects, 2);
+    assert!(!shape.holds_many_projects());
+    // Three repositories side by side are a parent of projects.
+    for repo in ["a", "b", "c"] {
+        fs::create_dir_all(root.join("repos").join(repo).join(".git")).unwrap();
+    }
+    assert!(folder_shape(&root.join("repos")).holds_many_projects());
+}
+
+// ─── The plan ────────────────────────────────────────────────────────────
+
+const GB: u64 = 1024 * 1024 * 1024;
+
+fn probe_answer(folder_state: FolderState, free_bytes: Option<u64>) -> ImportProbeResponse {
+    ImportProbeResponse {
+        version: BUNDLE_VERSION,
+        instance_id: None,
+        instance_name: Some("box".into()),
+        home: "/Users/box".into(),
+        target_folder: Some("/Users/box/Documents/Work".into()),
+        folder_state,
+        folder_writable: true,
+        refusal: None,
+        existing_conversation_id: None,
+        history_exists: false,
+        replace_allowed: true,
+        max_bundle_bytes: 64 * GB,
+        free_bytes,
+        can_create_folder: true,
+    }
+}
+
+fn unsettled_plan(answer: Option<ImportProbeResponse>, history_bytes: u64) -> TransferPlan {
+    TransferPlan {
+        conversation_id: 99,
+        agent_type: AgentType::Codex,
+        server_name: "Box".into(),
+        connection_id: Some(1),
+        source_folder: "/Users/me/Documents/Work".into(),
+        source_cwd: "/Users/me/Documents/Work".into(),
+        home_relative: Some("Documents/Work".into()),
+        target_folder: answer.as_ref().and_then(|a| a.target_folder.clone()),
+        target: answer,
+        history: Vec::new(),
+        history_bytes,
+        folder_missing: false,
+        copies_folder: false,
+        history_only: false,
+        history_only_available: false,
+        history_only_reason: None,
+        folder: None,
+        folder_shape: None,
+        copy_refusal: None,
+        total_bytes: 0,
+        confirm_threshold_bytes: CONFIRM_THRESHOLD_BYTES,
+        needs_confirm: false,
+        duplicate: false,
+        replace_allowed: true,
+        refusal: None,
+    }
+}
+
+fn folder_of(files: u64, bytes: u64) -> FolderScan {
+    FolderScan {
+        files,
+        bytes,
+        ..Default::default()
+    }
+}
+
+const ONE_PROJECT: FolderShape = FolderShape {
+    is_project: true,
+    repos: 0,
+    projects: 0,
+};
+
+#[test]
+fn a_normal_project_folder_is_still_copied() {
+    let mut plan = unsettled_plan(
+        Some(probe_answer(FolderState::Missing, Some(100 * GB))),
+        4096,
+    );
+    settle_plan(
+        &mut plan,
+        Some(folder_of(120, 3 * 1024 * 1024)),
+        Some(ONE_PROJECT),
+    );
+    assert!(plan.folder_missing && plan.copies_folder && !plan.history_only);
+    assert!(plan.history_only_available);
+    assert_eq!(plan.history_only_reason, None);
+    assert!(plan.refusal.is_none() && plan.copy_refusal.is_none());
+    assert_eq!(plan.total_bytes, 4096 + 3 * 1024 * 1024);
+    assert!(!plan.needs_confirm);
+}
+
+#[test]
+fn a_folder_too_large_for_the_target_moves_only_the_history() {
+    // The Codex session in `~/Documents/Work`: 30 GB, 7 GB free on the box.
+    let history = 81 * 1024 * 1024;
+    let mut plan = unsettled_plan(
+        Some(probe_answer(FolderState::Missing, Some(7_489_654_784))),
+        history,
+    );
+    settle_plan(
+        &mut plan,
+        Some(folder_of(174_159, 32_780_572_781 - history)),
+        Some(ONE_PROJECT),
+    );
+    assert_eq!(plan.history_only_reason, Some(HistoryOnlyReason::TooLarge));
+    assert!(plan.history_only && !plan.copies_folder);
+    assert!(plan.refusal.is_none(), "the history alone fits");
+    let copy = plan.copy_refusal.as_ref().expect("the copy is refused");
+    assert_eq!(refusal_of(copy), Some(TransferRefusal::BundleTooLarge));
+    assert_eq!(
+        copy.detail.as_deref(),
+        Some("30.5 GB to write, 7.0 GB free there")
+    );
+    assert_eq!(plan.total_bytes, history);
+    assert!(!plan.needs_confirm);
+    // The folder's numbers stay, for the copy choice to show.
+    assert_eq!(plan.folder.as_ref().map(|f| f.files), Some(174_159));
+}
+
+#[test]
+fn a_parent_of_projects_or_a_large_folder_suggests_only_the_history() {
+    let missing = || Some(probe_answer(FolderState::Missing, Some(500 * GB)));
+    let parent = FolderShape {
+        is_project: false,
+        repos: 6,
+        projects: 9,
+    };
+    let mut plan = unsettled_plan(missing(), 4096);
+    settle_plan(
+        &mut plan,
+        Some(folder_of(900, 40 * 1024 * 1024)),
+        Some(parent),
+    );
+    assert_eq!(
+        plan.history_only_reason,
+        Some(HistoryOnlyReason::ManyProjects)
+    );
+    assert!(plan.history_only && plan.copy_refusal.is_none());
+    assert_eq!(plan.total_bytes, 4096);
+
+    let mut plan = unsettled_plan(missing(), 4096);
+    settle_plan(&mut plan, Some(folder_of(900, 3 * GB)), Some(ONE_PROJECT));
+    assert_eq!(plan.history_only_reason, Some(HistoryOnlyReason::Large));
+    assert!(plan.history_only);
+
+    let mut plan = unsettled_plan(missing(), 4096);
+    settle_plan(
+        &mut plan,
+        Some(folder_of(LARGE_FOLDER_FILES, 50 * 1024 * 1024)),
+        Some(ONE_PROJECT),
+    );
+    assert_eq!(plan.history_only_reason, Some(HistoryOnlyReason::Large));
+
+    // Just under both lines: a copy, with its second confirmation.
+    let mut plan = unsettled_plan(missing(), 4096);
+    settle_plan(
+        &mut plan,
+        Some(folder_of(
+            LARGE_FOLDER_FILES - 1,
+            LARGE_FOLDER_BYTES - 4096 - 1,
+        )),
+        Some(ONE_PROJECT),
+    );
+    assert_eq!(plan.history_only_reason, None);
+    assert!(plan.copies_folder && plan.needs_confirm);
+
+    // The reasons in their order: room first, then the folder's shape.
+    assert_eq!(
+        history_only_reason(&folder_of(1, 1), &parent, true),
+        Some(HistoryOnlyReason::TooLarge)
+    );
+    assert_eq!(
+        history_only_reason(&folder_of(1, 3 * GB), &parent, false),
+        Some(HistoryOnlyReason::ManyProjects)
+    );
+}
+
+#[test]
+fn an_older_target_keeps_the_copy_and_its_refusal() {
+    let mut answer = probe_answer(FolderState::Missing, Some(7 * GB));
+    answer.can_create_folder = false;
+    let mut plan = unsettled_plan(Some(answer), 4096);
+    settle_plan(&mut plan, Some(folder_of(10, 30 * GB)), Some(ONE_PROJECT));
+    assert!(!plan.history_only_available);
+    assert_eq!(plan.history_only_reason, Some(HistoryOnlyReason::TooLarge));
+    assert!(plan.copies_folder && !plan.history_only);
+    assert!(plan.copy_refusal.is_some());
+}
+
+#[test]
+fn a_folder_already_there_moves_only_the_history_without_a_choice() {
+    let mut plan = unsettled_plan(
+        Some(probe_answer(FolderState::Exists, Some(100 * GB))),
+        4096,
+    );
+    // (A folder there is not read: nothing of it would go.)
+    settle_plan(&mut plan, None, None);
+    assert!(!plan.folder_missing && !plan.copies_folder && !plan.history_only);
+    assert!(plan.folder.is_none() && plan.history_only_reason.is_none());
+    assert!(plan.refusal.is_none() && plan.copy_refusal.is_none());
+    assert_eq!(plan.total_bytes, 4096);
+
+    // No room even for the history: refused whichever way.
+    let mut plan = unsettled_plan(
+        Some(probe_answer(
+            FolderState::Missing,
+            Some(FREE_SPACE_MARGIN_BYTES),
+        )),
+        4096,
+    );
+    settle_plan(&mut plan, Some(folder_of(10, GB)), Some(ONE_PROJECT));
+    assert_eq!(
+        plan.refusal.as_ref().and_then(refusal_of),
+        Some(TransferRefusal::BundleTooLarge)
+    );
+    assert!(plan.copy_refusal.is_none());
+
+    // No answer from the target: its refusal stands, nothing is suggested.
+    let mut plan = unsettled_plan(None, 4096);
+    plan.refusal = Some(TransferRefusal::TargetUnreachable.into());
+    settle_plan(&mut plan, None, None);
+    assert!(!plan.folder_missing && plan.history_only_reason.is_none());
+    assert_eq!(
+        plan.refusal.as_ref().and_then(refusal_of),
+        Some(TransferRefusal::TargetUnreachable)
+    );
 }
 
 // ─── The bundle ──────────────────────────────────────────────────────────
@@ -1129,6 +1447,134 @@ async fn a_folder_already_on_the_target_is_never_written_over() {
     assert!(!env.claude_config_dir.exists(), "no history written either");
 }
 
+/// A history-only move of the Claude session that ran in `packaging/`
+/// inside its folder.
+fn history_only_manifest(project: &Path, files: &[SourceFile]) -> BundleManifest {
+    let mut paths = claude_paths(project);
+    paths.root = "/work/demo/brand".into();
+    let mut m = manifest(
+        AgentType::ClaudeCode,
+        SID,
+        paths,
+        FolderSpec {
+            home_relative: Some("Work/demo".into()),
+            absolute: None,
+        },
+        files,
+        false,
+    );
+    m.cwd_relative = "packaging".into();
+    m.creates_folder = true;
+    m
+}
+
+#[tokio::test]
+async fn only_the_history_lands_in_a_folder_made_empty() {
+    let (_tmp, root) = real_tempdir();
+    let db = fresh_in_memory_db().await;
+    let env = target_env(&root);
+    let (files, project) = claude_source(&root);
+    let m = history_only_manifest(&project, &files);
+
+    let result = import(&db, &env, bundle_bytes(&m, &files, None))
+        .await
+        .expect("imported");
+    let dest_root = env.home.join("Work/demo");
+    let dest_cwd = dest_root.join("packaging");
+    assert!(result.folder_created && !result.folder_copied);
+    assert_eq!(result.folder_path, dest_root.to_string_lossy());
+    assert!(dest_cwd.is_dir(), "the agent's directory is made too");
+    assert_eq!(fs::read_dir(&dest_root).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_dir(&dest_cwd).unwrap().count(),
+        0,
+        "and left empty"
+    );
+    let dest_project = env.claude_config_dir.join("projects").join(
+        crate::commands::quick_ask::claude_project_dir_name(&dest_cwd.to_string_lossy()),
+    );
+    let records = lines_json(&dest_project.join(format!("{SID}.jsonl")));
+    for record in records.iter().filter(|r| r.get("cwd").is_some()) {
+        assert_eq!(record["cwd"], dest_cwd.to_string_lossy().to_string());
+    }
+    let row = conversation_service::get_by_id(&db.conn, result.conversation_id)
+        .await
+        .unwrap();
+    assert_eq!(row.folder_id, result.folder_id);
+
+    // Both at once is not a manifest.
+    let mut both = history_only_manifest(&project, &files);
+    both.copies_folder = true;
+    assert_eq!(
+        refusal(check_manifest(&both, &limits())),
+        TransferRefusal::BundleInvalid
+    );
+}
+
+#[tokio::test]
+async fn a_folder_made_empty_is_never_made_over_something_there() {
+    // There by now (since the probe): used as it is, nothing written in it.
+    let (_tmp, root) = real_tempdir();
+    let db = fresh_in_memory_db().await;
+    let env = target_env(&root);
+    let (files, project) = claude_source(&root);
+    let dest_root = env.home.join("Work/demo");
+    fs::create_dir_all(&dest_root).unwrap();
+    fs::write(dest_root.join("README.md"), "theirs").unwrap();
+    let mut m = history_only_manifest(&project, &files);
+    m.cwd_relative = String::new();
+    m.paths.root = m.paths.cwd.clone();
+    let result = import(&db, &env, bundle_bytes(&m, &files, None))
+        .await
+        .expect("imported");
+    assert!(!result.folder_created && !result.folder_copied);
+    assert_eq!(fs::read_dir(&dest_root).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(dest_root.join("README.md")).unwrap(),
+        "theirs"
+    );
+
+    // A file in its place: refused, nothing written.
+    let (_tmp, root) = real_tempdir();
+    let db = fresh_in_memory_db().await;
+    let env = target_env(&root);
+    let (files, project) = claude_source(&root);
+    fs::create_dir_all(env.home.join("Work")).unwrap();
+    fs::write(env.home.join("Work/demo"), "a file").unwrap();
+    let m = history_only_manifest(&project, &files);
+    assert_eq!(
+        refusal(import(&db, &env, bundle_bytes(&m, &files, None)).await),
+        TransferRefusal::TargetFolderConflict
+    );
+    assert!(!env.claude_config_dir.exists(), "no history written");
+
+    // Outside the home, or in a hidden folder: refused as a copy would be.
+    let (_tmp, root) = real_tempdir();
+    let db = fresh_in_memory_db().await;
+    let env = target_env(&root);
+    let (files, project) = claude_source(&root);
+    for absolute in ["/tmp/codeg-history-only", "~/.ssh/demo"] {
+        let mut m = history_only_manifest(&project, &files);
+        m.folder.absolute = Some(absolute.into());
+        assert_eq!(
+            refusal(import(&db, &env, bundle_bytes(&m, &files, None)).await),
+            TransferRefusal::TargetFolderInvalid
+        );
+    }
+    assert!(!Path::new("/tmp/codeg-history-only").exists());
+    assert!(!env.home.join(".ssh").exists());
+
+    // A failure placing the history takes the made folders back.
+    fs::create_dir_all(&env.claude_config_dir).unwrap();
+    fs::write(env.claude_config_dir.join("projects"), "in the way").unwrap();
+    let m = history_only_manifest(&project, &files);
+    assert_eq!(
+        refusal(import(&db, &env, bundle_bytes(&m, &files, None)).await),
+        TransferRefusal::TransferFailed
+    );
+    assert!(!env.home.join("Work").exists(), "the made folders are gone");
+}
+
 #[tokio::test]
 async fn a_codex_thread_lands_beside_codex_s_own_and_is_never_overwritten() {
     let (_tmp, root) = real_tempdir();
@@ -1352,6 +1798,7 @@ async fn the_probe_says_what_a_move_would_do() {
         .unwrap();
     assert_eq!(missing.folder_state, FolderState::Missing);
     assert!(missing.folder_writable);
+    assert!(missing.can_create_folder, "it can make the folder empty");
     assert!(missing.refusal.is_none() && !is_duplicate(&missing));
     assert!(assess(&missing).is_ok());
 

@@ -9,15 +9,19 @@
 //!   what it would do ([`ImportProbeRequest`] → [`ImportProbeResponse`]), and
 //!   then streams one bundle to it: a zstd-compressed tar whose first entry is
 //!   the [`BundleManifest`], then `history/<root>/<path>` entries (the agent's
-//!   files, RAW) and, when the folder is missing on the target,
-//!   `folder/<path>` entries. After the target answers with the new
+//!   files, RAW) and, when the folder is missing on the target and the user
+//!   copies it, `folder/<path>` entries. A missing folder can instead be left
+//!   behind: only the history goes, and the target makes the folder empty
+//!   (see [`HistoryOnlyReason`] for when that is suggested). After the target
+//!   answers with the new
 //!   conversation, the source is archived in codeg only: marked completed and
 //!   given a move record (`record`) that links to the copy. A Codex thread is
 //!   never archived, renamed or touched in Codex.
 //! * **The target** ([`target`]) only ever writes under its user's home: the
 //!   history files into the agent stores it resolves itself (Claude Code's
 //!   project folder for the session's directory, Codex's `sessions/`, pi's
-//!   bucket), and the folder into a directory that did not exist. Every path
+//!   bucket), and the folder into a directory that did not exist (copied, or
+//!   made empty). Every path
 //!   in the bundle is relative and checked; the paths INSIDE the history are
 //!   rewritten for this machine (home, folder, the agents' own directories)
 //!   as they are extracted. Everything lands in a staging directory first,
@@ -58,14 +62,57 @@ pub const CONFIRM_THRESHOLD_BYTES: u64 = 200 * 1024 * 1024;
 /// Room a move leaves free on the target's disk beyond what it writes.
 pub const FREE_SPACE_MARGIN_BYTES: u64 = 512 * 1024 * 1024;
 
+/// A folder copy of at least this many bytes is large: moving only the
+/// history is suggested.
+pub const LARGE_FOLDER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// A folder copy of at least this many files is large too.
+pub const LARGE_FOLDER_FILES: u64 = 50_000;
+
+/// `bytes` as people read it: `"30.5 GB"`. Binary multiples with one decimal
+/// above bytes, as the desktop's `formatBytes` writes them, so a detail
+/// reads the same as the dialog around it.
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let shown = format!("{value:.1}");
+    if shown == "1024.0" && unit < UNITS.len() - 1 {
+        return format!("1.0 {}", UNITS[unit + 1]);
+    }
+    format!("{shown} {}", UNITS[unit])
+}
+
+/// A "too large" refusal that names its sizes: readable in `detail`, and as
+/// byte counts in the localization params (`needed` and `free` or `limit`)
+/// for clients that write the sizes in the user's language.
+fn too_large(detail: String, sizes: [(&str, u64); 2]) -> AppCommandError {
+    let mut error = TransferRefusal::BundleTooLarge.error_with(Some(detail));
+    let params = error.i18n_params.get_or_insert_with(BTreeMap::new);
+    for (name, value) in sizes {
+        params.insert(name.to_string(), value.to_string());
+    }
+    error
+}
+
 /// Refuse a move of `needed` bytes onto a disk with `free` bytes left.
 pub fn check_free_space(needed: u64, free: Option<u64>) -> Result<(), AppCommandError> {
     match free {
-        Some(free) if needed.saturating_add(FREE_SPACE_MARGIN_BYTES) > free => {
-            Err(TransferRefusal::BundleTooLarge.error_with(Some(format!(
-                "{needed} bytes to write, {free} bytes free there"
-            ))))
-        }
+        Some(free) if needed.saturating_add(FREE_SPACE_MARGIN_BYTES) > free => Err(too_large(
+            format!(
+                "{} to write, {} free there",
+                format_bytes(needed),
+                format_bytes(free)
+            ),
+            [("needed", needed), ("free", free)],
+        )),
         _ => Ok(()),
     }
 }
@@ -77,12 +124,30 @@ pub fn check_free_space(needed: u64, free: Option<u64>) -> Result<(), AppCommand
 pub fn check_target_room(needed: u64, probe: &ImportProbeResponse) -> Result<(), AppCommandError> {
     check_free_space(needed, probe.free_bytes)?;
     if probe.max_bundle_bytes > 0 && needed > probe.max_bundle_bytes {
-        return Err(TransferRefusal::BundleTooLarge.error_with(Some(format!(
-            "{needed} bytes to send, {} bytes at most there",
-            probe.max_bundle_bytes
-        ))));
+        return Err(too_large(
+            format!(
+                "{} to send, {} at most there",
+                format_bytes(needed),
+                format_bytes(probe.max_bundle_bytes)
+            ),
+            [("needed", needed), ("limit", probe.max_bundle_bytes)],
+        ));
     }
     Ok(())
+}
+
+/// Why moving only the history is suggested for a folder missing on the
+/// target (copying it stays the default otherwise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryOnlyReason {
+    /// The copy does not fit there (its disk, or what one bundle may carry).
+    TooLarge,
+    /// The folder holds several projects rather than being one (a parent
+    /// such as `~/Work`).
+    ManyProjects,
+    /// The copy is large ([`LARGE_FOLDER_BYTES`], [`LARGE_FOLDER_FILES`]).
+    Large,
 }
 
 /// The agents whose history a move carries.
@@ -257,8 +322,14 @@ pub struct BundleManifest {
     #[serde(default)]
     pub cwd_relative: String,
     /// The bundle carries the folder (`folder/…` entries); the target folder
-    /// must not exist. Without it, the target folder must exist.
+    /// must not exist. Without it (and without `creates_folder`), the target
+    /// folder must exist.
     pub copies_folder: bool,
+    /// Only the history goes and the folder was missing on the target: the
+    /// target makes it, empty, when it is still missing (and uses it as it is
+    /// when it is there by now). Never with `copies_folder`.
+    #[serde(default)]
+    pub creates_folder: bool,
     /// Replace a copy of this session already on the target.
     #[serde(default)]
     pub replace: bool,
@@ -285,7 +356,8 @@ pub struct ImportProbeRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FolderState {
-    /// Not there: the move copies it.
+    /// Not there: the move copies it, or (only the history going) makes it
+    /// empty.
     Missing,
     /// There, a directory: used as it is, nothing copied.
     Exists,
@@ -326,6 +398,10 @@ pub struct ImportProbeResponse {
     /// Free space where the folder lands, when the target can tell.
     #[serde(default)]
     pub free_bytes: Option<u64>,
+    /// This target makes a missing folder empty when only the history goes
+    /// (`BundleManifest::creates_folder`); an older one does not.
+    #[serde(default)]
+    pub can_create_folder: bool,
 }
 
 /// What the target answers once the bundle is in place.
@@ -346,6 +422,9 @@ pub struct ImportResult {
     pub replaced: bool,
     pub history_files: u64,
     pub folder_copied: bool,
+    /// The folder was missing and made empty (only the history went).
+    #[serde(default)]
+    pub folder_created: bool,
     pub bytes: u64,
 }
 

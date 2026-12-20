@@ -54,6 +54,9 @@ pub struct RunSessionTransferParams {
     pub target_folder: Option<String>,
     #[serde(default)]
     pub replace: bool,
+    /// A folder missing there is made empty and only the history goes.
+    #[serde(default)]
+    pub history_only: bool,
 }
 
 pub async fn run_session_transfer(
@@ -72,6 +75,7 @@ pub async fn run_session_transfer(
         RunOptions {
             target_folder: params.target_folder,
             replace: params.replace,
+            history_only: params.history_only,
         },
     )
     .await

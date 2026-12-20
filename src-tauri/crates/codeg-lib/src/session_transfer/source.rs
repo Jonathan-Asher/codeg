@@ -14,14 +14,16 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::bundle::{
-    receiver_stream, scan_folder, write_bundle, ChannelWriter, ChunkResult, FolderScan, SourceFile,
+    folder_shape, receiver_stream, scan_folder, write_bundle, ChannelWriter, ChunkResult,
+    FolderScan, FolderShape, SourceFile,
 };
 use super::paths::{home_relative, source_folder_is_safe};
 use super::record::{self, MoveRecord};
 use super::{
     is_supported_agent, refusal_of, BundleManifest, ConversationMeta, FolderSpec, FolderState,
-    HistoryFile, HistoryRoot, ImportProbeRequest, ImportProbeResponse, ImportResult, SourceInfo,
-    SourcePaths, TagMeta, TransferRefusal, BUNDLE_VERSION, CONFIRM_THRESHOLD_BYTES,
+    HistoryFile, HistoryOnlyReason, HistoryRoot, ImportProbeRequest, ImportProbeResponse,
+    ImportResult, SourceInfo, SourcePaths, TagMeta, TransferRefusal, BUNDLE_VERSION,
+    CONFIRM_THRESHOLD_BYTES, LARGE_FOLDER_BYTES, LARGE_FOLDER_FILES,
 };
 use crate::acp::manager::ConnectionManager;
 use crate::app_error::AppCommandError;
@@ -656,19 +658,99 @@ pub struct TransferPlan {
     pub target: Option<ImportProbeResponse>,
     pub history: Vec<PlanFile>,
     pub history_bytes: u64,
-    /// The folder is missing there and goes with the session.
+    /// The folder is missing there: it is copied, or (only the history
+    /// going) made empty. The user chooses; the plan says which it suggests.
+    pub folder_missing: bool,
+    /// The folder is missing there and goes with the session (the plan's
+    /// choice; `history_only` is the other).
     pub copies_folder: bool,
-    /// What the folder copy carries (when it is copied).
+    /// The folder is missing there and only the history goes: the folder is
+    /// made empty there, its files stay here (the plan's choice).
+    pub history_only: bool,
+    /// The target can make the folder empty (an older codeg cannot).
+    pub history_only_available: bool,
+    /// Why only the history is suggested, and chosen above, for a missing
+    /// folder; `None`: copying is.
+    pub history_only_reason: Option<HistoryOnlyReason>,
+    /// What a copy of the folder would carry, whenever it is missing there
+    /// (whichever is chosen).
     pub folder: Option<FolderScan>,
+    /// The folder's top level, whenever it is missing there.
+    pub folder_shape: Option<FolderShape>,
+    /// Why copying the missing folder cannot go (room there) while moving
+    /// only the history can. Shown with the copy choice.
+    pub copy_refusal: Option<AppCommandError>,
+    /// What the plan's choice sends.
     pub total_bytes: u64,
     pub confirm_threshold_bytes: u64,
     pub needs_confirm: bool,
     /// The target already has this session: "replace" is needed.
     pub duplicate: bool,
     pub replace_allowed: bool,
-    /// Why the move cannot go ahead as planned (the target's answer, or a
-    /// target folder to choose).
+    /// Why the move cannot go ahead whichever way the folder goes (the
+    /// target's answer, a target folder to choose, no room even for the
+    /// history).
     pub refusal: Option<AppCommandError>,
+}
+
+/// Why only the history should go for a folder missing on the target:
+/// the copy does not fit there, or the folder holds many projects, or it is
+/// large. `None` when copying it is fine (a normal project folder).
+pub fn history_only_reason(
+    scan: &FolderScan,
+    shape: &FolderShape,
+    copy_refused: bool,
+) -> Option<HistoryOnlyReason> {
+    if copy_refused {
+        Some(HistoryOnlyReason::TooLarge)
+    } else if shape.holds_many_projects() {
+        Some(HistoryOnlyReason::ManyProjects)
+    } else if scan.bytes >= LARGE_FOLDER_BYTES || scan.files >= LARGE_FOLDER_FILES {
+        Some(HistoryOnlyReason::Large)
+    } else {
+        None
+    }
+}
+
+/// Settle what the plan sends, once the target answered and (for a missing
+/// folder) the folder was read: the room there for the history alone and
+/// for the copy, whether only the history is suggested, and the totals of
+/// the choice made. Changes nothing anywhere.
+pub fn settle_plan(plan: &mut TransferPlan, scan: Option<FolderScan>, shape: Option<FolderShape>) {
+    plan.folder_missing = plan
+        .target
+        .as_ref()
+        .is_some_and(|answer| answer.folder_state == FolderState::Missing);
+    plan.history_only_available = plan
+        .target
+        .as_ref()
+        .is_some_and(|answer| answer.can_create_folder);
+    if plan.folder_missing {
+        plan.folder = scan;
+        plan.folder_shape = shape;
+    }
+    let folder_bytes = plan.folder.as_ref().map_or(0, |scan| scan.bytes);
+    if plan.refusal.is_none() {
+        // (No answer means a refusal is set already.)
+        if let Some(answer) = &plan.target {
+            plan.refusal = super::check_target_room(plan.history_bytes, answer).err();
+            if plan.refusal.is_none() && plan.folder_missing {
+                plan.copy_refusal =
+                    super::check_target_room(plan.history_bytes + folder_bytes, answer).err();
+            }
+        }
+    }
+    plan.history_only_reason = match (&plan.folder, &plan.folder_shape) {
+        (Some(scan), Some(shape)) if plan.folder_missing => {
+            history_only_reason(scan, shape, plan.copy_refusal.is_some())
+        }
+        _ => None,
+    };
+    plan.history_only =
+        plan.folder_missing && plan.history_only_available && plan.history_only_reason.is_some();
+    plan.copies_folder = plan.folder_missing && !plan.history_only;
+    plan.total_bytes = plan.history_bytes + if plan.copies_folder { folder_bytes } else { 0 };
+    plan.needs_confirm = plan.total_bytes > CONFIRM_THRESHOLD_BYTES;
 }
 
 /// Say what moving `conversation_id` to `target` would do. Refusals of the
@@ -703,8 +785,14 @@ pub async fn plan_transfer(
             })
             .collect(),
         history_bytes: history.bytes(),
+        folder_missing: false,
         copies_folder: false,
+        history_only: false,
+        history_only_available: false,
+        history_only_reason: None,
         folder: None,
+        folder_shape: None,
+        copy_refusal: None,
         total_bytes: 0,
         confirm_threshold_bytes: CONFIRM_THRESHOLD_BYTES,
         needs_confirm: false,
@@ -728,29 +816,31 @@ pub async fn plan_transfer(
                     plan.refusal = assess(&answer).err();
                     plan.duplicate = is_duplicate(&answer);
                     plan.replace_allowed = answer.replace_allowed;
-                    plan.copies_folder = answer.folder_state == FolderState::Missing;
                     plan.target = Some(answer);
                 }
                 Err(e) => plan.refusal = Some(e),
             }
         }
     }
-    if plan.copies_folder {
+    let missing = plan
+        .target
+        .as_ref()
+        .is_some_and(|answer| answer.folder_state == FolderState::Missing);
+    let (scan, shape) = if missing {
+        // Read for both choices: what a copy carries, and whether the folder
+        // is one project or a parent of many.
         let root = prepared.root.clone();
-        let scan = tokio::task::spawn_blocking(move || scan_folder(&root))
-            .await
-            .map_err(|e| TransferRefusal::TransferFailed.error_with(Some(e.to_string())))?
-            .map_err(|e| TransferRefusal::FolderMissing.error_with(Some(e.to_string())))?;
-        plan.folder = Some(scan);
-    }
-    plan.total_bytes = plan.history_bytes + plan.folder.as_ref().map_or(0, |scan| scan.bytes);
-    plan.needs_confirm = plan.total_bytes > CONFIRM_THRESHOLD_BYTES;
-    if plan.refusal.is_none() {
-        // (No answer means a refusal is set already.)
-        if let Some(answer) = &plan.target {
-            plan.refusal = super::check_target_room(plan.total_bytes, answer).err();
-        }
-    }
+        let (scan, shape) =
+            tokio::task::spawn_blocking(move || (scan_folder(&root), folder_shape(&root)))
+                .await
+                .map_err(|e| TransferRefusal::TransferFailed.error_with(Some(e.to_string())))?;
+        let scan =
+            scan.map_err(|e| TransferRefusal::FolderMissing.error_with(Some(e.to_string())))?;
+        (Some(scan), Some(shape))
+    } else {
+        (None, None)
+    };
+    settle_plan(&mut plan, scan, shape);
     Ok(plan)
 }
 
@@ -761,6 +851,9 @@ pub async fn plan_transfer(
 pub struct RunOptions {
     pub target_folder: Option<String>,
     pub replace: bool,
+    /// When the folder is missing there: make it empty and send only the
+    /// history, instead of copying it. (No effect when it is there.)
+    pub history_only: bool,
 }
 
 /// A move that went through.
@@ -901,6 +994,7 @@ pub fn build_manifest(
         folder,
         cwd_relative: prepared.cwd_relative.clone(),
         copies_folder,
+        creates_folder: false,
         replace,
         conversation: prepared.meta.clone(),
         files: history
@@ -1039,7 +1133,14 @@ pub async fn run_transfer(
     if is_duplicate(&answer) && !options.replace {
         return Err(TransferRefusal::AlreadyOnTarget.into());
     }
-    let copies_folder = answer.folder_state == FolderState::Missing;
+    let missing = answer.folder_state == FolderState::Missing;
+    let creates_folder = missing && options.history_only;
+    let copies_folder = missing && !options.history_only;
+    if creates_folder && !answer.can_create_folder {
+        return Err(TransferRefusal::TargetOutdated.error_with(Some(
+            "it cannot make an empty folder for a move of only the history".into(),
+        )));
+    }
 
     close_session(manager, &env.move_env, &prepared).await?;
     // Read after the close: the agent may have written its last records.
@@ -1059,7 +1160,7 @@ pub async fn run_transfer(
         history.bytes() + folder_scan.as_ref().map_or(0, |scan| scan.bytes),
         &answer,
     )?;
-    let manifest = build_manifest(
+    let mut manifest = build_manifest(
         env,
         &prepared,
         &history,
@@ -1068,6 +1169,7 @@ pub async fn run_transfer(
         folder_scan.as_ref(),
         options.replace,
     );
+    manifest.creates_folder = creates_folder;
     tracing::info!(
         "[session-transfer] conversation {conversation_id}: moving {} session {} to {} ({} \
          history files, {} bytes; folder {})",
@@ -1078,6 +1180,7 @@ pub async fn run_transfer(
         history.bytes(),
         match &folder_scan {
             Some(scan) => format!("copied, {} files, {} bytes", scan.files, scan.bytes),
+            None if creates_folder => "left here, made empty there".to_string(),
             None => "already there".to_string(),
         }
     );
