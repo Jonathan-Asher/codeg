@@ -13,6 +13,7 @@ use crate::parsers::{
     truncate_str, AgentEnv, AgentParser, ParseError,
 };
 
+mod narration;
 pub(crate) mod subagent_thread;
 mod transcript_cache;
 pub(crate) mod usage_calls;
@@ -4131,6 +4132,9 @@ fn tool_input_json(tool_name: &str, input: &serde_json::Value) -> String {
         .map_or_else(|| input.to_string(), |canonical| canonical.to_string())
 }
 
+/// A `thinking` block that holds a note the model wrote between tool calls is
+/// part of the reply (see [`narration`]).
+///
 /// `pub(crate)`: shared with `parsers::qoder` (same `text`/`thinking`/
 /// `tool_use`/`server_tool_use` block shapes).
 pub(crate) fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock> {
@@ -4156,7 +4160,11 @@ pub(crate) fn extract_assistant_content(value: &serde_json::Value) -> Vec<Conten
                     }
                 }
                 "thinking" => {
-                    if let Some(text) = item.get("thinking").and_then(|t| t.as_str()) {
+                    if let Some(note) = narration::narration_text(item) {
+                        blocks.push(ContentBlock::Text {
+                            text: note.to_string(),
+                        });
+                    } else if let Some(text) = item.get("thinking").and_then(|t| t.as_str()) {
                         blocks.push(ContentBlock::Thinking {
                             text: text.to_string(),
                         });
@@ -4549,7 +4557,8 @@ pub(crate) type SubagentTranscript = (
 /// timeline `tool_call` entry anchors into the returned `AgentToolCall` vec by
 /// ordinal (`child_index`), which stays exact because the vec keeps arrival
 /// order: results are joined by id afterwards and never reorder it. `thinking`
-/// is read from the Anthropic field name (`thinking`), `text` from `text`;
+/// is read from the Anthropic field name (`thinking`), `text` from `text`, and
+/// a `thinking` block that holds a note is a `text` entry (see [`narration`]);
 /// unknown block kinds (`redacted_thinking`, …) stay ignored. One API call is
 /// written as several records that PARTITION its content blocks (measured on
 /// real transcripts: no block repeats across the records of one `message.id`),
@@ -4718,17 +4727,14 @@ pub(crate) fn parse_subagent_tool_calls(path: &PathBuf) -> SubagentTranscript {
                             // transcript. Guard-railed per entry so one
                             // pathologically large block cannot balloon the
                             // stats payload attached to every ToolResult.
-                            if let Some(text) = item
-                                .get(if block_type == "thinking" {
-                                    "thinking"
-                                } else {
-                                    "text"
-                                })
-                                .and_then(|v| v.as_str())
+                            let note = narration::narration_text(item);
+                            let entry_type = if note.is_some() { "text" } else { block_type };
+                            if let Some(text) = note
+                                .or_else(|| item.get(block_type).and_then(|v| v.as_str()))
                                 .filter(|s| !s.is_empty())
                             {
                                 timeline.push(AgentTimelineEntry {
-                                    entry_type: block_type.to_string(),
+                                    entry_type: entry_type.to_string(),
                                     text: Some(truncate_str(text, TIMELINE_ENTRY_MAX_CHARS)),
                                     child_index: None,
                                 });
@@ -5725,6 +5731,46 @@ mod tests {
             );
         }
         assert_eq!(calls[0].output_preview.as_deref(), Some("1\theader"));
+    }
+
+    /// A sub-agent's notes between tool calls read like the text they are, as
+    /// its live card shows them.
+    #[test]
+    fn a_subagents_notes_between_tool_calls_are_text_in_the_timeline() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        for block in [
+            json!({
+                "type": "thinking", "thinking": "Which file holds it?",
+                "signature": narration::signatures::THINKING
+            }),
+            json!({
+                "type": "thinking", "thinking": "Opening the config.",
+                "signature": narration::signatures::NARRATION
+            }),
+            json!({
+                "type": "tool_use", "id": "tu1", "name": "Read",
+                "input": {"file_path": "/a"}
+            }),
+            json!({
+                "type": "thinking", "thinking": "",
+                "signature": narration::signatures::NARRATION
+            }),
+        ] {
+            writeln!(file, "{}", subagent_record_undated(block)).unwrap();
+        }
+        let (_, timeline, _, _, _) = parse_subagent_tool_calls(&file.path().to_path_buf());
+        let entries: Vec<(&str, Option<&str>)> = timeline
+            .iter()
+            .map(|e| (e.entry_type.as_str(), e.text.as_deref()))
+            .collect();
+        assert_eq!(
+            entries,
+            vec![
+                ("thinking", Some("Which file holds it?")),
+                ("text", Some("Opening the config.")),
+                ("tool_call", None),
+            ]
+        );
     }
 
     #[test]
@@ -8145,6 +8191,99 @@ mod tests {
             ),
         ]);
         assert_eq!(interrupted.turns.len(), 2);
+    }
+
+    /// One response as Claude Code records it since Opus 5: reasoning whose
+    /// text the API left out, the note the model wrote before its call (a
+    /// `thinking` block too), and the call. The note is part of the reply, once,
+    /// and does not merge into the reasoning beside it.
+    #[test]
+    fn a_note_between_tool_calls_is_reply_text() {
+        let usage = json!({
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0
+        });
+        let detail = parse_lines_into_detail(&[
+            assistant_block_line(
+                "a1",
+                "msg-note",
+                "2026-03-01T10:00:00Z",
+                json!({
+                    "type": "thinking", "thinking": "",
+                    "signature": narration::signatures::THINKING
+                }),
+                usage.clone(),
+            ),
+            assistant_block_line(
+                "a2",
+                "msg-note",
+                "2026-03-01T10:00:01Z",
+                json!({
+                    "type": "thinking", "thinking": "The parser is fine, so I'll run the tests.",
+                    "signature": narration::signatures::NARRATION
+                }),
+                usage.clone(),
+            ),
+            assistant_block_line(
+                "a3",
+                "msg-note",
+                "2026-03-01T10:00:02Z",
+                json!({
+                    "type": "tool_use", "id": "toolu_1", "name": "Bash",
+                    "input": {"command": "make test"}
+                }),
+                usage.clone(),
+            ),
+            json!({
+                "type": "user",
+                "timestamp": "2026-03-01T10:00:03Z",
+                "uuid": "u-result",
+                "message": {"role": "user", "content": [{
+                    "type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"
+                }]}
+            })
+            .to_string(),
+            assistant_block_line(
+                "a4",
+                "msg-reasoning",
+                "2026-03-01T10:00:04Z",
+                json!({
+                    "type": "thinking", "thinking": "All green, nothing left to do.",
+                    "signature": narration::signatures::THINKING
+                }),
+                usage.clone(),
+            ),
+            assistant_block_line(
+                "a5",
+                "msg-reasoning",
+                "2026-03-01T10:00:05Z",
+                json!({"type": "text", "text": "The tests pass."}),
+                usage,
+            ),
+        ]);
+        let said: Vec<(&str, &str)> = detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(("text", text.as_str())),
+                ContentBlock::Thinking { text } if !text.is_empty() => {
+                    Some(("thinking", text.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            vec![
+                ("text", "The parser is fine, so I'll run the tests."),
+                ("thinking", "All green, nothing left to do."),
+                ("text", "The tests pass."),
+            ]
+        );
+        assert_eq!(total_usage_tokens(&detail), 240);
     }
 
     #[test]
