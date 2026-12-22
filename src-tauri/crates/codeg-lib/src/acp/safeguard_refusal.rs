@@ -18,9 +18,18 @@
 //! loop reads updates first). The rejection's own message and data are read
 //! too: the adapter's v2 core puts the error text in the message.
 //!
+//! claude-agent-acp 0.117.1 (#1818) tells a 403 from a sign-out: it answers the
+//! prompt with a normal `end_turn` that carries an AIR failure record of the
+//! reason [`FORBIDDEN_REASON`], action `retry`, titled with the raw error. Taken
+//! at its word, codeg would show that text over a Retry button that gets the
+//! same refusal, and report a refused delegated child as one that finished
+//! without a word. [`in_failure_record`] reads the refusal there. Any other
+//! 403 (a firewall's, a gateway's) keeps the record. Both shapes stay
+//! supported, since an adapter from before 0.117.1 can be the one installed.
+//!
 //! The turn then ends as a `refusal` with its own verdict ([`ERROR_CODE`]),
 //! which names the classifier's category when the text gives one and offers
-//! no sign-in.
+//! neither a sign-in nor a retry.
 
 use std::sync::LazyLock;
 
@@ -37,6 +46,10 @@ pub(crate) const ERROR_CODE: &str = "turn_failed_safeguard_refusal";
 /// conversation status, the pet, a parent's delegation outcome) already knows
 /// it as a failed turn.
 pub(crate) const STOP_REASON: &str = "refusal";
+
+/// The `reason` claude-agent-acp gives the failure record of an HTTP 403 that a
+/// new sign-in cannot fix (`AIR_FAILURE_POLICY.forbidden`).
+const FORBIDDEN_REASON: &str = "forbidden";
 
 /// A request the safety classifier refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +175,26 @@ pub(crate) fn in_rejection(e: &agent_client_protocol::Error) -> Option<Safeguard
         }
     }
     classify(&text)
+}
+
+/// The refusal behind the AIR failure record (`sessionFailure`, as the adapter
+/// sent it) that an answered prompt carries. `seen` is what the turn's raw SDK
+/// stream reported as its latest error; a custom agent that runs the adapter has
+/// no such stream, and the record's own words are read.
+pub(crate) fn in_failure_record(
+    record: &serde_json::Value,
+    seen: Option<SafeguardRefusal>,
+) -> Option<SafeguardRefusal> {
+    let field = |key: &str| record.get(key).and_then(serde_json::Value::as_str);
+    if field("reason") != Some(FORBIDDEN_REASON) {
+        return None;
+    }
+    seen.or_else(|| {
+        [field("title"), field("details")]
+            .into_iter()
+            .flatten()
+            .find_map(classify)
+    })
 }
 
 /// The verdict's English line: the backend's own account of the turn, and the
@@ -369,6 +402,50 @@ mod tests {
         );
         assert_eq!(
             in_rejection(&agent_client_protocol::Error::auth_required().data("Please sign in")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_forbidden_record_can_be_the_refusal() {
+        let record = |reason: &str, title: &str| {
+            serde_json::json!({
+                "id": "turn-1:error",
+                "revision": 1,
+                "category": "service",
+                "severity": "error",
+                "title": title,
+                "reason": reason,
+                "actions": ["retry"],
+            })
+        };
+        // What the raw SDK stream reported decides, and without it the
+        // record's own words do.
+        assert_eq!(
+            in_failure_record(
+                &record("forbidden", "The request to Claude was refused."),
+                refusal(Some("bio"))
+            ),
+            refusal(Some("bio"))
+        );
+        assert_eq!(
+            in_failure_record(&record("forbidden", POOL_REFUSAL), None),
+            refusal(Some("cyber"))
+        );
+        // Another 403 is the adapter's to tell.
+        assert_eq!(
+            in_failure_record(
+                &record(
+                    "forbidden",
+                    "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare"
+                ),
+                None
+            ),
+            None
+        );
+        // So is every other failure.
+        assert_eq!(
+            in_failure_record(&record("other", POOL_REFUSAL), refusal(Some("cyber"))),
             None
         );
     }

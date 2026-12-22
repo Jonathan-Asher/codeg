@@ -6113,6 +6113,67 @@ mod tests {
         let _ = dispatcher.await;
     }
 
+    /// A child whose prompt the provider's safety classifier refused ends its
+    /// turn with `safeguard_refusal::STOP_REASON`: its parent hears of a refused
+    /// child, not of one that finished without a word.
+    #[tokio::test]
+    async fn a_content_refusal_reaches_the_parent_as_a_refused_child() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/refused-child").await;
+        let parent =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        let (broker, driver) = stage_pending_delegation("c-refused", 45).await;
+        let call_id = broker
+            .peek_first_pending_call_id()
+            .await
+            .expect("a pending call");
+        let child = conversation_service::create_with_delegation(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            None,
+            None,
+            Some(crate::acp::delegation::spawner::DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-c-refused".into(),
+                delegation_call_id: call_id,
+                assistant: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let mgr = ConnectionManager::new();
+        mgr.connections.lock().await.insert(
+            "c-refused".to_string(),
+            fake_connection_with_state("c-refused", Some(child.id)),
+        );
+
+        let env = EventEnvelope {
+            seq: 1,
+            connection_id: "c-refused".to_string(),
+            payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
+                session_id: "s".into(),
+                stop_reason: crate::acp::safeguard_refusal::STOP_REASON.into(),
+                agent_type: "claude_code".into(),
+            },
+        };
+        handle_event(&db.conn, &mgr, &env, Some(&broker), None)
+            .await
+            .unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(2), driver)
+            .await
+            .expect("the turn's end settles the call")
+            .unwrap();
+        match &outcome {
+            DelegationOutcome::Err { code, .. } => assert_eq!(code, "child_refusal"),
+            other => panic!("expected Err{{child_refusal}}, got {other:?}"),
+        }
+    }
+
     /// Defense-in-depth: a terminal `Error` alone (no trailing
     /// `Disconnected`) must still drain the broker. In production
     /// `Disconnected` always follows, but the in-process bus is a

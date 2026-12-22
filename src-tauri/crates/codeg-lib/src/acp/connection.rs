@@ -20291,8 +20291,29 @@ async fn run_conversation_loop(
                             // but says so only as a reply chunk; its trajectory
                             // holds the typed account (see
                             // `antigravity_turn_failure`).
+                            //
+                            // A content refusal of the provider's safety
+                            // classifier rides here too since claude-agent-acp
+                            // 0.117.1 (see `safeguard_refusal`). Its record is
+                            // not published: the turn ends as the refusal it is,
+                            // with codeg's own verdict and no Retry button.
+                            let content_refusal = air_session_failure(response.meta.as_ref())
+                                .and_then(|record| {
+                                    crate::acp::safeguard_refusal::in_failure_record(
+                                        record,
+                                        cb_state.claude_safeguard_refusal.take(),
+                                    )
+                                });
+                            if let Some(refusal) = &content_refusal {
+                                tracing::info!(
+                                    category = refusal.category.as_deref().unwrap_or("none"),
+                                    "[ACP] the provider's safety classifier refused the prompt's \
+                                     content: ending the turn as a refusal"
+                                );
+                            }
                             let terminal_failure =
                                 match response_session_failure(response.meta.as_ref()) {
+                                    Some(_) if content_refusal.is_some() => None,
                                     Some(record) => Some(record),
                                     None if agent_type == AgentType::Antigravity
                                         && matches!(response.stop_reason, StopReason::EndTurn) =>
@@ -20369,7 +20390,9 @@ async fn run_conversation_loop(
                             // explained by the AIR banner, so synthesizing an
                             // "empty" toast on top would misdiagnose a dead
                             // connection as "the agent produced nothing".
-                            let (reason_str, empty_report) = if terminal_failure
+                            let (reason_str, empty_report) = if content_refusal.is_some() {
+                                (crate::acp::safeguard_refusal::STOP_REASON, None)
+                            } else if terminal_failure
                                 .as_ref()
                                 .is_some_and(|record| record.severity == "error")
                             {
@@ -20377,9 +20400,17 @@ async fn run_conversation_loop(
                             } else {
                                 finish_turn_reason(&probe, raw_reason_str, stderr_tail)
                             };
-                            if let Some(err_event) =
-                                turn_failure_error_event(reason_str, agent_type, empty_report.as_ref())
-                            {
+                            let err_event = match &content_refusal {
+                                Some(refusal) => Some(
+                                    crate::acp::safeguard_refusal::error_event(agent_type, refusal),
+                                ),
+                                None => turn_failure_error_event(
+                                    reason_str,
+                                    agent_type,
+                                    empty_report.as_ref(),
+                                ),
+                            };
+                            if let Some(err_event) = err_event {
                                 emit_with_state(state, emitter, err_event).await;
                             }
                             // Clean completions only — a canceled/empty turn
@@ -26581,8 +26612,9 @@ struct CodeBuddyLiveState {
     held_auth_failures: Option<Vec<SessionFailureRecord>>,
     /// The content refusal Claude Code's raw SDK stream reported as the turn's
     /// latest error, if that error was one (see `safeguard_refusal`). Read
-    /// when the prompt comes back rejected as `authRequired`, which is how
-    /// such a refusal arrives; cleared at each prompt.
+    /// when the prompt comes back rejected as `authRequired` or answered with a
+    /// `forbidden` failure record, which is how such a refusal arrives; cleared
+    /// at each prompt.
     claude_safeguard_refusal: Option<crate::acp::safeguard_refusal::SafeguardRefusal>,
     /// Pi's live structured channel (`acp::pi_meta`): the run Pi started by
     /// itself showing as a turn, its sub-agent and job cards, compaction.
@@ -64405,20 +64437,58 @@ mod claude_auth_retry_tests {
     }
 
     /// One Claude Code turn over the real conversation loop whose prompt the
-    /// mock agent rejects with a bare `authRequired`, as claude-agent-acp does,
-    /// after mirroring `frame` on the raw SDK stream if there is one. The CLI
-    /// reports a valid sign-in, so a sign-in failure WOULD be retried on a
-    /// fresh process. Returns the events the turn published and whether a
-    /// restart was asked for.
+    /// mock agent rejects with a bare `authRequired`, as claude-agent-acp did
+    /// before 0.117.1 and does for a sign-out, after mirroring `frame` on the
+    /// raw SDK stream if there is one. The CLI reports a valid sign-in, so a
+    /// sign-in failure WOULD be retried on a fresh process. Returns the events
+    /// the turn published and whether a restart was asked for.
     #[cfg(unix)]
     async fn refused_prompt(frame: Option<serde_json::Value>) -> (Vec<AcpEvent>, bool) {
-        refused_prompt_with(frame, r#"{"loggedIn": true, "authMethod": "claude.ai"}"#).await
+        refused_prompt_with(frame, SIGNED_IN).await
     }
 
     /// [`refused_prompt`] with the CLI's `auth status` answer given.
     #[cfg(unix)]
     async fn refused_prompt_with(
         frame: Option<serde_json::Value>,
+        cli_status: &str,
+    ) -> (Vec<AcpEvent>, bool) {
+        failed_prompt(
+            frame,
+            Err(agent_client_protocol::Error::auth_required()),
+            cli_status,
+        )
+        .await
+    }
+
+    /// The answer claude-agent-acp 0.117.1+ gives a prompt that got an HTTP 403
+    /// with the error text `title`.
+    #[cfg(unix)]
+    fn forbidden_answer(title: &str) -> agent_client_protocol::schema::v1::PromptResponse {
+        let meta = serde_json::json!({ "jetbrains": { "air": {
+            "version": 1,
+            "sessionFailure": {
+                "id": "prompt-1:error",
+                "revision": 1,
+                "category": "service",
+                "severity": "error",
+                "title": title,
+                "reason": "forbidden",
+                "actions": ["retry"],
+            },
+        } } });
+        agent_client_protocol::schema::v1::PromptResponse::new(StopReason::EndTurn)
+            .meta(meta.as_object().expect("an object").clone())
+    }
+
+    /// [`refused_prompt_with`] with the agent's `answer` to the prompt given.
+    #[cfg(unix)]
+    async fn failed_prompt(
+        frame: Option<serde_json::Value>,
+        answer: Result<
+            agent_client_protocol::schema::v1::PromptResponse,
+            agent_client_protocol::Error,
+        >,
         cli_status: &str,
     ) -> (Vec<AcpEvent>, bool) {
         use agent_client_protocol::schema::v1::PromptResponse;
@@ -64438,7 +64508,10 @@ mod claude_auth_retry_tests {
                                 serde_json::json!({ "sessionId": "s1", "message": frame }),
                             )?)?;
                         }
-                        responder.respond_with_error(agent_client_protocol::Error::auth_required())
+                        match answer.clone() {
+                            Ok(response) => responder.respond(response),
+                            Err(error) => responder.respond_with_error(error),
+                        }
                     },
                     on_receive_request!(),
                 )
@@ -64582,25 +64655,100 @@ mod claude_auth_retry_tests {
         on_connection_stack(|| async {
             let (seen, respawn) = refused_prompt(Some(refused_request_frame())).await;
             assert!(!respawn, "a refusal is never sent again on a fresh process");
-            let verdicts: Vec<(Option<String>, String)> = seen
+            assert_ended_as_cyber_refusal(&seen);
+        });
+    }
+
+    /// The turn published one verdict, codeg's own for a content refusal, no
+    /// failure record (its buttons would be the wrong ones), and ended as a
+    /// `refusal`, which a parent reads as a refused child
+    /// (`lifecycle::forward_turn_complete_to_broker`).
+    #[cfg(unix)]
+    fn assert_ended_as_cyber_refusal(seen: &[AcpEvent]) {
+        let verdicts: Vec<(Option<String>, String)> = seen
+            .iter()
+            .filter_map(|event| match event {
+                AcpEvent::Error { code, message, .. } => Some((code.clone(), message.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(verdicts.len(), 1, "{seen:?}");
+        let (code, message) = &verdicts[0];
+        assert_eq!(
+            code.as_deref(),
+            Some(crate::acp::safeguard_refusal::ERROR_CODE)
+        );
+        assert!(message.contains("(cyber)"), "{message}");
+        assert!(message.contains("sign-in is fine"), "{message}");
+        assert!(
+            !seen
+                .iter()
+                .any(|event| matches!(event, AcpEvent::SessionFailure { .. })),
+            "{seen:?}"
+        );
+        assert!(
+            matches!(
+                seen.last(),
+                Some(AcpEvent::TurnComplete { stop_reason, .. }) if stop_reason == "refusal"
+            ),
+            "{seen:?}"
+        );
+    }
+
+    /// The CLI's `auth status` answer when it is signed in.
+    #[cfg(unix)]
+    const SIGNED_IN: &str = r#"{"loggedIn": true, "authMethod": "claude.ai"}"#;
+
+    /// claude-agent-acp 0.117.1+ answers the same refusal with `end_turn` and a
+    /// failure record. The turn ends the way it did before: as a refusal, with
+    /// codeg's verdict instead of the raw error over a Retry button.
+    #[cfg(unix)]
+    #[test]
+    fn a_safety_refusal_the_adapter_reports_as_forbidden_ends_the_turn_the_same_way() {
+        on_connection_stack(|| async {
+            // With the raw SDK stream, and without it (a custom agent that runs
+            // the adapter): then the record's title says it.
+            for frame in [Some(refused_request_frame()), None] {
+                let (seen, respawn) =
+                    failed_prompt(frame, Ok(forbidden_answer(POOL_REFUSAL)), SIGNED_IN).await;
+                assert!(!respawn, "{seen:?}");
+                assert_ended_as_cyber_refusal(&seen);
+            }
+        });
+    }
+
+    /// A 403 that no safety classifier sent stays the adapter's to tell: its
+    /// record, Retry button and all, on the `end_turn` it came with.
+    #[cfg(unix)]
+    #[test]
+    fn another_forbidden_request_keeps_the_adapters_record() {
+        on_connection_stack(|| async {
+            let title = "Failed to authenticate. API Error: 403 Attention Required! | Cloudflare";
+            let mut frame = refused_request_frame();
+            frame["message"]["content"][0]["text"] = title.into();
+            let (seen, respawn) =
+                failed_prompt(Some(frame), Ok(forbidden_answer(title)), SIGNED_IN).await;
+            assert!(!respawn, "{seen:?}");
+            let records: Vec<(&str, &[String])> = seen
                 .iter()
                 .filter_map(|event| match event {
-                    AcpEvent::Error { code, message, .. } => Some((code.clone(), message.clone())),
+                    AcpEvent::SessionFailure { record } => {
+                        Some((record.title.as_str(), record.actions.as_slice()))
+                    }
                     _ => None,
                 })
                 .collect();
-            assert_eq!(verdicts.len(), 1, "{seen:?}");
-            let (code, message) = &verdicts[0];
-            assert_eq!(
-                code.as_deref(),
-                Some(crate::acp::safeguard_refusal::ERROR_CODE)
+            assert_eq!(records, vec![(title, &["retry".to_string()][..])], "{seen:?}");
+            assert!(
+                !seen
+                    .iter()
+                    .any(|event| matches!(event, AcpEvent::Error { .. })),
+                "{seen:?}"
             );
-            assert!(message.contains("(cyber)"), "{message}");
-            assert!(message.contains("sign-in is fine"), "{message}");
             assert!(
                 matches!(
                     seen.last(),
-                    Some(AcpEvent::TurnComplete { stop_reason, .. }) if stop_reason == "refusal"
+                    Some(AcpEvent::TurnComplete { stop_reason, .. }) if stop_reason == "end_turn"
                 ),
                 "{seen:?}"
             );
