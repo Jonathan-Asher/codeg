@@ -22,7 +22,7 @@
 //!
 //! 1. **Images by reference.** Every base64 image (an object with `data` and an
 //!    `image/*` `mime_type`, also inside JSON carried as a string) is kept in
-//!    [`crate::web::live_images`]; its `data` becomes a small placeholder PNG
+//!    [`crate::live_images`]; its `data` becomes a small placeholder PNG
 //!    and a `data_ref` field names the path that serves the real one. An image
 //!    is never emptied: half an image decodes to nothing, and an empty one is
 //!    a failed image on every client.
@@ -54,7 +54,7 @@ use crate::presence::IOS_CLIENT_PROTOCOL;
 
 /// Subprotocol prefix a client offers to state the largest text frame it
 /// accepts, e.g. `codeg-max-frame.67108864`.
-pub const MAX_FRAME_PROTOCOL_PREFIX: &str = "codeg-max-frame.";
+pub use codeg_lib::web::MAX_FRAME_PROTOCOL_PREFIX;
 
 /// The default message limit of `URLSessionWebSocketTask`.
 pub const IOS_DEFAULT_MESSAGE_LIMIT: usize = 1024 * 1024;
@@ -611,7 +611,7 @@ mod tests {
 
     fn store() -> LiveImageStore {
         // A private store per test: tests run in parallel.
-        super::super::live_images::tests_support::store()
+        crate::live_images::tests_support::store()
     }
 
     fn frame(msg: &Value, cap: usize) -> Frame {
@@ -702,7 +702,7 @@ mod tests {
         assert_eq!(block["mime_type"], "image/png");
         let path = block["data_ref"].as_str().unwrap();
         let key = path
-            .strip_prefix(super::super::live_images::LIVE_IMAGE_PATH_PREFIX)
+            .strip_prefix(crate::live_images::LIVE_IMAGE_PATH_PREFIX)
             .unwrap();
         let (mime, bytes) = images.get(key).expect("the image is served by reference");
         assert_eq!(mime, "image/png");
@@ -954,9 +954,9 @@ mod tests {
     /// with a 2 MB tool output, sent to an iOS app on the 1 MiB default.
     #[test]
     fn an_oversized_background_activity_event_fits_the_legacy_budget() {
-        use crate::acp::types::{AcpEvent, EventEnvelope};
-        use crate::models::message::MessageTurn;
-        use crate::web::ws_attach::ServerMsg;
+        use codeg_lib::acp::types::{AcpEvent, EventEnvelope};
+        use codeg_lib::models::message::MessageTurn;
+        use crate::ws_attach::ServerMsg;
         use std::sync::Arc;
 
         let turn: MessageTurn = serde_json::from_value(json!({

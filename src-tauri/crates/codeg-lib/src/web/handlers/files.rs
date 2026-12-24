@@ -729,7 +729,7 @@ impl UploadEnv {
 /// is a lower bound in that case, which means the cap may admit one
 /// extra upload before tripping. That's strictly better than refusing
 /// to serve.
-async fn current_uploads_total_bytes(uploads_root: &std::path::Path) -> u64 {
+pub async fn current_uploads_total_bytes(uploads_root: &std::path::Path) -> u64 {
     let mut total: u64 = 0;
     let mut bucket_iter = match tokio::fs::read_dir(uploads_root).await {
         Ok(it) => it,
@@ -1432,47 +1432,6 @@ pub async fn finalize_staged_upload(
 // ---------------------------------------------------------------------------
 // Upload limits
 // ---------------------------------------------------------------------------
-
-/// The upload caps a client should apply before sending, from
-/// `POST /api/upload_limits`.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UploadLimitsInfo {
-    /// Per-file cap for images, documents and every other non-media file.
-    pub max_file_bytes: u64,
-    /// Per-file cap for video and audio (`mediaTypes`).
-    pub max_media_bytes: u64,
-    /// The content types that take `maxMediaBytes`. A file sent without one
-    /// of them counts as media by a known video/audio extension.
-    pub media_types: [&'static str; 2],
-    /// `CODEG_UPLOAD_MAX_TOTAL_BYTES` when set: a cap on everything the
-    /// uploads directory holds.
-    pub max_total_bytes: Option<u64>,
-    /// What that cap leaves right now (on disk + in-flight reservations).
-    pub remaining_total_bytes: Option<u64>,
-    /// Resumable upload (`upload_attachment_create` and friends).
-    pub resumable: super::resumable_upload::ResumableLimitsInfo,
-}
-
-pub async fn upload_limits_info() -> Json<UploadLimitsInfo> {
-    let env = UploadEnv::live();
-    let remaining_total_bytes = match env.quota_cap {
-        Some(cap) => {
-            let used = current_uploads_total_bytes(&env.uploads_root).await;
-            let in_flight = env.in_flight.load(Ordering::Acquire);
-            Some(cap.saturating_sub(used.saturating_add(in_flight)))
-        }
-        None => None,
-    };
-    Json(UploadLimitsInfo {
-        max_file_bytes: env.limits.file_bytes,
-        max_media_bytes: env.limits.media_bytes,
-        media_types: ["video/*", "audio/*"],
-        max_total_bytes: env.quota_cap,
-        remaining_total_bytes,
-        resumable: super::resumable_upload::ResumableLimitsInfo::current(),
-    })
-}
 
 #[cfg(test)]
 mod tests {

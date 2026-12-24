@@ -9,7 +9,9 @@ pub mod port_probe;
 pub mod proxy_auth;
 pub mod shutdown;
 pub mod socket_inherit;
-pub mod ws_frame_cap;
+
+/// WebSocket subprotocol prefix clients use to advertise their maximum frame size.
+pub const MAX_FRAME_PROTOCOL_PREFIX: &str = "codeg-max-frame.";
 
 pub use port_probe::{PortState, WebServicePortProbe};
 
@@ -745,7 +747,7 @@ pub async fn do_start_web_server_with_state(
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let handle = (runtime.spawn_server)(
         listener,
-        app_state,
+        app_state.clone(),
         token.clone(),
         static_dir,
         shutdown_signal,
@@ -1059,7 +1061,7 @@ pub(crate) async fn do_start_web_server_tauri(
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let handle = (runtime.spawn_server)(
         listener,
-        app_state,
+        app_state.clone(),
         token.clone(),
         static_dir,
         shutdown_signal,

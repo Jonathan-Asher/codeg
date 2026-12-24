@@ -1361,7 +1361,10 @@ pub fn build_router_with_srn(
                 upload_limits().multipart_body_limit(),
             )),
         )
-        .route("/upload_limits", post(handlers::files::upload_limits_info))
+        .route(
+            "/upload_limits",
+            post(handlers::resumable_upload::upload_limits_info),
+        )
         // Resumable form of `/upload_attachment` (see
         // `handlers::resumable_upload`). The chunk body is read as a raw
         // stream and bounded by the size declared at create.

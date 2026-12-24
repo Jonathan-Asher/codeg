@@ -1345,13 +1345,13 @@ fn the_result_is_kept_in_the_harness_cache_outside_the_backup() {
 #[test]
 fn both_runtimes_start_the_check() {
     let desktop = include_str!("../../lib.rs");
-    let server = include_str!("../../bin/codeg_server.rs");
+    let server = include_str!("../../../../codeg-web/src/bin/codeg_server.rs");
     assert!(desktop.contains("crate::harness::updates::build("));
     assert!(desktop.contains("spawn(crate::harness::updates::run(checker))"));
     assert!(server.contains("codeg_lib::harness::updates::build("));
     assert!(server.contains("tokio::spawn(codeg_lib::harness::updates::run(checker))"));
     // and both answer the two commands
-    let router = include_str!("../../web/router.rs");
+    let router = include_str!("../../../../codeg-web/src/router.rs");
     assert!(router.contains("handlers::harness_updates::harness_updates)"));
     assert!(router.contains("handlers::harness_updates::harness_check_updates)"));
     assert!(desktop.contains("crate::commands::harness_updates::harness_updates,"));

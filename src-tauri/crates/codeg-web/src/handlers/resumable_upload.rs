@@ -640,6 +640,47 @@ pub async fn cancel_upload(Json(request): Json<UploadIdRequest>) -> Json<bool> {
     Json(LIVE.cancel(&request.upload_id))
 }
 
+/// The upload caps a client should apply before sending, from
+/// `POST /api/upload_limits`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadLimitsInfo {
+    /// Per-file cap for images, documents and every other non-media file.
+    pub max_file_bytes: u64,
+    /// Per-file cap for video and audio (`mediaTypes`).
+    pub max_media_bytes: u64,
+    /// The content types that take `maxMediaBytes`. A file sent without one
+    /// of them counts as media by a known video/audio extension.
+    pub media_types: [&'static str; 2],
+    /// `CODEG_UPLOAD_MAX_TOTAL_BYTES` when set: a cap on everything the
+    /// uploads directory holds.
+    pub max_total_bytes: Option<u64>,
+    /// What that cap leaves right now (on disk + in-flight reservations).
+    pub remaining_total_bytes: Option<u64>,
+    /// Resumable upload (`upload_attachment_create` and friends).
+    pub resumable: ResumableLimitsInfo,
+}
+
+pub async fn upload_limits_info() -> Json<UploadLimitsInfo> {
+    let env = super::files::UploadEnv::live();
+    let remaining_total_bytes = match env.quota_cap {
+        Some(cap) => {
+            let used = super::files::current_uploads_total_bytes(&env.uploads_root).await;
+            let in_flight = env.in_flight.load(std::sync::atomic::Ordering::Acquire);
+            Some(cap.saturating_sub(used.saturating_add(in_flight)))
+        }
+        None => None,
+    };
+    Json(UploadLimitsInfo {
+        max_file_bytes: env.limits.file_bytes,
+        max_media_bytes: env.limits.media_bytes,
+        media_types: ["video/*", "audio/*"],
+        max_total_bytes: env.quota_cap,
+        remaining_total_bytes,
+        resumable: ResumableLimitsInfo::current(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

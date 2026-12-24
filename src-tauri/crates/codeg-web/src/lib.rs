@@ -16,6 +16,7 @@ pub mod router;
 pub mod serve;
 pub mod ws;
 pub mod ws_attach;
+pub mod ws_frame_cap;
 pub mod ws_liveness;
 
 // Re-export the shared web primitives that stay in `codeg-lib::web` (because
@@ -27,7 +28,7 @@ pub use codeg_lib::web::{
     find_static_dir_fallback, find_static_dir_standalone, generate_random_token,
     get_local_addresses, load_web_service_config, port_probe, proxy_auth,
     resolve_persisted_server_token, shutdown, socket_inherit, update_web_service_config_core,
-    ws_frame_cap, PortState, WebServerInfo, WebServerState, WebServiceConfig, WebServicePortProbe,
+    PortState, WebServerInfo, WebServerState, WebServiceConfig, WebServicePortProbe,
     DEFAULT_WEB_SERVICE_HOST, DEFAULT_WEB_SERVICE_PORT, WEB_SERVICE_HOST_CANDIDATES,
 };
 

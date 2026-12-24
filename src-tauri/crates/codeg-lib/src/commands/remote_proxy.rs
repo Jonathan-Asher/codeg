@@ -76,7 +76,7 @@ use crate::commands::clipboard;
 use crate::db::service::remote_workspace_connection_service;
 use crate::db::AppDatabase;
 use crate::models::{RemoteWorkspaceConnectionInfo, ToHeaderMap};
-use crate::web::ws_frame_cap::MAX_FRAME_PROTOCOL_PREFIX;
+use crate::web::MAX_FRAME_PROTOCOL_PREFIX;
 use crate::workspace_transfer::{
     TransferDirection, TransferState, WorkspaceTransferManager, WorkspaceTransferProgress,
     WORKSPACE_TRANSFER_PROGRESS_EVENT,
@@ -4953,9 +4953,11 @@ mod tests {
                 .to_owned()
         };
         let events = offered(WS_EVENT_PROTOCOL);
-        let budget = crate::web::ws_frame_cap::FrameBudget::for_client(Some(&events));
-        let limit = budget.limit().expect("the server bounds this socket");
-        assert!(limit <= WS_ANNOUNCED_FRAME_BYTES, "{limit}");
+        let expected_tag = format!("{MAX_FRAME_PROTOCOL_PREFIX}{WS_ANNOUNCED_FRAME_BYTES}");
+        assert!(
+            events.split(',').map(str::trim).any(|p| p == expected_tag),
+            "expected {expected_tag} in {events}"
+        );
         const { assert!(WS_ANNOUNCED_FRAME_BYTES <= WS_ACCEPTED_FRAME_BYTES) };
         assert!(events.starts_with("codeg-events, codeg-token."), "{events}");
 
