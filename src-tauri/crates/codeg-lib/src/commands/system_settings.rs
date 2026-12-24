@@ -52,7 +52,7 @@ pub(crate) const TERMINAL_SHELL_OPTION_CUSTOM: &str = "custom";
 /// bypass list is canonicalized either way, so the page always shows it in the
 /// form it documents (see [`proxy::canonical_no_proxy`]), and checked only
 /// while it is exported (see [`proxy::normalize_no_proxy`]).
-pub(crate) fn normalize_proxy_settings(
+pub fn normalize_proxy_settings(
     settings: SystemProxySettings,
 ) -> Result<SystemProxySettings, AppCommandError> {
     if !settings.enabled {
@@ -90,7 +90,7 @@ pub(crate) fn normalize_proxy_settings(
     })
 }
 
-pub(crate) async fn load_system_proxy_settings(
+pub async fn load_system_proxy_settings(
     conn: &DatabaseConnection,
 ) -> Result<SystemProxySettings, AppCommandError> {
     let raw = app_metadata_service::get_value(conn, SYSTEM_PROXY_SETTINGS_KEY)
@@ -108,7 +108,7 @@ pub(crate) async fn load_system_proxy_settings(
     normalize_proxy_settings(parsed)
 }
 
-pub(crate) async fn load_system_language_settings(
+pub async fn load_system_language_settings(
     conn: &DatabaseConnection,
 ) -> Result<SystemLanguageSettings, AppCommandError> {
     let raw = app_metadata_service::get_value(conn, SYSTEM_LANGUAGE_SETTINGS_KEY)
@@ -240,7 +240,7 @@ pub(crate) fn normalize_terminal_settings(
 /// `default_shell` is the currently stored selection, and only feeds
 /// `resolved_shell`: the picker shows the same rows whatever is selected, but
 /// the line under it has to say what the selection actually resolves to.
-pub(crate) fn build_available_terminal_shells(
+pub fn build_available_terminal_shells(
     default_shell: Option<&str>,
 ) -> AvailableTerminalShells {
     let mut options: Vec<TerminalShellOption> = Vec::new();
@@ -288,11 +288,11 @@ pub(crate) fn build_available_terminal_shells(
 
 /// Probe whether a user-supplied shell path or command exists on the host.
 /// Returns `false` for empty / whitespace-only input.
-pub(crate) fn probe_terminal_shell_path_core(path: &str) -> bool {
+pub fn probe_terminal_shell_path_core(path: &str) -> bool {
     shell_exists(path)
 }
 
-pub(crate) async fn load_system_terminal_settings(
+pub async fn load_system_terminal_settings(
     conn: &DatabaseConnection,
 ) -> Result<SystemTerminalSettings, AppCommandError> {
     let raw = app_metadata_service::get_value(conn, SYSTEM_TERMINAL_SETTINGS_KEY)
@@ -340,7 +340,7 @@ pub async fn apply_persisted_terminal_settings(
 
 /// Persist, apply, and broadcast the default shell in one path shared by the
 /// desktop command and web handler.
-pub(crate) async fn set_system_terminal_settings_core(
+pub async fn set_system_terminal_settings_core(
     conn: &DatabaseConnection,
     config: &TerminalShellRuntimeConfig,
     emitter: &crate::web::event_bridge::EventEmitter,

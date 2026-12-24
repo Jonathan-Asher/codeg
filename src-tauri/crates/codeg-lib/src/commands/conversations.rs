@@ -30,16 +30,16 @@ use crate::web::event_bridge::{
 };
 
 #[derive(Default)]
-pub(crate) struct ListAllConversationsOptions {
-    pub(crate) folder_ids: Option<Vec<i32>>,
-    pub(crate) agent_type: Option<AgentType>,
-    pub(crate) search: Option<String>,
-    pub(crate) sort_by: Option<String>,
-    pub(crate) status: Option<String>,
-    pub(crate) include_children: bool,
+pub struct ListAllConversationsOptions {
+    pub folder_ids: Option<Vec<i32>>,
+    pub agent_type: Option<AgentType>,
+    pub search: Option<String>,
+    pub sort_by: Option<String>,
+    pub status: Option<String>,
+    pub include_children: bool,
 }
 
-pub(crate) async fn list_all_conversations_core(
+pub async fn list_all_conversations_core(
     conn: &sea_orm::DatabaseConnection,
     emitter: &EventEmitter,
     chat_channel_manager: &crate::chat_channel::manager::ChatChannelManager,
@@ -1665,7 +1665,7 @@ impl AsRef<[MessageTurn]> for LoadedFolderConversation {
 
 impl LoadedFolderConversation {
     /// Every turn; those before the read's [`ContentNeed`] may be stubs.
-    pub(crate) fn all_turns(&self) -> &[MessageTurn] {
+    pub fn all_turns(&self) -> &[MessageTurn] {
         self.parsed.as_deref().map_or(&[], |d| d.turns.as_slice())
     }
 
@@ -3074,7 +3074,7 @@ pub async fn get_folder_conversation_outline(
 /// Lives at the wrapper layer (not inside the `_core` fns) so the many
 /// internal/test callers of `create_conversation_core` don't fire sidebar
 /// events, and so `_core` stays a pure DB primitive.
-pub(crate) async fn emit_conversation_upsert(
+pub async fn emit_conversation_upsert(
     emitter: &EventEmitter,
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,

@@ -550,7 +550,7 @@ pub async fn officecli_install(
 /// streaming its output to the UI as `app://officecli-install` log events. The
 /// script owns the download, checksum, install location, and — on Windows — the
 /// persistent User-PATH registration. See `officecli_install_command`.
-pub(crate) async fn officecli_install_core(
+pub async fn officecli_install_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<OfficecliInfo, OfficeToolsError> {

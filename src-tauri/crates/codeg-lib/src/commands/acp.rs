@@ -784,7 +784,7 @@ fn system_agent_is_user_managed(name: &str, install_url: &str) -> AcpError {
 /// For NPX agents: checks the command is spawnable in this process environment.
 /// For Binary agents: checks platform support and that the binary is
 /// already cached locally.
-pub(crate) async fn verify_agent_installed(agent_type: AgentType) -> Result<(), AcpError> {
+pub async fn verify_agent_installed(agent_type: AgentType) -> Result<(), AcpError> {
     let meta = registry::get_agent_meta(agent_type);
     match meta.distribution {
         registry::AgentDistribution::Npx { cmd, .. } => {
@@ -1966,7 +1966,7 @@ fn render_plain_text(
 
 /// Gather environment-diagnostics for the given agent (or a base env report when
 /// `agent_type` is `None`). Read-only; safe to call from the session page.
-pub(crate) async fn acp_env_diagnostics_core(
+pub async fn acp_env_diagnostics_core(
     db: &AppDatabase,
     agent_type: Option<AgentType>,
 ) -> Result<AgentDiagnosticsReport, AcpError> {
@@ -5989,7 +5989,7 @@ fn load_kimi_code_config_json() -> Option<String> {
 /// Every mode also clears any stale `KIMI_MODEL_*` env override (it would
 /// silently win over config.toml).
 #[derive(Debug, Clone)]
-pub(crate) struct KimiCodeConfigUpdate {
+pub struct KimiCodeConfigUpdate {
     pub mode: String,
     pub interface_type: Option<String>,
     pub auth_type: Option<String>,
@@ -6260,7 +6260,7 @@ pub(crate) async fn acp_update_kimi_code_config_core(
 /// `acp_update_kimi_code_config_core` followed by a session staleness refresh.
 /// Shared by the Tauri command and the web handler; returns the count of running
 /// Kimi sessions left on stale (launch-time) config.
-pub(crate) async fn acp_update_kimi_code_config_and_refresh(
+pub async fn acp_update_kimi_code_config_and_refresh(
     update: KimiCodeConfigUpdate,
     db: &AppDatabase,
     manager: &ConnectionManager,
@@ -6301,7 +6301,7 @@ async fn store_claude_model_picker(
 
 /// [`store_claude_model_picker`], then flag the running sessions the ids now
 /// differ from. A bound provider keeps its own ids, in its model JSON.
-pub(crate) async fn acp_update_claude_model_picker_core(
+pub async fn acp_update_claude_model_picker_core(
     models: Vec<String>,
     db: &AppDatabase,
     manager: &ConnectionManager,
@@ -6888,7 +6888,7 @@ pub(crate) async fn antigravity_runtime_env(
 /// CLI cannot open a browser itself: drives `agy acp --login`, which prints a
 /// consent link and waits for the pasted code. Personal Google accounts only.
 /// See [`crate::acp::antigravity_login`].
-pub(crate) async fn acp_antigravity_login_start_core(
+pub async fn acp_antigravity_login_start_core(
     db: &AppDatabase,
     method_id: String,
 ) -> Result<crate::acp::antigravity_login::AntigravityLoginStart, AcpError> {
@@ -6899,7 +6899,7 @@ pub(crate) async fn acp_antigravity_login_start_core(
 /// Deliver the pasted authorization code (or landing-page address) to the
 /// waiting `agy acp --login`, completing the sign-in started by
 /// [`acp_antigravity_login_start_core`].
-pub(crate) async fn acp_antigravity_login_finish_core(
+pub async fn acp_antigravity_login_finish_core(
     handle: String,
     redirect: String,
 ) -> Result<crate::acp::antigravity_login::AntigravityLoginOutcome, AcpError> {
@@ -6907,7 +6907,7 @@ pub(crate) async fn acp_antigravity_login_finish_core(
 }
 
 /// Abandon a pending browser-free sign-in and stop its agent process.
-pub(crate) async fn acp_antigravity_login_cancel_core(handle: String) -> Result<(), AcpError> {
+pub async fn acp_antigravity_login_cancel_core(handle: String) -> Result<(), AcpError> {
     crate::acp::antigravity_login::cancel(handle.trim()).await
 }
 
@@ -6921,7 +6921,7 @@ pub(crate) async fn acp_antigravity_login_cancel_core(handle: String) -> Result<
 /// The lockout is taken BEFORE the connections are enumerated and held across
 /// the `logout`, so a session cannot be spawned into the window and inherit
 /// the credential being erased.
-pub(crate) async fn acp_antigravity_sign_out_core(
+pub async fn acp_antigravity_sign_out_core(
     db: &AppDatabase,
     connection_manager: &crate::acp::manager::ConnectionManager,
 ) -> Result<(), AcpError> {
@@ -6943,7 +6943,7 @@ pub(crate) async fn acp_antigravity_sign_out_core(
     signed_out
 }
 
-pub(crate) async fn acp_pi_project_trust_state_core(
+pub async fn acp_pi_project_trust_state_core(
     db: &AppDatabase,
     workspace: String,
 ) -> Result<PiProjectTrustState, AcpError> {
@@ -6963,7 +6963,7 @@ pub(crate) async fn acp_pi_project_trust_state_core(
 /// Record that the user has seen and kept an existing trust grant, so the launch
 /// gate stops blocking this folder. Writes only codeg's own record — pi's
 /// `trust.json` is untouched, because the grant itself is not changing.
-pub(crate) async fn acp_pi_acknowledge_project_trust_core(workspace: String) -> Result<(), AcpError> {
+pub async fn acp_pi_acknowledge_project_trust_core(workspace: String) -> Result<(), AcpError> {
     tokio::task::spawn_blocking(move || {
         pi_set_trust_acknowledged_at(&pi_trust_ack_path(), Path::new(&workspace), true)
     })
@@ -6986,7 +6986,7 @@ pub(crate) async fn acp_pi_acknowledge_project_trust_core(workspace: String) -> 
 ///
 /// Scoped to the one directory, and never clobbers a `trust.json` codeg can't
 /// parse — that file holds decisions the user made inside pi.
-pub(crate) async fn acp_pi_set_project_trust_core(
+pub async fn acp_pi_set_project_trust_core(
     db: &AppDatabase,
     workspace: String,
     trusted: Option<bool>,
@@ -7149,7 +7149,7 @@ fn pi_write_trust_decision_at(
 /// indistinguishable from ones the user made inside pi (codeg never recorded
 /// provenance), so they are listed for review rather than pruned automatically —
 /// pruning would silently revoke the user's own approvals.
-pub(crate) async fn acp_pi_list_trust_entries_core(
+pub async fn acp_pi_list_trust_entries_core(
     db: &AppDatabase,
 ) -> Result<Vec<PiTrustEntry>, AcpError> {
     let path = pi_settings_dir_from_db(db).await?.join("trust.json");
@@ -7175,7 +7175,7 @@ fn pi_trust_entries_at(path: &Path) -> Vec<PiTrustEntry> {
 /// `settings.json` always (provider/model/thinking level), and `auth.json` only
 /// when an API key is supplied (merge-preserving other providers).
 #[derive(Debug, Clone)]
-pub(crate) struct PiConfigUpdate {
+pub struct PiConfigUpdate {
     pub provider: String,
     pub model: String,
     pub thinking_level: Option<String>,
@@ -7641,7 +7641,7 @@ pub async fn list_pi_model_catalog_core(db: &AppDatabase, data_dir: &Path) -> Pi
 /// `settings.json` first (merge-preserving), then `auth.json` only when an API
 /// key is supplied. Ensures the settings row exists, then emits the agents-updated
 /// event so the settings panel refreshes.
-pub(crate) async fn acp_update_pi_config_core(
+pub async fn acp_update_pi_config_core(
     update: PiConfigUpdate,
     db: &AppDatabase,
     emitter: &EventEmitter,
@@ -7913,7 +7913,7 @@ pub(crate) fn load_pi_config_core() -> PiConfigProjection {
     load_pi_config_at(&pi_agent_dir())
 }
 
-pub(crate) async fn load_pi_config_for_db(db: &AppDatabase) -> Result<PiConfigProjection, AcpError> {
+pub async fn load_pi_config_for_db(db: &AppDatabase) -> Result<PiConfigProjection, AcpError> {
     Ok(load_pi_config_at(&pi_settings_dir_from_db(db).await?))
 }
 
@@ -7978,7 +7978,7 @@ pub(crate) fn resolve_pi_command_path(command: &str) -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn acp_validate_pi_command_core(command: String) -> PiCommandValidation {
+pub fn acp_validate_pi_command_core(command: String) -> PiCommandValidation {
     let Some(resolved_path) = resolve_pi_command_path(&command) else {
         return PiCommandValidation {
             found: false,
@@ -8953,7 +8953,7 @@ async fn load_hermes_local_config_json() -> Option<String> {
 
 /// Structured Hermes config update from the settings UI.
 #[derive(Debug, Clone)]
-pub(crate) struct HermesConfigUpdate {
+pub struct HermesConfigUpdate {
     pub provider: String,
     pub api_key: Option<String>,
     pub model: Option<String>,
@@ -9095,7 +9095,7 @@ pub(crate) fn write_hermes_secret_file(
 /// Write a Hermes config update to `~/.hermes/.env` (the active provider's API
 /// key) and `~/.hermes/config.yaml` (the `model:` section, or a verbatim raw
 /// document in advanced mode).
-pub(crate) fn acp_update_hermes_config_core(
+pub fn acp_update_hermes_config_core(
     update: HermesConfigUpdate,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
@@ -10937,7 +10937,7 @@ async fn run_qoder_probe(
 /// nested `userInfo` to unwrap. A parse failure is reported as `error` with
 /// `logged_in: false`; the panel renders that as "could not check", not as
 /// "signed out", so a CLI output change never reads as a lost session.
-pub(crate) async fn acp_qoder_auth_status_core(
+pub async fn acp_qoder_auth_status_core(
     db: &AppDatabase,
     personal_access_token: Option<String>,
 ) -> crate::acp::types::QoderAuthStatus {
@@ -11136,7 +11136,7 @@ fn cursor_credential_verified(status: &serde_json::Value) -> Option<bool> {
     Some(!message.contains(CURSOR_STATUS_UNVERIFIED_MARKER))
 }
 
-pub(crate) async fn acp_cursor_auth_status_core(
+pub async fn acp_cursor_auth_status_core(
     db: &AppDatabase,
     api_key: Option<String>,
 ) -> crate::acp::types::CursorAuthStatus {
@@ -11217,7 +11217,7 @@ pub(crate) async fn acp_cursor_auth_status_core(
     }
 }
 
-pub(crate) async fn acp_cursor_list_models_core(
+pub async fn acp_cursor_list_models_core(
     db: &AppDatabase,
     api_key: Option<String>,
 ) -> crate::acp::types::CursorModelsResult {
@@ -12165,7 +12165,7 @@ pub async fn acp_preflight(
 /// Diverging any of these from the others reintroduces the
 /// "[UI shows options] != [delegation gets options]" inconsistency that
 /// the multi-agent settings panel was designed to prevent.
-pub(crate) async fn build_session_runtime_env(
+pub async fn build_session_runtime_env(
     db: &AppDatabase,
     agent_type: AgentType,
     session_id: Option<&str>,
@@ -12423,7 +12423,7 @@ pub(crate) async fn refresh_config_staleness(
 /// Tauri command and the web handler so both report how many running sessions
 /// the save left on stale config. Returns that count.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn acp_update_agent_env_and_refresh(
+pub async fn acp_update_agent_env_and_refresh(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
@@ -12441,7 +12441,7 @@ pub(crate) async fn acp_update_agent_env_and_refresh(
 /// by the Tauri command and the web handler; returns the count of running
 /// sessions left on stale config.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn acp_update_agent_preferences_and_refresh(
+pub async fn acp_update_agent_preferences_and_refresh(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
@@ -12670,7 +12670,7 @@ async fn resolve_connect_selection_tx(
 
 /// How [`spawn_and_bind_conversation_selection`] opens the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConnectSpawn {
+pub enum ConnectSpawn {
     /// Return once the session accepts prompts (or failed): an in-process
     /// caller that acts on it straight away.
     UntilReady,
@@ -12726,7 +12726,7 @@ pub(crate) async fn spawn_with_conversation_selection(
 
 /// A spawned connection, and whether binding it to its conversation's row
 /// worked (`Err` only when the connection had already ended).
-pub(crate) struct SpawnedConversationConnection {
+pub struct SpawnedConversationConnection {
     pub connection_id: String,
     pub bound: Result<(), AcpError>,
 }
@@ -12742,7 +12742,7 @@ pub(crate) struct SpawnedConversationConnection {
 /// process holds is `session_busy`, with Reload). Refusing the id instead
 /// showed every such ending as a bare "connection not found".
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn spawn_and_bind_conversation_selection(
+pub async fn spawn_and_bind_conversation_selection(
     manager: &ConnectionManager,
     db: &sea_orm::DatabaseConnection,
     agent_type: AgentType,
@@ -13542,7 +13542,7 @@ pub async fn acp_fork(
 /// a separate agent process, leaving the running turn alone — see
 /// [`ConnectionManager::fork_session_to_new_conversation`]. Shared by the
 /// Tauri command and the web handler.
-pub(crate) async fn acp_fork_to_new_conversation_core(
+pub async fn acp_fork_to_new_conversation_core(
     manager: &ConnectionManager,
     db: &AppDatabase,
     data_dir: &Path,
@@ -13604,7 +13604,7 @@ pub async fn acp_fork_to_new_conversation(
 /// not. See [`ConnectionManager::fork_conversation_to_new_conversation`].
 /// Shared by the Tauri command and the web handler; `owner_window_label` and
 /// `emitter` are the caller's.
-pub(crate) async fn acp_fork_conversation_core(
+pub async fn acp_fork_conversation_core(
     manager: &ConnectionManager,
     db: &AppDatabase,
     data_dir: &Path,
@@ -13736,7 +13736,7 @@ pub async fn acp_disconnect(
 /// Keepalive touch. `viewed` marks the session as the one the user is looking
 /// at (the active tab), which ranks it for the warm set — see
 /// `idle_sweep::WarmPolicy`.
-pub(crate) async fn acp_touch_connection_core(
+pub async fn acp_touch_connection_core(
     manager: &ConnectionManager,
     connection_id: &str,
     viewed: bool,
@@ -13773,7 +13773,7 @@ pub async fn acp_release_connection(
 /// What a connect's `allowOutsideWriter` asks for: the user saw that another
 /// process runs the session and chose to connect anyway, or (by default) the
 /// connect waits for that process.
-pub(crate) fn outside_writer_policy(
+pub fn outside_writer_policy(
     allow_outside_writer: Option<bool>,
 ) -> crate::acp::manager::OutsideWriterPolicy {
     if allow_outside_writer.unwrap_or(false) {
@@ -13786,7 +13786,7 @@ pub(crate) fn outside_writer_policy(
 /// Whether a process codeg did not start runs `session_id`, and how its
 /// transcript stands. A session view polls it while it waits for that process
 /// to finish, and connects once it has (see `acp::outside_writer`).
-pub(crate) async fn acp_outside_writer_status_core(
+pub async fn acp_outside_writer_status_core(
     manager: &ConnectionManager,
     agent_type: AgentType,
     session_id: String,
@@ -13809,7 +13809,7 @@ pub async fn acp_outside_writer_status(
 /// conversation's own selectors — so the connect that follows shares the
 /// connection through the dedup. See [`ConnectionManager::preconnect`].
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn acp_preconnect_core(
+pub async fn acp_preconnect_core(
     manager: &ConnectionManager,
     db: &AppDatabase,
     data_dir: &Path,
@@ -13914,7 +13914,7 @@ pub async fn acp_list_connections(
     Ok(manager.list_connections().await)
 }
 
-pub(crate) async fn acp_get_session_snapshot_core(
+pub async fn acp_get_session_snapshot_core(
     manager: &ConnectionManager,
     connection_id: &str,
 ) -> Result<Option<crate::acp::LiveSessionSnapshot>, AcpError> {
@@ -13934,7 +13934,7 @@ pub async fn acp_get_session_snapshot(
     acp_get_session_snapshot_core(&manager, &connection_id).await
 }
 
-pub(crate) async fn acp_get_session_snapshot_by_conversation_core(
+pub async fn acp_get_session_snapshot_by_conversation_core(
     manager: &ConnectionManager,
     conversation_id: i32,
 ) -> Result<Option<crate::acp::LiveSessionSnapshot>, AcpError> {
@@ -13976,7 +13976,7 @@ pub async fn acp_get_session_snapshot_by_conversation(
 /// launched in the folder it is in NOW: one still running in the folder it left
 /// (a client that missed the move, or a turn that was in flight) is not
 /// something to attach to — the next prompt there is refused anyway.
-pub(crate) async fn acp_find_connection_for_conversation_core(
+pub async fn acp_find_connection_for_conversation_core(
     manager: &ConnectionManager,
     db: &sea_orm::DatabaseConnection,
     conversation_id: i32,
@@ -14058,7 +14058,7 @@ pub async fn acp_find_connection_for_conversation(
     .await
 }
 
-pub(crate) async fn acp_get_agent_status_core(
+pub async fn acp_get_agent_status_core(
     agent_type: AgentType,
     db: &AppDatabase,
 ) -> Result<crate::acp::types::AcpAgentStatus, AcpError> {
@@ -14149,7 +14149,7 @@ pub async fn acp_get_agent_status(
     acp_get_agent_status_core(agent_type, &db).await
 }
 
-pub(crate) async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>, AcpError> {
+pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>, AcpError> {
     let platform = registry::current_platform();
     let agent_types = registry::all_acp_agents();
 
@@ -15001,7 +15001,7 @@ pub(crate) async fn acp_update_agent_config_core(
 /// staleness refresh. Shared by the Tauri command and the web handler; returns
 /// the count of running sessions left on stale config.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn acp_update_agent_config_and_refresh(
+pub async fn acp_update_agent_config_and_refresh(
     agent_type: AgentType,
     config_json: Option<String>,
     system_instructions_content: Option<String>,
@@ -15456,7 +15456,7 @@ pub async fn acp_reveal_hermes_home(app: tauri::AppHandle) -> Result<(), AcpErro
     Ok(())
 }
 
-pub(crate) async fn acp_download_agent_binary_core(
+pub async fn acp_download_agent_binary_core(
     agent_type: AgentType,
     version_override: Option<String>,
     task_id: String,
@@ -15677,7 +15677,7 @@ async fn run_streaming_command(
 /// An updater that finds nothing newer also succeeds; the re-probed version is
 /// what tells the caller whether anything changed. Sessions already running
 /// keep the build they started with until they reconnect.
-pub(crate) async fn acp_update_system_agent_core(
+pub async fn acp_update_system_agent_core(
     agent_type: AgentType,
     task_id: String,
     db: &AppDatabase,
@@ -15833,7 +15833,7 @@ pub async fn acp_update_system_agent(
 /// uv preflight check's "Install uv" fix. After this succeeds,
 /// `resolve_uvx_command()` resolves the cached uvx, so a subsequent preflight /
 /// agent-status reports uv as available.
-pub(crate) async fn acp_install_uv_tool_core(
+pub async fn acp_install_uv_tool_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
@@ -15886,7 +15886,7 @@ pub async fn acp_install_uv_tool(
     acp_install_uv_tool_core(task_id, &emitter).await
 }
 
-pub(crate) async fn acp_detect_agent_local_version_core(
+pub async fn acp_detect_agent_local_version_core(
     agent_type: AgentType,
     conn: &sea_orm::DatabaseConnection,
     emitter: &EventEmitter,
@@ -15980,7 +15980,7 @@ pub async fn acp_detect_agent_local_version(
 /// The newest upstream release of an agent that is newer than codeg's pin and
 /// that Custom install can fetch, for Version Status' "Upgrade to unreviewed
 /// latest". The settings page asks once each time the user opens the agent.
-pub(crate) async fn acp_fetch_agent_latest_release_core(
+pub async fn acp_fetch_agent_latest_release_core(
     agent_type: AgentType,
 ) -> Result<Option<latest_release::AgentLatestRelease>, AcpError> {
     latest_release::resolve(agent_type)
@@ -16026,7 +16026,7 @@ async fn refresh_codex_catalog_after_install(
     }
 }
 
-pub(crate) async fn acp_prepare_npx_agent_core(
+pub async fn acp_prepare_npx_agent_core(
     agent_type: AgentType,
     registry_version: Option<String>,
     version_override: Option<String>,
@@ -16291,7 +16291,7 @@ fn binary_uninstall_left_user_install(
     )))
 }
 
-pub(crate) async fn acp_uninstall_agent_core(
+pub async fn acp_uninstall_agent_core(
     agent_type: AgentType,
     task_id: String,
     db: &AppDatabase,
@@ -16395,7 +16395,7 @@ const PI_CODING_AGENT_PACKAGE: &str = "@earendil-works/pi-coding-agent";
 /// preflight (see [`crate::acp::connection`]) guards against. Reuses the same
 /// EACCES user-prefix and EEXIST `--force` fallbacks as every other npm agent
 /// install.
-pub(crate) async fn acp_install_pi_binary_core(
+pub async fn acp_install_pi_binary_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
@@ -16435,7 +16435,7 @@ pub async fn acp_install_pi_binary(
 /// envelope; the npm subprocess output isn't streamed (the shared helper
 /// collects it via `.output()`), but the Started/Log/Completed/Failed events
 /// drive the same install-log block in the panel.
-pub(crate) async fn acp_uninstall_pi_binary_core(
+pub async fn acp_uninstall_pi_binary_core(
     task_id: String,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
@@ -16476,7 +16476,7 @@ pub async fn acp_uninstall_pi_binary(
     acp_uninstall_pi_binary_core(task_id, &emitter).await
 }
 
-pub(crate) async fn acp_reorder_agents_core(
+pub async fn acp_reorder_agents_core(
     agent_types: &[AgentType],
     db: &AppDatabase,
     emitter: &EventEmitter,
@@ -16521,7 +16521,7 @@ pub async fn acp_list_agent_skills(
 /// [`acp_list_agent_skills`]; with `include_broken`, dangling links under a
 /// skill's name are listed too (owner `broken`), so the page can offer to
 /// repair or remove them.
-pub(crate) async fn acp_list_agent_skills_with(
+pub async fn acp_list_agent_skills_with(
     agent_type: AgentType,
     workspace_path: Option<String>,
     include_broken: bool,
@@ -16632,7 +16632,7 @@ pub(crate) async fn acp_list_agent_skills_with(
 /// (`acp::opencode_skills`), so its menu reads them all, with the environment
 /// OpenCode is launched with; every other agent's menu lists what
 /// [`acp_list_agent_skills`] does.
-pub(crate) async fn acp_list_agent_runtime_skills_core(
+pub async fn acp_list_agent_runtime_skills_core(
     agent_type: AgentType,
     workspace_path: Option<String>,
     db: &AppDatabase,
@@ -16867,7 +16867,7 @@ fn agent_list(agents: &[AgentType]) -> String {
 /// client that cannot say which it means) an existing skill is updated, as
 /// before. `SKILL.md` is replaced in one step.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn acp_save_agent_skill_core(
+pub async fn acp_save_agent_skill_core(
     emitter: &EventEmitter,
     agent_type: AgentType,
     scope: AgentSkillScope,
@@ -17106,7 +17106,7 @@ pub struct SkillPageDeleteResult {
 /// `skills_apply_links` — a delete in a directory other agents read needs the
 /// `ack` its preflight returned.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SkillPageDeleteConfirm {
+pub struct SkillPageDeleteConfirm {
     pub preflight: bool,
     pub ack: Option<String>,
 }
@@ -17118,7 +17118,7 @@ pub(crate) struct SkillPageDeleteConfirm {
 /// of them loses it: the real delete then needs the `ack` of a preflight
 /// (`acknowledgement_required`, or `effects_changed` when the effects are no
 /// longer those acknowledged; `i18n_params.detail` = those agents).
-pub(crate) async fn acp_delete_agent_skill_core(
+pub async fn acp_delete_agent_skill_core(
     emitter: &EventEmitter,
     agent_type: AgentType,
     scope: AgentSkillScope,
@@ -17378,7 +17378,7 @@ pub mod skill_page {
 /// The plugins OpenCode's global config declares (`plugins`, plus 1.x
 /// `plugin` entries). OpenCode 2 installs package plugins itself when a
 /// session starts, so this lists declarations; it checks no cache.
-pub(crate) async fn opencode_list_plugins_core() -> Result<PluginList, AcpError> {
+pub async fn opencode_list_plugins_core() -> Result<PluginList, AcpError> {
     opencode_plugins::list_plugins().map_err(AcpError::Protocol)
 }
 
@@ -17387,7 +17387,7 @@ pub async fn opencode_list_plugins() -> Result<PluginList, AcpError> {
     opencode_list_plugins_core().await
 }
 
-pub(crate) async fn opencode_provider_catalog_core(
+pub async fn opencode_provider_catalog_core(
     data_dir: &Path,
     force_refresh: bool,
 ) -> Vec<crate::acp::opencode_catalog::CatalogProvider> {
@@ -17412,7 +17412,7 @@ pub async fn opencode_provider_catalog(
 /// runtime from the codex codeg actually launches (cache + bundled fallback),
 /// used by the settings editor for the official list, "quick-add official", and
 /// as the clone template for custom entries' heavy required fields.
-pub(crate) async fn codex_bundled_catalog_core(force_refresh: bool) -> Vec<serde_json::Value> {
+pub async fn codex_bundled_catalog_core(force_refresh: bool) -> Vec<serde_json::Value> {
     crate::acp::codex_catalog_source::runtime_catalog(force_refresh).await
 }
 
@@ -17426,7 +17426,7 @@ pub async fn codex_bundled_catalog(
 
 /// Declare `spec` in OpenCode's `plugins`; OpenCode installs a package plugin
 /// the next time a session starts.
-pub(crate) async fn opencode_add_plugin_core(spec: String) -> Result<PluginList, AcpError> {
+pub async fn opencode_add_plugin_core(spec: String) -> Result<PluginList, AcpError> {
     opencode_plugins::add_plugin(&spec).map_err(AcpError::Protocol)
 }
 
@@ -17436,7 +17436,7 @@ pub async fn opencode_add_plugin(spec: String) -> Result<PluginList, AcpError> {
 }
 
 /// Remove every declaration of `spec` from OpenCode's plugin lists.
-pub(crate) async fn opencode_remove_plugin_core(spec: String) -> Result<PluginList, AcpError> {
+pub async fn opencode_remove_plugin_core(spec: String) -> Result<PluginList, AcpError> {
     opencode_plugins::remove_plugin(&spec).map_err(AcpError::Protocol)
 }
 
@@ -17530,7 +17530,7 @@ struct OAuthTokenResp {
     refresh_token: String,
 }
 
-pub(crate) async fn codex_request_device_code_core() -> Result<CodexDeviceCodeResponse, AcpError> {
+pub async fn codex_request_device_code_core() -> Result<CodexDeviceCodeResponse, AcpError> {
     let client = reqwest::Client::new();
     let url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode");
     let body = serde_json::json!({ "client_id": CODEX_OAUTH_CLIENT_ID });
@@ -17581,7 +17581,7 @@ pub async fn codex_poll_device_code(
     codex_poll_device_code_core(device_auth_id, user_code).await
 }
 
-pub(crate) async fn codex_poll_device_code_core(
+pub async fn codex_poll_device_code_core(
     device_auth_id: String,
     user_code: String,
 ) -> Result<CodexDeviceCodePollResult, AcpError> {

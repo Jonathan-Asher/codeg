@@ -196,7 +196,7 @@ pub async fn create_backup_core(
 /// Scan a backup for external transcript entries whose live target already
 /// exists. Called only when the user opts to restore to original locations,
 /// so the UI can surface conflicts before any write.
-pub(crate) async fn scan_external_conflicts_core(
+pub async fn scan_external_conflicts_core(
     zip_path: &Path,
 ) -> Result<Vec<super::external::ExternalConflict>, AppCommandError> {
     let zip = zip_path.to_path_buf();

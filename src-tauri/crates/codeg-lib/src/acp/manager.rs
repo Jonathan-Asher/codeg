@@ -6462,7 +6462,7 @@ impl ConnectionManager {
     /// Passive releases recheck the authoritative state while removing the
     /// entry. A client can be one background frame behind, and a selected
     /// sweep victim can have received a prompt in the meantime.
-    pub(crate) async fn release_idle(
+    pub async fn release_idle(
         &self,
         conn_id: &str,
         deadline: chrono::DateTime<chrono::Utc>,

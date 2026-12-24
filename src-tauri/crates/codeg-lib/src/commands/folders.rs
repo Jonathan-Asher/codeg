@@ -1336,7 +1336,7 @@ pub async fn create_folder_directory(path: String) -> Result<(), AppCommandError
     std::fs::create_dir_all(&path).map_err(AppCommandError::io)
 }
 
-pub(crate) async fn clone_repository_core(
+pub async fn clone_repository_core(
     url: &str,
     target_dir: &str,
     credentials: Option<&GitCredentials>,
@@ -1551,7 +1551,7 @@ pub async fn git_init(path: String) -> Result<(), AppCommandError> {
     Ok(())
 }
 
-pub(crate) async fn git_pull_core(
+pub async fn git_pull_core(
     path: &str,
     credentials: Option<&GitCredentials>,
     db: &AppDatabase,
@@ -1739,7 +1739,7 @@ pub async fn git_has_merge_head(path: String) -> Result<bool, AppCommandError> {
     Ok(output.status.success())
 }
 
-pub(crate) async fn git_fetch_core(
+pub async fn git_fetch_core(
     path: &str,
     credentials: Option<&GitCredentials>,
     db: &AppDatabase,
@@ -1842,7 +1842,7 @@ async fn count_ref_advance(
 ///   silently rewriting history under a worktree the user has open.
 /// - A remote branch row (`origin/foo`) fetches that remote ref only, advancing
 ///   the remote-tracking ref without creating or moving any local branch.
-pub(crate) async fn git_update_branch_core(
+pub async fn git_update_branch_core(
     path: &str,
     branch: &str,
     is_remote: bool,
@@ -2030,7 +2030,7 @@ pub async fn git_push_info(
 /// checked out — `git push <remote> <branch>` publishes it either way, which is
 /// what the branch selector's per-branch push relies on.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn git_push_core(
+pub async fn git_push_core(
     data_dir: &std::path::Path,
     emitter: &EventEmitter,
     folder_id: Option<i32>,
@@ -2919,7 +2919,7 @@ pub async fn git_show_file_base64(
     })
 }
 
-pub(crate) async fn git_commit_core(
+pub async fn git_commit_core(
     emitter: &EventEmitter,
     folder_id: Option<i32>,
     conn: &sea_orm::DatabaseConnection,
@@ -3768,7 +3768,7 @@ pub async fn git_list_remotes(path: String) -> Result<Vec<GitRemote>, AppCommand
     Ok(remotes)
 }
 
-pub(crate) async fn git_fetch_remote_core(
+pub async fn git_fetch_remote_core(
     path: &str,
     name: &str,
     credentials: Option<&GitCredentials>,
@@ -3962,7 +3962,7 @@ pub async fn git_delete_branch(
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-pub(crate) async fn git_delete_remote_branch_core(
+pub async fn git_delete_remote_branch_core(
     path: &str,
     remote: &str,
     branch: &str,

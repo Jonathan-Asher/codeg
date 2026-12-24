@@ -100,7 +100,7 @@ async fn after_change(
     }
 }
 
-pub(crate) async fn opencode_list_integrations_core(
+pub async fn opencode_list_integrations_core(
     db: &AppDatabase,
     data_dir: &Path,
 ) -> Result<Vec<OpenCodeIntegration>, AcpError> {
@@ -108,7 +108,7 @@ pub(crate) async fn opencode_list_integrations_core(
     opencode_credentials::list(&env, data_dir).await
 }
 
-pub(crate) async fn opencode_connect_key_core(
+pub async fn opencode_connect_key_core(
     request: OpenCodeConnectKeyRequest,
     db: &AppDatabase,
     manager: &ConnectionManager,
@@ -128,7 +128,7 @@ pub(crate) async fn opencode_connect_key_core(
     Ok(after_change(integrations, db, manager, data_dir, emitter).await)
 }
 
-pub(crate) async fn opencode_disconnect_provider_core(
+pub async fn opencode_disconnect_provider_core(
     integration_id: &str,
     db: &AppDatabase,
     manager: &ConnectionManager,

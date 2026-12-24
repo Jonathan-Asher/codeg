@@ -188,7 +188,7 @@ fn legacy_section_ids() -> Vec<String> {
 /// External transcripts are deliberately NOT handled here. They are dispatched
 /// by the command layer via [`dispatch_external_after_stage`], which is the
 /// only place with a handle on the live ACP connections it has to lock out.
-pub(crate) async fn stage_restore_core(
+pub async fn stage_restore_core(
     zip_path: &Path,
     data_dir: &Path,
     emitter: &EventEmitter,
@@ -300,7 +300,7 @@ pub(crate) async fn stage_restore_core(
 /// When agents are live it downgrades to `SideLocation` rather than refusing:
 /// nothing is lost, the user is told where the files went, and the call still
 /// reports success + `needs_restart`.
-pub(crate) async fn dispatch_external_after_stage(
+pub async fn dispatch_external_after_stage(
     staged: &mut StagedRestore,
     data_dir: &Path,
     connections: &crate::acp::manager::ConnectionManager,
@@ -378,7 +378,7 @@ async fn live_agent_names(
 /// Agents that are currently connected, for the advisory prompt shown while
 /// the user is still choosing a mode. Read-only and purely a courtesy — the
 /// correctness guarantee is [`dispatch_external_after_stage`]'s lock, not this.
-pub(crate) async fn active_agent_names(
+pub async fn active_agent_names(
     connections: &crate::acp::manager::ConnectionManager,
 ) -> Vec<String> {
     live_agent_names(connections).await

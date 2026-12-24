@@ -78,7 +78,7 @@ async fn detect_git_path() -> Option<String> {
     }
 }
 
-pub(crate) async fn detect_git_core(
+pub async fn detect_git_core(
     conn: &sea_orm::DatabaseConnection,
 ) -> Result<GitDetectResult, AppCommandError> {
     let settings = load_git_settings(conn).await?;

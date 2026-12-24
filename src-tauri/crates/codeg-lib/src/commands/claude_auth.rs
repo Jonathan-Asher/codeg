@@ -46,7 +46,7 @@ pub(crate) async fn claude_cli(db: &AppDatabase, data_dir: &Path) -> Result<Clau
 }
 
 /// Whether the CLI is signed in, how, and as whom.
-pub(crate) async fn claude_auth_status_core(
+pub async fn claude_auth_status_core(
     db: &AppDatabase,
     data_dir: &Path,
 ) -> Result<ClaudeAuthStatus, AcpError> {
@@ -57,7 +57,7 @@ pub(crate) async fn claude_auth_status_core(
 }
 
 /// Start `claude auth login` on the host and return the link to open.
-pub(crate) async fn claude_auth_login_start_core(
+pub async fn claude_auth_login_start_core(
     db: &AppDatabase,
     data_dir: &Path,
     console: bool,
@@ -69,7 +69,7 @@ pub(crate) async fn claude_auth_login_start_core(
 /// Type the code the consent page showed into the pending sign-in. A sign-in
 /// that worked is checked at once, so the sign-in alarm
 /// (`acp::sign_in_watch`) clears without waiting for a turn.
-pub(crate) async fn claude_auth_login_finish_core(handle: String, code: String) -> LoginOutcome {
+pub async fn claude_auth_login_finish_core(handle: String, code: String) -> LoginOutcome {
     let outcome = claude_auth::login_finish(handle.trim(), &code).await;
     if outcome.ok {
         crate::acp::sign_in_watch::request_check();
@@ -78,7 +78,7 @@ pub(crate) async fn claude_auth_login_finish_core(handle: String, code: String) 
 }
 
 /// Where a pending sign-in stands.
-pub(crate) async fn claude_auth_login_state_core(handle: String) -> LoginState {
+pub async fn claude_auth_login_state_core(handle: String) -> LoginState {
     let state = claude_auth::login_state(handle.trim()).await;
     if state == LoginState::Succeeded {
         crate::acp::sign_in_watch::request_check();
@@ -87,12 +87,12 @@ pub(crate) async fn claude_auth_login_state_core(handle: String) -> LoginState {
 }
 
 /// Abandon a pending sign-in.
-pub(crate) async fn claude_auth_login_cancel_core(handle: String) {
+pub async fn claude_auth_login_cancel_core(handle: String) {
     claude_auth::login_cancel(handle.trim()).await;
 }
 
 /// Sign the CLI out.
-pub(crate) async fn claude_auth_logout_core(
+pub async fn claude_auth_logout_core(
     db: &AppDatabase,
     data_dir: &Path,
 ) -> Result<(), AcpError> {
