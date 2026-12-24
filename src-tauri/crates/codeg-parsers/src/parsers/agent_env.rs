@@ -111,7 +111,7 @@ impl AgentEnvs {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 impl AgentEnv {
     /// Exactly these overrides — shorthand for tests.
     pub fn with_overrides(pairs: &[(&str, &str)]) -> Self {
