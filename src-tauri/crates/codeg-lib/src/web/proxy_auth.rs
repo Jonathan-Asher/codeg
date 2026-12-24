@@ -655,6 +655,12 @@ pub mod testing {
             self.assertion_for(AUDIENCE)
         }
     }
+
+    impl Default for TestIssuer {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
 }
 
 #[cfg(test)]

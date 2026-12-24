@@ -323,7 +323,6 @@ type Sent = Arc<Mutex<Vec<(String, Value)>>>;
 /// A scripted answer: a status and a JSON body, or why there was none.
 type Answer = Result<(u16, Value), String>;
 type Reply = Result<SyncHttpReply, String>;
-type BoxedReply<'a> = std::pin::Pin<Box<dyn Future<Output = Reply> + 'a>>;
 
 /// A `send` that records each call and answers by command. A server's answer
 /// depends on the endpoint, not on the order the sections go out in (which

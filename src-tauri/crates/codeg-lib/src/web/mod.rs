@@ -19,21 +19,23 @@ pub use port_probe::{PortState, WebServicePortProbe};
 /// Default HTTP/1 keep-alive idle timeout of the web service (`codeg_web::serve`).
 pub const DEFAULT_SERVER_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Callback signature used by `codeg-web` to spawn the Axum HTTP server.
+pub type SpawnWebServerFn = fn(
+    listener: tokio::net::TcpListener,
+    app_state: Arc<AppState>,
+    token: String,
+    static_dir: PathBuf,
+    shutdown_signal: Arc<ShutdownSignal>,
+    advertised_host: String,
+    actual_port: u16,
+    shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<()>;
+
 /// Hooks supplied by `codeg-web` at startup so `codeg-lib`'s desktop web
 /// server commands can spawn the Axum router and clear the dev-server port
 /// bridge without `codeg-lib` depending on `codeg-web`.
 pub struct WebServerRuntime {
-    #[allow(clippy::too_many_arguments)]
-    pub spawn_server: fn(
-        listener: tokio::net::TcpListener,
-        app_state: Arc<AppState>,
-        token: String,
-        static_dir: PathBuf,
-        shutdown_signal: Arc<ShutdownSignal>,
-        advertised_host: String,
-        actual_port: u16,
-        shutdown_rx: tokio::sync::oneshot::Receiver<()>,
-    ) -> tokio::task::JoinHandle<()>,
+    pub spawn_server: SpawnWebServerFn,
     pub clear_bridge: fn(),
     pub clear_resumable_uploads: fn(),
 }
