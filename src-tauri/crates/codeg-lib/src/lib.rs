@@ -18,7 +18,7 @@
 #![cfg_attr(all(test, debug_assertions), allow(linker_messages))]
 
 pub mod acp;
-pub mod acp_transcript;
+pub use codeg_parsers::acp_transcript;
 pub mod agent_turn_files;
 pub use acp::{
     idle_sweep_task, idle_timeout_from_env, lifecycle_subscriber_task, SWEEP_INTERVAL_SECS,
@@ -59,7 +59,7 @@ pub mod git_repo;
 /// every request to it goes through (both runtimes).
 pub mod harness;
 pub mod instance_identity;
-pub mod intern;
+pub use codeg_parsers::intern;
 pub mod keyring_store;
 pub mod launch_env;
 pub mod logging;
@@ -83,7 +83,7 @@ pub mod push;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod relaunch;
 pub mod runtime_lock;
-pub mod session_model;
+pub use codeg_parsers::session_model;
 /// Moving a session to another project, with its files.
 pub mod session_move;
 /// Moving a session to another computer (another codeg server), with its
@@ -105,7 +105,7 @@ pub mod text_generation;
 pub mod terminal;
 /// Natural read-aloud: BlueTTS through the macOS `codeg-tts` sidecar.
 pub mod tts;
-pub mod turn_timings;
+pub use codeg_parsers::turn_timings;
 pub mod update;
 pub mod web;
 /// Windowless mode: the desktop app running with no window (macOS).

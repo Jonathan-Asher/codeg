@@ -726,7 +726,18 @@ fn fingerprint(def: &CustomAgentDef) -> String {
 /// failing the whole hydrate — one malformed row must not take down every
 /// other custom agent (or app startup). Returns the errors for callers that
 /// want to surface them.
+fn ensure_parser_hooks() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        codeg_parsers::models::agent::register_custom_display_name_lookup(display_name);
+        codeg_parsers::acp::trae::register_custom_trae_matcher(
+            crate::acp::trae::custom_id_runs_trae,
+        );
+    });
+}
+
 pub fn hydrate(defs: &[CustomAgentDef]) -> Vec<(String, CustomAgentError)> {
+    ensure_parser_hooks();
     let mut errors = Vec::new();
     let mut next: HashMap<&'static str, Entry> = HashMap::new();
     let previous = registry().read().unwrap_or_else(|e| e.into_inner());

@@ -1,0 +1,51 @@
+[package]
+name = "codeg-parsers"
+description = "codeg's agent transcript parsers, conversation/message models, and stateless ACP framing helpers"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "codeg_parsers"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Exposes parser root-injection helpers (`with_base_dir`, etc.) for integration
+# tests in `codeg-lib` and `codeg-web`.
+test-utils = []
+
+[dependencies]
+agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork", "unstable_end_turn_token_usage"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+jsonc-parser = { version = "0.34.0", features = ["cst", "serde"] }
+percent-encoding = "2"
+prost = "0.13"
+regex = "1"
+rusqlite = { version = "0.32", features = ["backup"] }
+sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread"] }
+toml_edit = "0.19"
+tracing = "0.1"
+url = "2"
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+zstd = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+temp-env = { version = "0.3", features = ["async_closure"] }
+tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }

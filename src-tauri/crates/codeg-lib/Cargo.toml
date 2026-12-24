@@ -50,7 +50,7 @@ tauri-runtime = [
 # `db::test_helpers` module) for integration tests in `tests/*.rs` and in
 # `codeg-web`. Without this feature the items are physically uncompiled in
 # release builds.
-test-utils = ["server"]
+test-utils = ["server", "codeg-parsers/test-utils"]
 # Marker feature aligned with `codeg-web`'s `codeg-server` binary target.
 server = []
 # Built-in browser. `browser-child` compiles the embedded surface: a wry child
@@ -70,6 +70,7 @@ browser-smoke = []
 [dependencies]
 # The wire contracts shared with the standalone sidecar packages, re-exported
 # at the paths they had before the split.
+codeg-parsers = { path = "../codeg-parsers" }
 codeg-mcp-protocol = { path = "../codeg-mcp-protocol" }
 codeg-cli-protocol = { path = "../codeg-cli-protocol" }
 codeg-computer-protocol = { path = "../codeg-computer-protocol" }

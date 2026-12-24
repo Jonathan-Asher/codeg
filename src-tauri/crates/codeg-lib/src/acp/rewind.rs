@@ -190,18 +190,7 @@ pub fn agent_offers_rewind(meta: Option<&serde_json::Map<String, serde_json::Val
 /// The text of a user turn as both sides compare it: its text blocks joined,
 /// whitespace runs collapsed. The frontend sends the same join of the turn it
 /// renders (`handleEditUserTurn`).
-pub fn user_turn_text(turn: &MessageTurn) -> String {
-    let joined: String = turn
-        .blocks
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    joined.split_whitespace().collect::<Vec<_>>().join(" ")
-}
+pub use codeg_parsers::acp::rewind::user_turn_text;
 
 /// Where an edit of a user turn cuts the session.
 #[derive(Debug, Clone, PartialEq, Eq)]

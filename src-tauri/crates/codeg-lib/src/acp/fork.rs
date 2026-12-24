@@ -74,13 +74,7 @@ pub struct ForkPoint {
     pub message_occurrence: Option<u32>,
 }
 
-/// `sha256:<64 lowercase hex>` of `text`, the shape codex-acp compares against.
-pub fn fingerprint_agent_message(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    format!("sha256:{:x}", hasher.finalize())
-}
+pub use codeg_parsers::acp::fork::fingerprint_agent_message;
 
 /// This turn's agent text, as one string — what codex fingerprints.
 fn turn_text(turn: &MessageTurn) -> String {

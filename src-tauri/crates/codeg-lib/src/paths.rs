@@ -20,8 +20,6 @@ const BROWSER_PROFILES_DIR_NAME: &str = "browser-profiles";
 const UPLOADS_DIR_NAME: &str = "uploads";
 const LOGS_DIR_NAME: &str = "logs";
 const CLIENT_DIAGNOSTICS_DIR_NAME: &str = "client-diagnostics";
-const TURN_TIMINGS_DIR_NAME: &str = "turn-timings";
-const ACP_TRANSCRIPTS_DIR_NAME: &str = "acp-transcripts";
 const BACKGROUNDS_DIR_NAME: &str = "backgrounds";
 const PLAN_USAGE_FILE_NAME: &str = "plan-usage.json";
 const TEXT_GENERATION_DIR_NAME: &str = "text-generation";
@@ -213,39 +211,7 @@ fn desktop_database_dir_from(
 /// 1. `$CODEG_HOME/turn-timings`
 /// 2. `$CODEG_DATA_DIR/turn-timings` (the data directory, see the module docs)
 /// 3. `~/.codeg/turn-timings` (neither set)
-pub fn codeg_turn_timings_root() -> PathBuf {
-    if let Some(custom) = std::env::var_os("CODEG_HOME").filter(|s| !s.is_empty()) {
-        return PathBuf::from(custom).join(TURN_TIMINGS_DIR_NAME);
-    }
-    if let Some(data) = std::env::var_os("CODEG_DATA_DIR").filter(|s| !s.is_empty()) {
-        return PathBuf::from(data).join(TURN_TIMINGS_DIR_NAME);
-    }
-    dirs::home_dir()
-        .map(|h| h.join(CODEG_DIR_NAME).join(TURN_TIMINGS_DIR_NAME))
-        .unwrap_or_else(|| PathBuf::from(CODEG_DIR_NAME).join(TURN_TIMINGS_DIR_NAME))
-}
-
-/// Root directory for codeg's own ACP transcripts (see
-/// `crate::acp_transcript`) — the raw `session/update` stream and outgoing
-/// prompts recorded for **custom ACP agents**, which have no codeg-side
-/// transcript parser of their own. Written by the live connection, read back
-/// by `crate::parsers::acp_native`.
-///
-/// Resolution mirrors [`codeg_turn_timings_root`]:
-/// 1. `$CODEG_HOME/acp-transcripts`
-/// 2. `$CODEG_DATA_DIR/acp-transcripts` (the data directory, see the module docs)
-/// 3. `~/.codeg/acp-transcripts` (neither set)
-pub fn codeg_acp_transcripts_root() -> PathBuf {
-    if let Some(custom) = std::env::var_os("CODEG_HOME").filter(|s| !s.is_empty()) {
-        return PathBuf::from(custom).join(ACP_TRANSCRIPTS_DIR_NAME);
-    }
-    if let Some(data) = std::env::var_os("CODEG_DATA_DIR").filter(|s| !s.is_empty()) {
-        return PathBuf::from(data).join(ACP_TRANSCRIPTS_DIR_NAME);
-    }
-    dirs::home_dir()
-        .map(|h| h.join(CODEG_DIR_NAME).join(ACP_TRANSCRIPTS_DIR_NAME))
-        .unwrap_or_else(|| PathBuf::from(CODEG_DIR_NAME).join(ACP_TRANSCRIPTS_DIR_NAME))
-}
+pub use codeg_parsers::paths::{codeg_acp_transcripts_root, codeg_turn_timings_root};
 
 /// The last subscription-limit reading pushed by a live Claude Code turn (see
 /// `crate::commands::plan_usage`), kept so the usage screen has something to

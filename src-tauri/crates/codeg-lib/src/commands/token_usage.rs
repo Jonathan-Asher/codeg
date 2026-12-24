@@ -2254,4 +2254,31 @@ mod tests {
             "the failed settle and its retry must both preserve recorded usage"
         );
     }
+
+    #[test]
+    fn facts_from_turns_preserves_subagent_folded_turn_usage() {
+        let turns = vec![crate::models::MessageTurn {
+            id: "turn-1".to_string(),
+            role: crate::models::TurnRole::Assistant,
+            blocks: vec![crate::models::ContentBlock::Text {
+                text: "done".to_string(),
+            }],
+            timestamp: chrono::Utc::now(),
+            usage: Some(crate::models::TurnUsage {
+                input_tokens: 1_005,
+                output_tokens: 302,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 34_005,
+            }),
+            duration_ms: None,
+            model: Some("qwen3-coder".to_string()),
+            completed_at: None,
+            agent_message_id: None,
+            spoken: false,
+            rewind_block: None,
+        }];
+        let facts = facts_from_turns(&turns, Some("qwen3-coder"));
+        let board_total: i64 = facts.iter().map(|f| f.total_tokens()).sum();
+        assert_eq!(board_total, 5 + 2 + 5 + 1_000 + 34_000 + 300);
+    }
 }
