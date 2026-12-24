@@ -1357,7 +1357,7 @@ pub fn build_router_with_srn(
             // largest cap plus 64KiB, so the handler's own per-type
             // chunk-summing check (in `files.rs`) stays the authoritative
             // size boundary. The handler streams to disk either way.
-            post(handlers::files::upload_attachment).layer(DefaultBodyLimit::max(
+            post(handlers::resumable_upload::upload_attachment).layer(DefaultBodyLimit::max(
                 upload_limits().multipart_body_limit(),
             )),
         )

@@ -973,7 +973,7 @@ async fn ensure_path_inside(
 /// the server from starting.
 pub async fn purge_upload_staging() {
     // Resumable uploads stage there too; their files are about to go.
-    super::resumable_upload::clear_live();
+    crate::web::clear_resumable_uploads_if_registered();
     let tmp_dir = codeg_uploads_root().join(".tmp");
     match tokio::fs::remove_dir_all(&tmp_dir).await {
         Ok(_) => {}
@@ -1184,17 +1184,6 @@ async fn write_and_finalize(
 
 pub fn new_staging_name() -> String {
     format!("{}.part", uuid::Uuid::new_v4().simple())
-}
-
-pub async fn upload_attachment(
-    headers: HeaderMap,
-    multipart: Multipart,
-) -> Result<Json<UploadAttachmentResult>, AppCommandError> {
-    // Abandoned resumable uploads hold quota; let them go before admitting.
-    super::resumable_upload::sweep_expired_live();
-    upload_multipart(&UploadEnv::live(), &headers, multipart)
-        .await
-        .map(Json)
 }
 
 /// The body of `upload_attachment`, against an explicit environment.

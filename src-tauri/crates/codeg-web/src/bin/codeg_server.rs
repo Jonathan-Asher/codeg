@@ -1034,6 +1034,7 @@ async fn async_main(
     // serving the first request. The quota log/validate ran earlier in
     // `main` so strict-mode misconfigurations abort before we touch
     // disk; no second log line here.
+    codeg_web::install_web_server_runtime();
     codeg_lib::web::handlers::files::purge_upload_staging().await;
 
     // Codeg Web's SRN sign-in: its settings (CODEG_PUBLIC_URL,

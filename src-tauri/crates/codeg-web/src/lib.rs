@@ -17,7 +17,6 @@ pub mod serve;
 pub mod ws;
 pub mod ws_attach;
 pub mod ws_frame_cap;
-pub mod ws_liveness;
 
 // Re-export the shared web primitives that stay in `codeg-lib::web` (because
 // core subsystems like `acp`, `browser`, `cli_run`, `commands`, and `srn`
@@ -28,7 +27,7 @@ pub use codeg_lib::web::{
     find_static_dir_fallback, find_static_dir_standalone, generate_random_token,
     get_local_addresses, load_web_service_config, port_probe, proxy_auth,
     resolve_persisted_server_token, shutdown, socket_inherit, update_web_service_config_core,
-    PortState, WebServerInfo, WebServerState, WebServiceConfig, WebServicePortProbe,
+    ws_liveness, PortState, WebServerInfo, WebServerState, WebServiceConfig, WebServicePortProbe,
     DEFAULT_WEB_SERVICE_HOST, DEFAULT_WEB_SERVICE_PORT, WEB_SERVICE_HOST_CANDIDATES,
 };
 
@@ -117,5 +116,6 @@ pub fn install_web_server_runtime() {
     codeg_lib::web::register_web_server_runtime(codeg_lib::web::WebServerRuntime {
         spawn_server: spawn_web_server,
         clear_bridge: clear_browser_bridge,
+        clear_resumable_uploads: handlers::resumable_upload::clear_live,
     });
 }

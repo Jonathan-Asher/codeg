@@ -640,6 +640,17 @@ pub async fn cancel_upload(Json(request): Json<UploadIdRequest>) -> Json<bool> {
     Json(LIVE.cancel(&request.upload_id))
 }
 
+pub async fn upload_attachment(
+    headers: axum::http::HeaderMap,
+    multipart: axum::extract::Multipart,
+) -> Result<Json<UploadAttachmentResult>, AppCommandError> {
+    // Abandoned resumable uploads hold quota; let them go before admitting.
+    sweep_expired_live();
+    super::files::upload_multipart(&super::files::UploadEnv::live(), &headers, multipart)
+        .await
+        .map(Json)
+}
+
 /// The upload caps a client should apply before sending, from
 /// `POST /api/upload_limits`.
 #[derive(Debug, Serialize)]

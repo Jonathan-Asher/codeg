@@ -9,6 +9,7 @@ pub mod port_probe;
 pub mod proxy_auth;
 pub mod shutdown;
 pub mod socket_inherit;
+pub mod ws_liveness;
 
 /// WebSocket subprotocol prefix clients use to advertise their maximum frame size.
 pub const MAX_FRAME_PROTOCOL_PREFIX: &str = "codeg-max-frame.";
@@ -34,6 +35,7 @@ pub struct WebServerRuntime {
         shutdown_rx: tokio::sync::oneshot::Receiver<()>,
     ) -> tokio::task::JoinHandle<()>,
     pub clear_bridge: fn(),
+    pub clear_resumable_uploads: fn(),
 }
 
 static WEB_SERVER_RUNTIME: std::sync::OnceLock<WebServerRuntime> = std::sync::OnceLock::new();
@@ -41,6 +43,12 @@ static WEB_SERVER_RUNTIME: std::sync::OnceLock<WebServerRuntime> = std::sync::On
 /// Register the `codeg-web` runtime callbacks (called once by the binary entry point).
 pub fn register_web_server_runtime(runtime: WebServerRuntime) {
     let _ = WEB_SERVER_RUNTIME.set(runtime);
+}
+
+pub(crate) fn clear_resumable_uploads_if_registered() {
+    if let Some(runtime) = WEB_SERVER_RUNTIME.get() {
+        (runtime.clear_resumable_uploads)();
+    }
 }
 
 use std::net::SocketAddr;
