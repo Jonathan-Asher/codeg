@@ -69,26 +69,16 @@
 //! - `indicator` — the strip above every window while anything is shared
 //! - `marker`    — the mark an action leaves where it landed
 
-pub mod agent;
-pub mod appident;
+pub use codeg_computer_protocol::{agent, appident, procinfo, protocol};
+#[cfg(target_os = "macos")]
+pub use codeg_computer_protocol::{codesign, launch_req, spawn, tcc};
+
 pub mod backend;
 pub mod driver;
-pub mod helper;
 pub mod keys;
-pub mod procinfo;
-pub mod protocol;
 pub mod stop_shortcut;
 pub mod targets;
 pub mod types;
-
-#[cfg(target_os = "macos")]
-pub mod codesign;
-#[cfg(target_os = "macos")]
-pub mod launch_req;
-#[cfg(target_os = "macos")]
-pub mod spawn;
-#[cfg(target_os = "macos")]
-pub mod tcc;
 
 // codeg's side of the helper and the events it raises: the desktop app's,
 // and codeg-server's where the person who runs it lets it share the screen

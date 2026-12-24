@@ -1,0 +1,43 @@
+[package]
+name = "codeg-cli"
+description = "The command-line client of a running codeg (codeg-cli run ...)"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "codeg_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "codeg-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env"] }
+codeg-cli-protocol = { path = "../codeg-cli-protocol" }
+dirs = "6"
+reqwest = { version = "0.12", features = ["json", "gzip", "brotli"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+which = "7"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+temp-env = { version = "0.3", features = ["async_closure"] }
+tokio = { version = "1", features = ["test-util"] }

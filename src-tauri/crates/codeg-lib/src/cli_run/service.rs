@@ -78,8 +78,7 @@ const MAX_EVENTS_PER_RUN: usize = 10_000;
 /// Longest a poll waits for something new.
 const MAX_POLL_WAIT: Duration = Duration::from_secs(25);
 
-/// Prompt text (prompt + stdin) a run accepts.
-pub const MAX_PROMPT_BYTES: usize = 10 * 1024 * 1024;
+pub use codeg_cli_protocol::MAX_PROMPT_BYTES;
 
 /// How long the launch waits for the agent's initial selectors before it
 /// checks explicit selections against them.
@@ -108,9 +107,7 @@ const LOST_TURN_SEQ: u64 = 0;
 /// run from inside that one would be 2.
 const MAX_DEPTH: u8 = 1;
 
-/// The fewest characters of a run id `cli_run_find` takes, and the most runs
-/// it answers with.
-pub const MIN_RUN_PREFIX: usize = 8;
+pub use codeg_cli_protocol::MIN_RUN_PREFIX;
 const MAX_FOUND_RUNS: usize = 20;
 
 /// How the desktop runtime brings a conversation to the front (`--open`).

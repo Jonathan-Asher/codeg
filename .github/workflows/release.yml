@@ -876,9 +876,7 @@ jobs:
         # the server's machine or reaching it with --url.
         run: |
           cargo build --release --bin codeg-server --no-default-features --features server --target ${{ matrix.target }}
-          cargo build --release -p codeg-mcp --target ${{ matrix.target }}
-          cargo build --release -p codeg-lib --bin codeg-computer-helper --no-default-features --features computer-helper --target ${{ matrix.target }}
-          cargo build --release -p codeg-lib --bin codeg-cli --no-default-features --features cli-bin --target ${{ matrix.target }}
+          cargo build --release -p codeg-mcp -p codeg-computer-helper -p codeg-cli --target ${{ matrix.target }}
 
       # macOS holds what a person grants the server — Full Disk Access and the
       # other privacy permissions — to its designated requirement. Rust leaves

@@ -115,13 +115,12 @@ jobs:
             # that this cell exists to verify.
             clippy_args: "--no-default-features --features server --bin codeg-server --lib"
           - mode: cli
-            # The `codeg-cli` client (`src/cli/`), which only `cli-bin`
-            # compiles: the server cells leave it out, and the Windows
-            # desktop cell only builds its tests (`--no-run`), so without
-            # this cell they would never run on Windows. The runtime side
-            # (`cli_run`) is in the lib, which the server cells test already.
-            cargo_args: "--no-default-features --features cli-bin --lib cli::"
-            clippy_args: "--no-default-features --features cli-bin --bin codeg-cli --lib"
+            # Standalone sidecar crates (`codeg-cli`, `codeg-computer-helper`,
+            # and their protocol crates): build and test without `codeg-lib` so
+            # their standalone dependency graphs stay self-contained on Linux
+            # and Windows as well as macOS.
+            cargo_args: "-p codeg-cli -p codeg-cli-protocol -p codeg-computer-helper -p codeg-computer-protocol"
+            clippy_args: "-p codeg-cli -p codeg-cli-protocol -p codeg-computer-helper -p codeg-computer-protocol --all-targets"
     steps:
       - uses: actions/checkout@v4
 

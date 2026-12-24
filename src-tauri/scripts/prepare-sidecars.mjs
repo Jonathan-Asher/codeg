@@ -5,17 +5,15 @@
 // What it does:
 //   1. Resolves the target triple — `--target <triple>` arg, or
 //      `TAURI_TARGET_TRIPLE` env, or the host's `rustc -vV` host triple.
-//   2. Runs `cargo build --release -p codeg-mcp` for that triple from
-//      `src-tauri/`. The companion is its own workspace package
-//      (crates/codeg-mcp) and depends only on the protocol crate, so this
-//      takes seconds: it never compiles the app's library.
-//   3. Runs `cargo build --release -p codeg-lib --no-default-features`, with
-//      the feature each binary target requires, for the library's sidecar
-//      bins (`codeg-computer-helper`, `codeg-cli`) for that triple.
-//   4. Copies each produced binary to
+//   2. Runs `cargo build --release -p codeg-mcp -p codeg-computer-helper -p
+//      codeg-cli` from `src-tauri/`. Each sidecar is its own workspace package
+//      (`crates/codeg-mcp`, `crates/codeg-computer-helper`, `crates/codeg-cli`)
+//      depending only on small protocol crates, so this takes seconds and never
+//      compiles `codeg-lib`.
+//   3. Copies each produced binary to
 //      `src-tauri/binaries/<bin>-<triple>{.exe}` so Tauri's externalBin
 //      bundler picks it up under its bare name at install time.
-//   5. For a macOS target, also wraps the helper in an app of its own,
+//   4. For a macOS target, also wraps the helper in an app of its own,
 //      `src-tauri/binaries/codeg-computer-helper.app`, which the bundle
 //      carries as `Contents/Helpers/codeg-computer-helper.app` (see
 //      `tauri.macos.conf.json`). macOS charges an executable's permissions to
@@ -89,14 +87,10 @@ import process from "node:process"
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const SRC_TAURI = resolve(SCRIPT_DIR, "..")
 const BINARIES_DIR = join(SRC_TAURI, "binaries")
-const BIN_NAME = "codeg-mcp"
-// The library's sidecars, in `bundle.externalBin` (on macOS the helper is
-// bundled as an app instead; see `stageHelperApp`), built in one cargo
-// invocation from crates/codeg-lib with the features their binary targets
-// require — all of them: naming only one would leave the other's target
-// disabled.
-const LIB_BIN_NAMES = ["codeg-computer-helper", "codeg-cli"]
-const LIB_FEATURES = "computer-helper,cli-bin"
+// All Rust sidecars are standalone workspace packages (`crates/codeg-mcp`,
+// `crates/codeg-computer-helper`, `crates/codeg-cli`) that never link
+// `codeg-lib`, built in one parallel cargo invocation.
+const RUST_SIDECAR_PACKAGES = ["codeg-mcp", "codeg-computer-helper", "codeg-cli"]
 const HELPER = "codeg-computer-helper"
 const HELPER_APP = join(BINARIES_DIR, `${HELPER}.app`)
 const TTS_BIN_NAME = "codeg-tts"
@@ -290,8 +284,7 @@ function main() {
     `target triple: ${target}` +
       (cargoTarget ? ` (cargo --target ${cargoTarget})` : " (host target dir)")
   )
-  buildMcpSidecar(target, cargoTarget)
-  buildLibSidecars(target, cargoTarget)
+  buildRustSidecars(target, cargoTarget)
   buildTtsSidecar(target)
   buildTalkSidecar(target)
 }
@@ -304,63 +297,26 @@ function releaseOutputDir(cargoTarget) {
     : join(targetDirectory, "release")
 }
 
-/** The `codeg-mcp` companion, staged as an externalBin sidecar. */
-function buildMcpSidecar(target, cargoTarget) {
-  const isWindows = target.includes("windows")
-  const ext = isWindows ? ".exe" : ""
-  log(`building ${BIN_NAME} (--release -p ${BIN_NAME})`)
-
-  // cargo build needs to run from src-tauri so it resolves the workspace
-  // manifest and shares the swatinem/rust-cache key with other cargo
-  // invocations. The package needs no features and links no UI framework, so
-  // cross-compiling it pulls in nothing platform-specific beyond libc.
-  const cargoArgs = ["build", "--release", "-p", BIN_NAME]
-  if (cargoTarget) cargoArgs.push("--target", cargoTarget)
-  execFileSync("cargo", cargoArgs, { stdio: "inherit", cwd: SRC_TAURI })
-
-  // Cargo resolves CARGO_TARGET_DIR and build.target-dir (including relative
-  // configuration paths). The binary need not live under src-tauri/target.
-  const built = join(releaseOutputDir(cargoTarget), `${BIN_NAME}${ext}`)
-  if (!existsSync(built)) {
-    die(`expected ${built} after cargo build, but it does not exist`)
-  }
-
-  mkdirSync(BINARIES_DIR, { recursive: true })
-  stageFile(built, join(BINARIES_DIR, `${BIN_NAME}-${target}${ext}`))
-}
-
 /**
- * The library's sidecars: the computer-use helper and the command-line
- * client, built from crates/codeg-lib without the desktop features, so they
- * cross-compile without the Tauri runtime's WebKit / WebView2, in one cargo
- * invocation so they share one dependency build. Each binary target needs its
- * own feature (crates/codeg-lib/Cargo.toml), off by default. On a macOS
- * target the helper is also wrapped in an app of its own (`stageHelperApp`).
+ * Build and stage all Rust sidecar binaries (`codeg-mcp`,
+ * `codeg-computer-helper`, `codeg-cli`) from their standalone workspace
+ * packages in one parallel cargo invocation. None of them depend on
+ * `codeg-lib` or the Tauri desktop runtime. On macOS targets, the helper is
+ * also wrapped in its own app bundle (`stageHelperApp`).
  */
-function buildLibSidecars(target, cargoTarget) {
+function buildRustSidecars(target, cargoTarget) {
   const isWindows = target.includes("windows")
   const ext = isWindows ? ".exe" : ""
-  log(
-    `building ${LIB_BIN_NAMES.join(", ")} (--release -p codeg-lib --no-default-features --features ${LIB_FEATURES})`
-  )
-  const cargoArgs = [
-    "build",
-    "--release",
-    "-p",
-    "codeg-lib",
-    ...LIB_BIN_NAMES.flatMap((name) => ["--bin", name]),
-    "--no-default-features",
-    "--features",
-    LIB_FEATURES,
-  ]
+  const pkgArgs = RUST_SIDECAR_PACKAGES.flatMap((pkg) => ["-p", pkg])
+  log(`building ${RUST_SIDECAR_PACKAGES.join(", ")} (--release ${pkgArgs.join(" ")})`)
+
+  const cargoArgs = ["build", "--release", ...pkgArgs]
   if (cargoTarget) cargoArgs.push("--target", cargoTarget)
   execFileSync("cargo", cargoArgs, { stdio: "inherit", cwd: SRC_TAURI })
 
-  // Cargo resolves CARGO_TARGET_DIR and build.target-dir (including relative
-  // configuration paths). The binaries need not live under src-tauri/target.
   const outDir = releaseOutputDir(cargoTarget)
   mkdirSync(BINARIES_DIR, { recursive: true })
-  for (const name of LIB_BIN_NAMES) {
+  for (const name of RUST_SIDECAR_PACKAGES) {
     const built = join(outDir, `${name}${ext}`)
     if (!existsSync(built)) {
       die(`expected ${built} after cargo build, but it does not exist`)

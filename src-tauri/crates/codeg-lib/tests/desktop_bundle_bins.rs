@@ -69,9 +69,11 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
         .collect();
     assert_eq!(bins, ["codeg"], "the app package has the app alone");
 
-    // The library's binaries each need a feature off by default and never
-    // given to `tauri build`, so a plain build of the workspace compiles none
-    // of them with the desktop's features.
+    // The library's standalone binaries (`codeg-server`) each need a feature
+    // off by default and never given to `tauri build`, so a plain build of the
+    // workspace compiles none of them with the desktop's features. Sidecar
+    // executables (`codeg-mcp`, `codeg-cli`, `codeg-computer-helper`) live in
+    // their own workspace packages and never link `codeg-lib`.
     let library: toml::Table = std::fs::read_to_string(root().join("crates/codeg-lib/Cargo.toml"))
         .unwrap()
         .parse()
@@ -90,9 +92,17 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
         );
     }
     assert!(
-        bins.len() >= 3,
-        "codeg-server, the computer-use helper and codeg-cli"
+        bins.iter()
+            .any(|bin| bin["name"].as_str() == Some("codeg-server")),
+        "codeg-server stays in codeg-lib behind the server feature"
     );
+    let members = strings(manifest["workspace"].get("members"));
+    for sidecar in ["crates/codeg-mcp", "crates/codeg-cli", "crates/codeg-computer-helper"] {
+        assert!(
+            members.iter().any(|m| m == sidecar),
+            "{sidecar} must be a workspace member: {members:?}"
+        );
+    }
 }
 
 /// The desktop bundle carries `codeg-cli` as a sidecar, so the desktop user
@@ -103,17 +113,12 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
 fn codeg_cli_is_a_sidecar_everywhere_the_desktop_build_looks() {
     let read = |file: &str| std::fs::read_to_string(root().join(file)).unwrap();
     let prepare = read("scripts/prepare-sidecars.mjs");
-    let bin_names = prepare
+    let packages = prepare
         .lines()
-        .find(|l| l.starts_with("const LIB_BIN_NAMES"))
-        .expect("LIB_BIN_NAMES");
-    assert!(bin_names.contains("\"codeg-cli\""), "{bin_names}");
-    let features = prepare
-        .lines()
-        .find(|l| l.starts_with("const LIB_FEATURES"))
-        .expect("LIB_FEATURES");
-    for feature in ["computer-helper", "cli-bin"] {
-        assert!(features.contains(feature), "{features} lacks {feature}");
+        .find(|l| l.starts_with("const RUST_SIDECAR_PACKAGES"))
+        .expect("RUST_SIDECAR_PACKAGES");
+    for sidecar in ["\"codeg-mcp\"", "\"codeg-computer-helper\"", "\"codeg-cli\""] {
+        assert!(packages.contains(sidecar), "{packages} lacks {sidecar}");
     }
     for config in ["tauri.conf.json", "tauri.macos.conf.json"] {
         let json: serde_json::Value = serde_json::from_str(&read(config)).unwrap();

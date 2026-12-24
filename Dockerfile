@@ -21,8 +21,7 @@ COPY src-tauri/ ./
 # codeg-server so `locate_codeg_mcp_binary()` finds it via the exe-sibling
 # lookup. codeg-cli is the command-line client.
 RUN cargo build --release --bin codeg-server --no-default-features --features server \
- && cargo build --release -p codeg-mcp \
- && cargo build --release -p codeg-lib --bin codeg-cli --no-default-features --features cli-bin
+ && cargo build --release -p codeg-mcp -p codeg-cli
 
 # Stage 3: Runtime
 FROM node:24-bookworm-slim

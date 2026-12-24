@@ -5,11 +5,20 @@
 # export; both re-run this package's build script and recompile main.rs, and
 # neither touches the library.
 #
-# The other members are the `codeg-mcp` companion and the protocol crate it
-# shares with the app: the companion builds on its own (`cargo build -p
-# codeg-mcp`), in seconds, without the library.
+# The other members are the standalone companion and sidecar crates plus the
+# protocol crates they share with the app: each sidecar builds on its own
+# (`cargo build -p codeg-mcp -p codeg-cli -p codeg-computer-helper`), in
+# seconds, without the library.
 [workspace]
-members = ["crates/codeg-lib", "crates/codeg-mcp-protocol", "crates/codeg-mcp"]
+members = [
+    "crates/codeg-lib",
+    "crates/codeg-mcp-protocol",
+    "crates/codeg-mcp",
+    "crates/codeg-cli-protocol",
+    "crates/codeg-cli",
+    "crates/codeg-computer-protocol",
+    "crates/codeg-computer-helper",
+]
 # Commands run here without `-p` or `--workspace` mean the app and its library,
 # as they did when both were one package: `cargo test` runs the library's
 # tests, and `--bin codeg-server` finds the server binary in the library's
@@ -60,8 +69,6 @@ browser-child = ["codeg-lib/browser-child"]
 browser-smoke = ["codeg-lib/browser-smoke"]
 test-utils = ["codeg-lib/test-utils"]
 server = ["codeg-lib/server"]
-computer-helper = ["codeg-lib/computer-helper"]
-cli-bin = ["codeg-lib/cli-bin"]
 
 [[bin]]
 name = "codeg"

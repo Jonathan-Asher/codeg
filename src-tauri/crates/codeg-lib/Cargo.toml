@@ -49,24 +49,15 @@ tauri-runtime = [
 # `ConnectionManager::insert_test_connection`, parser `with_base_dir`, the
 # `db::test_helpers` module) for integration tests in `tests/*.rs`. Without
 # this feature the items are physically uncompiled in release builds.
-# It also builds the standalone binaries below (`codeg-server`, which
-# integration tests run as `CARGO_BIN_EXE_codeg-server`, `codeg-cli` and
-# `codeg-computer-helper`), so the test and lint runs cover them.
-test-utils = ["server", "computer-helper", "cli-bin"]
+# It also builds `codeg-server` (which integration tests run as
+# `CARGO_BIN_EXE_codeg-server`), so the test and lint runs cover it.
+test-utils = ["server"]
 # The standalone `codeg-server` binary (its `[[bin]]` requires this). Desktop
 # builds leave it off, and it lives in this package, not in `codeg`: `tauri
 # build` bundles the app package's binaries, and codeg.app has no use for an
 # 80 MB server. Server builds, Docker and CI name it:
 #   cargo build --release --no-default-features --features server --bin codeg-server
 server = []
-# The `codeg-computer-helper` binary. Off unless asked for: the copy that
-# ships is the one `prepare-sidecars` builds with this feature — a sidecar,
-# and on macOS an app of its own (see `tauri.macos.conf.json`).
-computer-helper = ["dep:x11rb"]
-# The `codeg-cli` binary: the headless client of a running codeg (`codeg-cli
-# run …`). Off unless asked for, like the other sidecars: the copy that ships
-# in the desktop bundle is the one `prepare-sidecars` builds.
-cli-bin = ["dep:clap"]
 # Built-in browser. `browser-child` compiles the embedded surface: a wry child
 # webview created directly through tauri-runtime-wry's re-exported `wry`
 # (`WebViewBuilder::build_as_child`), which is exactly how tauri-runtime-wry
@@ -86,22 +77,6 @@ name = "codeg-server"
 path = "src/bin/codeg_server.rs"
 required-features = ["server"]
 
-# The command-line client: a thin HTTP client of a running desktop app or
-# codeg-server. Built only with `cli-bin` (and, for the real thing, without the
-# default features).
-[[bin]]
-name = "codeg-cli"
-path = "src/bin/codeg_cli.rs"
-required-features = ["cli-bin"]
-
-# The computer-use executor: holds the OS permissions (macOS TCC) in place of
-# codeg, and runs the pinned cua-driver as its child. No Tauri: it is launched
-# by the desktop app and serves only it. Built only with `computer-helper`.
-[[bin]]
-name = "codeg-computer-helper"
-path = "src/bin/codeg_computer_helper.rs"
-required-features = ["computer-helper"]
-
 # Runs the `codeg-server` binary, so only where that is built.
 [[test]]
 name = "credential_helper_subprocess"
@@ -109,9 +84,11 @@ path = "tests/credential_helper_subprocess.rs"
 required-features = ["server"]
 
 [dependencies]
-# The wire contract with the `codeg-mcp` companion (crates/codeg-mcp-protocol),
-# re-exported at the paths it had before the split.
+# The wire contracts shared with the standalone sidecar packages, re-exported
+# at the paths they had before the split.
 codeg-mcp-protocol = { path = "../codeg-mcp-protocol" }
+codeg-cli-protocol = { path = "../codeg-cli-protocol" }
+codeg-computer-protocol = { path = "../codeg-computer-protocol" }
 # `devtools` is what makes the web inspector exist in a RELEASE build — in a
 # debug one `debug_assertions` already does. It reaches wry through
 # tauri-runtime-wry, which is where a browser tab's child webview is built, and
@@ -136,8 +113,6 @@ tauri-runtime-wry = { version = "2.12", optional = true, default-features = fals
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 async-trait = "0.1"
-# `codeg-cli`'s argument parser (feature `cli-bin`).
-clap = { version = "4.5", features = ["derive", "env"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The JSON Schema a `codeg-cli --output-schema` run's result is checked against
@@ -350,11 +325,6 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 # feature — if wry ever stops asking for it, the failure is a version error
 # here rather than a missing symbol somewhere in the shim.
 webkit2gtk = { version = "=2.0.2", features = ["v2_40"], optional = true }
-# The computer-use helper asks the X11 window manager what the driver's
-# listing leaves unsaid — which windows are minimized, which on another
-# desktop — and which modifier keys are held. The helper's alone, so only
-# with `computer-helper`. Pure Rust; the version the driver itself uses.
-x11rb = { version = "0.13", optional = true }
 gtk = { version = "0.18", optional = true }
 javascriptcore-rs = { version = "=1.1.2", optional = true }
 
