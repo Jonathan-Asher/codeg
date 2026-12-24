@@ -28,10 +28,12 @@ use agent_client_protocol::schema::v1::{
     SessionConfigSelectOption, SessionConfigSelectOptions, SessionId, SessionModeState,
     SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
     SetSessionModeRequest, StopReason, TerminalExitStatus,
-    TerminalOutputRequest, TerminalOutputResponse, TextContent,
+    TerminalOutputRequest, TerminalOutputResponse,
     ToolCallContent, ToolCallLocation, ToolKind, WaitForTerminalExitRequest,
     WaitForTerminalExitResponse, WriteTextFileRequest, WriteTextFileResponse,
 };
+#[cfg(test)]
+use agent_client_protocol::schema::v1::TextContent;
 use agent_client_protocol::schema::v1::{
     HttpHeader, LoadSessionResponse, McpServer, McpServerHttp, McpServerSse, McpServerStdio,
     AGENT_METHOD_NAMES,

@@ -14,11 +14,6 @@ pub struct PromptCapabilitiesInfo {
     pub embedded_context: bool,
 }
 
-/// Image attached to a tool call on the ACP wire (e.g. codex-acp v0.14+
-/// image generation). Re-export of `models::message::ImageData` — the same
-/// payload is used by `ContentBlock::Image` / `ContentBlock::ImageGeneration`
-/// and by `ToolCallState.images` for snapshot recovery.
-
 /// 所有 ACP 事件统一通过此 envelope 发出。
 /// `seq` 用于前端去重锚点（Phase 0 占位 0，Phase 1 起严格递增）。
 /// `connection_id` 上提到顶层，配合 `#[serde(flatten)]` 让 JSON 保持平铺：

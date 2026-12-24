@@ -48,7 +48,9 @@ use agent_client_protocol::schema::v1::SessionId;
 use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
 
 use crate::acp::error::AcpError;
-use crate::models::message::{ContentBlock, MessageTurn, RewindBlock, TurnRole};
+#[cfg(test)]
+use crate::models::message::ContentBlock;
+use crate::models::message::{MessageTurn, RewindBlock, TurnRole};
 
 /// The AIR capability both adapters gate `_session/rewind` on.
 pub const SESSION_REWIND_CAPABILITY: &str = "sessionRewind";
