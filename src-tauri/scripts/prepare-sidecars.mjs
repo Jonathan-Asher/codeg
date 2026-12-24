@@ -276,17 +276,36 @@ function main() {
   }
 
   const { target: cliTarget } = parseArgs(process.argv.slice(2))
+  const hostTriple = resolveHostTriple()
   const target =
-    cliTarget || process.env.TAURI_TARGET_TRIPLE || resolveHostTriple()
-  log(`target triple: ${target}`)
-  buildMcpSidecar(target)
-  buildLibSidecars(target)
+    cliTarget || process.env.TAURI_TARGET_TRIPLE || hostTriple
+  // Only pass `--target` to cargo when explicitly requested via `--target` or
+  // cross-compiling (`target !== hostTriple`). Local `tauri build` / `tauri dev`
+  // invokes cargo without `--target` (using `target/release`), so omitting
+  // `--target` here shares that same artifact tree instead of creating a second
+  // multi-GB `target/<host-triple>/release` directory alongside it.
+  const cargoTarget =
+    cliTarget || target !== hostTriple ? target : null
+  log(
+    `target triple: ${target}` +
+      (cargoTarget ? ` (cargo --target ${cargoTarget})` : " (host target dir)")
+  )
+  buildMcpSidecar(target, cargoTarget)
+  buildLibSidecars(target, cargoTarget)
   buildTtsSidecar(target)
   buildTalkSidecar(target)
 }
 
+/** Resolve the Cargo release directory matching `cargoTarget` (null = host). */
+function releaseOutputDir(cargoTarget) {
+  const targetDirectory = resolveCargoTargetDirectory()
+  return cargoTarget
+    ? join(targetDirectory, cargoTarget, "release")
+    : join(targetDirectory, "release")
+}
+
 /** The `codeg-mcp` companion, staged as an externalBin sidecar. */
-function buildMcpSidecar(target) {
+function buildMcpSidecar(target, cargoTarget) {
   const isWindows = target.includes("windows")
   const ext = isWindows ? ".exe" : ""
   log(`building ${BIN_NAME} (--release -p ${BIN_NAME})`)
@@ -295,20 +314,13 @@ function buildMcpSidecar(target) {
   // manifest and shares the swatinem/rust-cache key with other cargo
   // invocations. The package needs no features and links no UI framework, so
   // cross-compiling it pulls in nothing platform-specific beyond libc.
-  execFileSync(
-    "cargo",
-    ["build", "--release", "-p", BIN_NAME, "--target", target],
-    { stdio: "inherit", cwd: SRC_TAURI }
-  )
+  const cargoArgs = ["build", "--release", "-p", BIN_NAME]
+  if (cargoTarget) cargoArgs.push("--target", cargoTarget)
+  execFileSync("cargo", cargoArgs, { stdio: "inherit", cwd: SRC_TAURI })
 
   // Cargo resolves CARGO_TARGET_DIR and build.target-dir (including relative
   // configuration paths). The binary need not live under src-tauri/target.
-  const built = join(
-    resolveCargoTargetDirectory(),
-    target,
-    "release",
-    `${BIN_NAME}${ext}`
-  )
+  const built = join(releaseOutputDir(cargoTarget), `${BIN_NAME}${ext}`)
   if (!existsSync(built)) {
     die(`expected ${built} after cargo build, but it does not exist`)
   }
@@ -325,35 +337,31 @@ function buildMcpSidecar(target) {
  * own feature (crates/codeg-lib/Cargo.toml), off by default. On a macOS
  * target the helper is also wrapped in an app of its own (`stageHelperApp`).
  */
-function buildLibSidecars(target) {
+function buildLibSidecars(target, cargoTarget) {
   const isWindows = target.includes("windows")
   const ext = isWindows ? ".exe" : ""
   log(
     `building ${LIB_BIN_NAMES.join(", ")} (--release -p codeg-lib --no-default-features --features ${LIB_FEATURES})`
   )
-  execFileSync(
-    "cargo",
-    [
-      "build",
-      "--release",
-      "-p",
-      "codeg-lib",
-      ...LIB_BIN_NAMES.flatMap((name) => ["--bin", name]),
-      "--no-default-features",
-      "--features",
-      LIB_FEATURES,
-      "--target",
-      target,
-    ],
-    { stdio: "inherit", cwd: SRC_TAURI }
-  )
+  const cargoArgs = [
+    "build",
+    "--release",
+    "-p",
+    "codeg-lib",
+    ...LIB_BIN_NAMES.flatMap((name) => ["--bin", name]),
+    "--no-default-features",
+    "--features",
+    LIB_FEATURES,
+  ]
+  if (cargoTarget) cargoArgs.push("--target", cargoTarget)
+  execFileSync("cargo", cargoArgs, { stdio: "inherit", cwd: SRC_TAURI })
 
   // Cargo resolves CARGO_TARGET_DIR and build.target-dir (including relative
   // configuration paths). The binaries need not live under src-tauri/target.
-  const targetDirectory = resolveCargoTargetDirectory()
+  const outDir = releaseOutputDir(cargoTarget)
   mkdirSync(BINARIES_DIR, { recursive: true })
   for (const name of LIB_BIN_NAMES) {
-    const built = join(targetDirectory, target, "release", `${name}${ext}`)
+    const built = join(outDir, `${name}${ext}`)
     if (!existsSync(built)) {
       die(`expected ${built} after cargo build, but it does not exist`)
     }

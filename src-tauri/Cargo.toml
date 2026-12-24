@@ -100,3 +100,23 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-deep-link = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-global-shortcut = { version = "2", optional = true }
+
+# Debuginfo as line tables only (`test` inherits `dev`): backtraces keep their
+# file:line, and the full type/variable DWARF records are skipped (cutting
+# `codeg_lib`'s debug rlib size, link time, and disk footprint on macOS).
+[profile.dev]
+debug = "line-tables-only"
+
+# Compile third-party dependencies with optimization in dev/test builds while
+# keeping workspace crates at opt-level = 0. Dependencies build once and stay
+# cached, while SQLite, crypto, regex, compression, and serde run 3-10x faster
+# across the test suite.
+[profile.dev.package."*"]
+opt-level = 2
+
+# Optimize release builds for fast incremental codegen on multi-core hosts:
+# opt-level = 2 avoids opt-level = 3's expensive auto-vectorization passes, and
+# 64 codegen units keep per-unit LLVM work small and well-balanced across cores.
+[profile.release]
+opt-level = 2
+codegen-units = 64
