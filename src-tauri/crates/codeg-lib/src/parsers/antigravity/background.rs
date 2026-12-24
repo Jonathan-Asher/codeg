@@ -2,6 +2,7 @@
 //! trajectory. A task is updated in place, including while the WAL is open.
 //! The stdout log can be silent for hours and is not a liveness signal.
 
+use chrono::{DateTime, Utc};
 use codeg_parsers::parsers::antigravity::*;
 use codeg_parsers::parsers::truncate_str;
 use prost::Message as _;
@@ -11,8 +12,9 @@ use crate::acp::types::{
     BACKGROUND_TASK_DESCRIPTION_MAX_CHARS,
 };
 use crate::web::event_bridge::{emit_with_state, EventEmitter};
-use rusqlite::OptionalExtension;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -599,6 +601,7 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{AgentType, ContentBlock};
 
     fn put(conn: &Connection, idx: i64, step: Step) {
         conn.execute(
