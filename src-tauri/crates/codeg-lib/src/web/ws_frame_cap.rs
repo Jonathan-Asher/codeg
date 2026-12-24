@@ -6,12 +6,13 @@
 //! travel as base64, and an attach snapshot or replay batches several of those
 //! at once.
 //!
-//! Most clients take frames of any size. Browsers and the desktop's WebKit
-//! have no message limit worth the name, so a web or remote-desktop window
-//! gets every frame exactly as it was serialized. The iOS app's
-//! `URLSessionWebSocketTask` does have one: 1 MiB by default, and a frame past
-//! it kills the whole stream (`EMSGSIZE`, "Message too long"). An app that
-//! raised its limit says so by offering a `codeg-max-frame.<bytes>`
+//! Browsers have no message limit worth the name, so a web window gets every
+//! frame exactly as it was serialized. Two clients do have one, and a frame
+//! past it kills their whole stream. The iOS app's `URLSessionWebSocketTask`
+//! stops at 1 MiB by default (`EMSGSIZE`, "Message too long"). A desktop
+//! window on a remote server reads through the proxy in
+//! `commands::remote_proxy`, which stopped at tungstenite's 16 MiB per frame. A
+//! client says what it takes by offering a `codeg-max-frame.<bytes>`
 //! subprotocol; an iOS client that offers none is held to the old default.
 //! See [`FrameBudget::for_client`].
 //!
@@ -114,7 +115,8 @@ impl FrameBudget {
     ///   three quarters of it.
     /// * `codeg-client.ios` without an announcement — an iOS app on the
     ///   `URLSessionWebSocketTask` default of 1 MiB (codeg-ios 1.3.4 and older).
-    /// * anything else — a browser or desktop window: no budget.
+    /// * anything else — a browser, or a desktop app too old to announce: no
+    ///   budget.
     pub fn for_client(protocols: Option<&str>) -> FrameBudget {
         let offered = || {
             protocols

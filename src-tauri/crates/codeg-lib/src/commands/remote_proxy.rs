@@ -51,6 +51,7 @@ use tokio_tungstenite::tungstenite::{
     error::UrlError,
     handshake::client::{Request, Response},
     http::{HeaderMap, HeaderValue, Uri},
+    protocol::WebSocketConfig,
     Error as WsError, Message,
 };
 use tokio_util::sync::CancellationToken;
@@ -75,6 +76,7 @@ use crate::commands::clipboard;
 use crate::db::service::remote_workspace_connection_service;
 use crate::db::AppDatabase;
 use crate::models::{RemoteWorkspaceConnectionInfo, ToHeaderMap};
+use crate::web::ws_frame_cap::MAX_FRAME_PROTOCOL_PREFIX;
 use crate::workspace_transfer::{
     TransferDirection, TransferState, WorkspaceTransferManager, WorkspaceTransferProgress,
     WORKSPACE_TRANSFER_PROGRESS_EVENT,
@@ -185,6 +187,25 @@ const WS_PING_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_EVENT_PROTOCOL: &str = "codeg-events";
 const WS_TOKEN_PROTOCOL_PREFIX: &str = "codeg-token.";
 const WS_EVENTS_PATH: &str = "/ws/events";
+
+/// The largest event frame this proxy asks a server for, offered as
+/// `codeg-max-frame.<bytes>` (see [`crate::web::ws_frame_cap`]). A server that
+/// knows the offer shrinks a larger frame, and the frontend reloads what was
+/// left out over HTTP.
+///
+/// One socket carries every session of a server, so a frame it cannot take
+/// silences all of them: a 21-hour turn with 5,197 tool calls attached as a
+/// single 30 MB snapshot, past tungstenite's default 16 MiB frame limit, and
+/// the socket died and was redialed every two seconds. The offer is well below
+/// what the socket accepts because a remote link can be slow, and no other
+/// event or pong gets through while one frame is on its way.
+const WS_ANNOUNCED_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// The largest frame the socket accepts, for a server too old to know the
+/// offer above and for a frame it could not shrink far enough. Tungstenite's
+/// own default for a whole message; its default for one frame is 16 MiB, and
+/// servers send each message as one frame.
+const WS_ACCEPTED_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 /// Internal Tauri-event channels emitted by this proxy. The frontend
 /// `RemoteDesktopTransport` reserves these names. MUST match the
@@ -3139,7 +3160,13 @@ pub(crate) fn ws_request_with_subprotocol_auth(
         .map_err(|e| format!("invalid WS URL: {e}"))?;
 
     let encoded_token = URL_SAFE_NO_PAD.encode(token.trim().as_bytes());
-    let protocols_value = format!("{protocol}, {WS_TOKEN_PROTOCOL_PREFIX}{encoded_token}");
+    let mut protocols_value = format!("{protocol}, {WS_TOKEN_PROTOCOL_PREFIX}{encoded_token}");
+    // Only the event socket's frames are budgeted.
+    if protocol == WS_EVENT_PROTOCOL {
+        protocols_value.push_str(&format!(
+            ", {MAX_FRAME_PROTOCOL_PREFIX}{WS_ANNOUNCED_FRAME_BYTES}"
+        ));
+    }
     request.headers_mut().insert(
         "sec-websocket-protocol",
         HeaderValue::from_str(&protocols_value)
@@ -3203,7 +3230,10 @@ where
         .await
         .map_err(dial_error)?
         .into_inner();
-    tokio_tungstenite::client_async_tls_with_config(request, stream, None, None).await
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(WS_ACCEPTED_FRAME_BYTES))
+        .max_frame_size(Some(WS_ACCEPTED_FRAME_BYTES));
+    tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), None).await
 }
 
 /// A failed dial as the I/O error `connect_async` would have returned. The
@@ -4902,6 +4932,81 @@ mod tests {
             error.to_string(),
             "WebSocket I/O error (connection refused)"
         );
+    }
+
+    /// The event socket states its frame limit, so the server's own budget
+    /// for it is a real one and fits what the socket accepts. Other sockets
+    /// (the browser tunnel) offer nothing.
+    #[test]
+    fn the_event_socket_announces_a_frame_limit_the_server_honors() {
+        let offered = |protocol: &str| {
+            let request = ws_request_with_subprotocol_auth(
+                "ws://127.0.0.1:1/ws/events",
+                protocol,
+                "private-token-sentinel",
+                &HeaderMap::new(),
+            )
+            .unwrap();
+            request.headers()["sec-websocket-protocol"]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        let events = offered(WS_EVENT_PROTOCOL);
+        let budget = crate::web::ws_frame_cap::FrameBudget::for_client(Some(&events));
+        let limit = budget.limit().expect("the server bounds this socket");
+        assert!(limit <= WS_ANNOUNCED_FRAME_BYTES, "{limit}");
+        const { assert!(WS_ANNOUNCED_FRAME_BYTES <= WS_ACCEPTED_FRAME_BYTES) };
+        assert!(events.starts_with("codeg-events, codeg-token."), "{events}");
+
+        assert!(!offered(crate::web::browser_tunnel::frame::TUNNEL_PROTOCOL)
+            .contains(MAX_FRAME_PROTOCOL_PREFIX));
+    }
+
+    /// A server that ignores the announced limit sends its frame whole. The
+    /// socket takes it and stays up for the next one, instead of dying on
+    /// every redial.
+    #[tokio::test]
+    async fn an_event_socket_survives_a_frame_past_sixteen_mebibytes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        const BIG: usize = 31 * 1024 * 1024;
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            // tungstenite fixes the callback's error type to an HTTP response.
+            #[allow(clippy::result_large_err)]
+            let mut socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |_: &Request,
+                 mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    response.headers_mut().insert(
+                        "sec-websocket-protocol",
+                        HeaderValue::from_static(WS_EVENT_PROTOCOL),
+                    );
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            for text in ["x".repeat(BIG), "next".to_owned()] {
+                socket.send(Message::Text(text.into())).await.unwrap();
+            }
+        });
+        let mut socket = connect_with_subprotocol_auth(
+            &format!("ws://127.0.0.1:{port}{WS_EVENTS_PATH}"),
+            WS_EVENT_PROTOCOL,
+            "private-token-sentinel",
+            &HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        for expected in [BIG, "next".len()] {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => assert_eq!(text.len(), expected),
+                other => panic!("expected a {expected}-byte frame, got {other:?}"),
+            }
+        }
+        server.await.unwrap();
     }
 
     // ─── i18n key wire-format tripwire ─────────────────────────────────
