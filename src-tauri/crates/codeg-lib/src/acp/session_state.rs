@@ -1578,7 +1578,7 @@ impl SessionState {
     /// Record a new attach phase and wake anyone waiting on it. `Failed` is
     /// sticky: a connection that died never becomes usable again, whatever a
     /// late event claims.
-    fn set_attach_phase(&mut self, phase: AttachPhase) {
+    pub(crate) fn set_attach_phase(&mut self, phase: AttachPhase) {
         if self.attach_phase == phase || self.attach_phase == AttachPhase::Failed {
             return;
         }
