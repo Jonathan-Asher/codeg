@@ -58,7 +58,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use super::live_images::LiveImageStore;
 use super::ws_attach::ServerMsg;
@@ -1403,10 +1403,11 @@ mod tests {
                 "title": command, "rawInput": {"command": command},
             }})
         };
+        // Many strings, so that an even cut would go well below the command.
+        let said = "x ".repeat(3_000);
         let open = |command: &str| {
-            let reply = "x ".repeat(100_000);
             snapshot_frame(
-                vec![text(&reply)],
+                vec![text(&said); 40],
                 vec![],
                 json!({"pending_permission": ask(command)}),
             )
@@ -1427,13 +1428,13 @@ mod tests {
         // The same among the events of a replay.
         let mut event = ask(&command);
         event["type"] = json!("permission_request");
-        let replay = json!({"type": "replay", "events": [
-            {"type": "content_delta", "text": "y ".repeat(100_000)}, event,
-        ]});
+        let mut events = vec![json!({"type": "content_delta", "text": said}); 40];
+        events.push(event.clone());
+        let replay = json!({"type": "replay", "events": events});
         let f = frame(&replay, cap);
         assert!(f.text.len() <= cap, "{}", f.text.len());
         let sent: Value = serde_json::from_str(&f.text).unwrap();
-        assert_eq!(sent["events"][1], event);
+        assert_eq!(sent["events"][40], event);
     }
 
     #[test]
