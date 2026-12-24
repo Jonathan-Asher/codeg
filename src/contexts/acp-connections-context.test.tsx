@@ -11834,6 +11834,36 @@ describe("codeg extensions and prompt suggestions", () => {
   })
 })
 
+describe("AcpConnectionsProvider goal actions", () => {
+  it("learns them from the attach, whichever snapshot names them first", async () => {
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    const handlers = latestAttachHandlers()
+    const hydrate = (eventSeq: number, goalActions: string[] | null) => {
+      h.denormalizeSnapshot.mockReturnValue({
+        ...snapshotBase(),
+        eventSeq,
+        goalActions,
+      })
+      hydrateSnapshot(handlers, {
+        event_seq: eventSeq,
+      } as unknown as LiveSessionSnapshot)
+      return h.store!.getConnection(TAB)?.goalActions
+    }
+
+    // Attached while the agent was starting: nothing is known yet.
+    expect(hydrate(5, null)).toBeNull()
+    // A re-attach whose snapshot is no newer than what is here names them.
+    const known = hydrate(5, ["set", "clear"])
+    expect(known).toEqual(["set", "clear"])
+    // Fixed from then on, the array's identity included.
+    expect(hydrate(9, ["set", "clear"])).toBe(known)
+    expect(hydrate(12, null)).toBe(known)
+  })
+})
+
 describe("AcpConnectionsProvider remembers advertised commands", () => {
   const REVIEW = { name: "review", description: "Review the diff" }
   const INIT = { name: "init", description: "" }

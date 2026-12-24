@@ -1042,10 +1042,20 @@ export async function acpListConnections(): Promise<ConnectionInfo[]> {
   return getTransport().call("acp_list_connections")
 }
 
+/**
+ * A connection's state right now. `omitLive` leaves out the running reply and
+ * its tool calls (`live_message: null`, `active_tool_calls: []`), which are
+ * nearly all of a long turn's megabytes: pass it for anything but showing the
+ * turn. A server from before the option answers with everything.
+ */
 export async function acpGetSessionSnapshot(
-  connectionId: string
+  connectionId: string,
+  options?: { omitLive?: boolean }
 ): Promise<LiveSessionSnapshot | null> {
-  return getTransport().call("acp_get_session_snapshot", { connectionId })
+  return getTransport().call("acp_get_session_snapshot", {
+    connectionId,
+    ...(options?.omitLive ? { omitLive: true } : {}),
+  })
 }
 
 export async function acpGetSessionSnapshotByConversation(

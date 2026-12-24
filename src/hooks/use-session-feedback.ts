@@ -80,10 +80,10 @@ export interface UseSessionFeedbackArgs {
   /**
    * What the live connection itself says about the native push channel
    * (`ConnectionState.nativeSteering`, from the attach snapshot). It arrives
-   * with the session, however large; the snapshot reads below fetch the whole
-   * live state again over HTTP, and a long turn's can be tens of megabytes. On
-   * a slow line those time out, and going by them alone left a working session
-   * with no way to insert a message.
+   * with the session, however large; a server from before `omitLive` answers
+   * the snapshot reads below with the whole live state, and a long turn's can
+   * be tens of megabytes. On a slow line those time out, and going by them
+   * alone left a working session with no way to insert a message.
    */
   liveNativeSteering?: boolean
   /** Reroute a note as an ordinary prompt when the turn ended before it could be
@@ -268,7 +268,7 @@ export function useSessionFeedback({
     if (!enabled || !connectionId) return
     let cancelled = false
     const startGen = turnGenRef.current
-    void acpGetSessionSnapshot(connectionId)
+    void acpGetSessionSnapshot(connectionId, { omitLive: true })
       .then((snap) => {
         if (cancelled || !snap) return
         // Tool availability is fixed at launch and only ever upgrades to true.
@@ -324,7 +324,7 @@ export function useSessionFeedback({
     if (liveNativeSteering && !steeringDowngradedRef.current) return
     if (connStatus !== "connected" && connStatus !== "prompting") return
     let cancelled = false
-    void acpGetSessionSnapshot(connectionId)
+    void acpGetSessionSnapshot(connectionId, { omitLive: true })
       .then((snap) => {
         if (cancelled) return
         // Monotonic upgrade only (see hydrate effect) — no downgrade, no flicker.
@@ -444,7 +444,7 @@ export function useSessionFeedback({
       }
       const cid = connectionId
       if (!cid) return
-      void acpGetSessionSnapshot(cid)
+      void acpGetSessionSnapshot(cid, { omitLive: true })
         .then((snap) => {
           // Explicit `false` only — an older server omits the field entirely
           // (undefined), which must not read as a downgrade.

@@ -124,6 +124,9 @@ export interface SnapshotPatch {
   /** Whether messages ride the native `_session/steering` channel — how a
    *  message reaches a turn held open for background work. */
   nativeSteering: boolean
+  /** The goal actions the adapter advertised. `null` while the connection is
+   *  still initializing, and from a server too old to say. */
+  goalActions?: string[] | null
   /** Those tasks one by one (`background_outstanding_tasks`), for the
    *  composer's running list. Empty when the server omitted the field. */
   backgroundTasks: readonly BackgroundOutstandingTask[]
@@ -253,6 +256,7 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
     awaitingBackground: wire.awaiting_background ?? false,
     hasScheduledWork: wire.has_scheduled_work ?? false,
     nativeSteering: wire.native_steering_available ?? false,
+    goalActions: wire.goal_actions ?? null,
     backgroundTasks: wire.background_outstanding_tasks ?? [],
     sessionFailures: wire.session_failures ?? [],
     toolApprovals: wire.tool_approvals ?? [],

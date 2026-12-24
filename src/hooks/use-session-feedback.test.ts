@@ -288,6 +288,31 @@ describe("useSessionFeedback", () => {
     expect(result.current.steerAvailable).toBe(true)
   })
 
+  it("leaves the running turn out of every snapshot it reads", async () => {
+    // The hydration, the capability re-read and the check after a native
+    // insert each want a few fields; a long turn is tens of megabytes.
+    mockSnapshot
+      .mockResolvedValueOnce(snapshot({ feedback_tool_available: false }))
+      .mockResolvedValue(
+        snapshot({
+          feedback_tool_available: false,
+          native_steering_available: true,
+        })
+      )
+    mockSubmit.mockResolvedValue(note("n1", "hi", "delivered"))
+    const { result } = renderHook(() => useSessionFeedback(baseProps))
+    await waitFor(() => expect(result.current.channel).toBe("native"))
+    const reads = mockSnapshot.mock.calls.length
+    expect(reads).toBeGreaterThanOrEqual(2)
+    await act(async () => {
+      await result.current.submit("hi")
+    })
+    expect(mockSnapshot.mock.calls.length).toBeGreaterThan(reads)
+    for (const call of mockSnapshot.mock.calls) {
+      expect(call).toEqual(["c1", { omitLive: true }])
+    }
+  })
+
   it("offers the insert from the live connection when the snapshot read fails", async () => {
     // A long turn's live state is tens of megabytes; on a slow line every read
     // of it times out while the connection itself is fine.

@@ -415,7 +415,9 @@ export function useQuickAskSession({
       if (!argsRef.current.steeringEnabled) return false
       if (live.nativeSteering) return true
       try {
-        const snap = await acpGetSessionSnapshot(live.connectionId)
+        const snap = await acpGetSessionSnapshot(live.connectionId, {
+          omitLive: true,
+        })
         return Boolean(
           snap?.native_steering_available || snap?.feedback_tool_available
         )

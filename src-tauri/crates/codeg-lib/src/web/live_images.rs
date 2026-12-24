@@ -1,4 +1,5 @@
-//! Images a size-limited event socket could not carry inline.
+//! Images a size-limited event socket, or an HTTP read of a session's
+//! snapshot, could not carry inline.
 //!
 //! When a frame is too large for the client it goes to (see
 //! [`crate::web::ws_frame_cap`]), its base64 images are taken out first: each
@@ -130,7 +131,8 @@ impl LiveImageStore {
 
 static STORE: LazyLock<LiveImageStore> = LazyLock::new(|| LiveImageStore::new(MAX_STORE_BYTES));
 
-/// The process-wide store the event socket and the route share.
+/// The process-wide store the event socket, the snapshot reads and the route
+/// share.
 pub fn store() -> &'static LiveImageStore {
     &STORE
 }

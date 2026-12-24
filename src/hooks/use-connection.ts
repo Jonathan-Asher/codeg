@@ -188,6 +188,9 @@ export interface UseConnectionReturn {
   /** Whether messages ride the native `_session/steering` channel — the
    *  path that delivers a message into a held turn right away. */
   nativeSteering: boolean
+  /** The goal actions the adapter advertised, once a snapshot named them. See
+   *  `ConnectionState.goalActions`. */
+  goalActions: readonly string[] | null
   /** Those tasks one by one — the background sub-agents the composer's
    *  running list shows after their turn ended. See
    *  `ConnectionState.backgroundTasks`. */
@@ -452,6 +455,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
     connection?.status === "prompting" &&
     (connection?.awaitingBackground ?? false)
   const nativeSteering = connection?.nativeSteering ?? false
+  const goalActions = connection?.goalActions ?? null
   const backgroundTasks = connection?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
   const delegatedChildren =
     connection?.delegatedChildren ?? EMPTY_DELEGATED_CHILDREN
@@ -621,6 +625,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       backgroundOutstanding,
       awaitingBackground,
       nativeSteering,
+      goalActions,
       backgroundTasks,
       delegatedChildren,
       hasScheduledWork,
@@ -691,6 +696,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       backgroundOutstanding,
       awaitingBackground,
       nativeSteering,
+      goalActions,
       backgroundTasks,
       delegatedChildren,
       hasScheduledWork,

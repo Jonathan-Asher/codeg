@@ -13914,29 +13914,39 @@ pub async fn acp_list_connections(
     Ok(manager.list_connections().await)
 }
 
+/// `omit_live` leaves the running reply and its tool calls out (see
+/// `SessionState::to_snapshot_without_live`), for a caller that wants a flag or
+/// the notes.
 pub(crate) async fn acp_get_session_snapshot_core(
     manager: &ConnectionManager,
     connection_id: &str,
+    omit_live: bool,
 ) -> Result<Option<crate::acp::LiveSessionSnapshot>, AcpError> {
     let Some(state) = manager.get_state(connection_id).await else {
         return Ok(None);
     };
-    let snap = state.read().await.to_snapshot();
-    Ok(Some(snap))
+    let state = state.read().await;
+    Ok(Some(if omit_live {
+        state.to_snapshot_without_live()
+    } else {
+        state.to_snapshot()
+    }))
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_get_session_snapshot(
     connection_id: String,
+    omit_live: Option<bool>,
     manager: State<'_, ConnectionManager>,
 ) -> Result<Option<crate::acp::LiveSessionSnapshot>, AcpError> {
-    acp_get_session_snapshot_core(&manager, &connection_id).await
+    acp_get_session_snapshot_core(&manager, &connection_id, omit_live.unwrap_or(false)).await
 }
 
 pub(crate) async fn acp_get_session_snapshot_by_conversation_core(
     manager: &ConnectionManager,
     conversation_id: i32,
+    omit_live: bool,
 ) -> Result<Option<crate::acp::LiveSessionSnapshot>, AcpError> {
     let Some(conn_id) = manager
         .find_connection_by_conversation_id(conversation_id)
@@ -13944,16 +13954,22 @@ pub(crate) async fn acp_get_session_snapshot_by_conversation_core(
     else {
         return Ok(None);
     };
-    acp_get_session_snapshot_core(manager, &conn_id).await
+    acp_get_session_snapshot_core(manager, &conn_id, omit_live).await
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_get_session_snapshot_by_conversation(
     conversation_id: i32,
+    omit_live: Option<bool>,
     manager: State<'_, ConnectionManager>,
 ) -> Result<Option<crate::acp::LiveSessionSnapshot>, AcpError> {
-    acp_get_session_snapshot_by_conversation_core(&manager, conversation_id).await
+    acp_get_session_snapshot_by_conversation_core(
+        &manager,
+        conversation_id,
+        omit_live.unwrap_or(false),
+    )
+    .await
 }
 
 /// Discover the live connection (if any) another client is currently running

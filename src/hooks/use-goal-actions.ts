@@ -6,6 +6,11 @@
  * snapshot-read pattern as the steering availability in
  * `use-session-feedback`).
  *
+ * The attach snapshot the live connection already holds comes first
+ * (`liveActions`); only a connection attached before its handshake finished
+ * has to ask. That read leaves the running turn out, which on a long one is
+ * tens of megabytes and never arrived on a slow line.
+ *
  * Fail-closed contract: until the snapshot for EXACTLY this `connectionId`
  * reports a KNOWN vocabulary, the hook returns `NO_GOAL_ACTIONS` — the goal card
  * then offers no Pause/Clear at all. Offering a wrong affordance is worse than
@@ -26,6 +31,9 @@
  *     action must be "set" or "clear"`;
  *   * ABSENT (`undefined`) — a server too old to carry the field, mapped to the
  *     legacy `["pause","clear"]` for backward compatibility.
+ *
+ * Nothing is read while the connection is still `connecting`: the handshake
+ * has not answered, and the card offers no control then anyway.
  *
  * Anything short of a known vocabulary is retried, because a single miss must
  * not cost the card its buttons for the connection's whole life. Two triggers:
@@ -53,7 +61,9 @@ const RETRY_BASE_MS = 400
 
 export function useAdvertisedGoalActions(
   connectionId: string | null,
-  connStatus?: ConnectionStatus | null
+  connStatus?: ConnectionStatus | null,
+  /** What the live connection already knows (`ConnectionState.goalActions`). */
+  liveActions?: readonly string[] | null
 ): readonly string[] {
   const [loaded, setLoaded] = useState<{
     id: string
@@ -62,9 +72,11 @@ export function useAdvertisedGoalActions(
   // Retry budget, scoped to one connection id so a reconnect starts fresh.
   const retriesRef = useRef<{ id: string; spent: number }>({ id: "", spent: 0 })
   const [retryTick, setRetryTick] = useState(0)
+  const known = liveActions != null
+  const connecting = connStatus === "connecting"
 
   useEffect(() => {
-    if (!connectionId) return
+    if (!connectionId || known || connecting) return
     // The vocabulary is fixed for a connection's lifetime, so one known answer
     // ends the reads. Without this the effect would re-fetch on every
     // connected↔prompting flip, i.e. on every turn.
@@ -87,7 +99,7 @@ export function useAdvertisedGoalActions(
         if (!stale) setRetryTick((t) => t + 1)
       }, delay)
     }
-    acpGetSessionSnapshot(connectionId)
+    acpGetSessionSnapshot(connectionId, { omitLive: true })
       .then((snap) => {
         if (stale) return
         // A nullish snapshot means NOTHING was learned (connection already
@@ -113,7 +125,8 @@ export function useAdvertisedGoalActions(
       stale = true
       if (timer) clearTimeout(timer)
     }
-  }, [connectionId, connStatus, loaded, retryTick])
+  }, [connectionId, connStatus, connecting, known, loaded, retryTick])
 
+  if (connectionId && liveActions) return liveActions
   return loaded && loaded.id === connectionId ? loaded.actions : NO_GOAL_ACTIONS
 }

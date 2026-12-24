@@ -61,6 +61,46 @@ describe("useAdvertisedGoalActions", () => {
     expect(result.current).toEqual([])
   })
 
+  it("takes what the live connection knows without reading anything", async () => {
+    const { result, rerender } = renderHook(
+      ({ actions }: { actions: string[] | null }) =>
+        useAdvertisedGoalActions("c1", "prompting", actions),
+      { initialProps: { actions: ["set", "clear"] as string[] | null } }
+    )
+    expect(result.current).toEqual(["set", "clear"])
+    await act(async () => {})
+    expect(mockedFetch).not.toHaveBeenCalled()
+    // An adapter that advertised none offers none; that is an answer too.
+    rerender({ actions: [] })
+    await act(async () => {})
+    expect(result.current).toEqual([])
+    expect(mockedFetch).not.toHaveBeenCalled()
+  })
+
+  it("leaves the running turn out of what it reads", async () => {
+    // A long turn is tens of megabytes: on a slow line the read timed out
+    // every time and the card never got its buttons.
+    mockedFetch.mockResolvedValue(snapshotWith(["set", "clear"]))
+    const { result } = renderHook(() =>
+      useAdvertisedGoalActions("c1", "prompting", null)
+    )
+    await waitFor(() => expect(result.current).toEqual(["set", "clear"]))
+    expect(mockedFetch.mock.calls).toEqual([["c1", { omitLive: true }]])
+  })
+
+  it("reads nothing while the connection is still connecting", async () => {
+    mockedFetch.mockResolvedValue(snapshotWith(["set", "clear"]))
+    const { result, rerender } = renderHook(
+      ({ status }: { status: ConnectionStatus }) =>
+        useAdvertisedGoalActions("c1", status),
+      { initialProps: { status: "connecting" as ConnectionStatus } }
+    )
+    await act(async () => {})
+    expect(mockedFetch).not.toHaveBeenCalled()
+    rerender({ status: "connected" })
+    await waitFor(() => expect(result.current).toEqual(["set", "clear"]))
+  })
+
   it("re-reads once the connection reports itself live, and latches then", async () => {
     // First read races `initialize` (null); the status flip is the signal to
     // ask again — by then the advertised vocabulary is decided.
@@ -68,9 +108,9 @@ describe("useAdvertisedGoalActions", () => {
       .mockResolvedValueOnce(snapshotWith(null))
       .mockResolvedValue(snapshotWith(["set", "clear"]))
     const { result, rerender } = renderHook(
-      ({ status }: { status: ConnectionStatus }) =>
+      ({ status }: { status: ConnectionStatus | null }) =>
         useAdvertisedGoalActions("c1", status),
-      { initialProps: { status: "connecting" as ConnectionStatus } }
+      { initialProps: { status: null as ConnectionStatus | null } }
     )
     await act(async () => {})
     expect(result.current).toEqual([])

@@ -419,6 +419,10 @@ describe("useQuickAskSession", () => {
       await act(async () => {
         await result.current.send("also check tests")
       })
+      // Two flags are all it wants of the session, not the running turn.
+      expect(h.api.acpGetSessionSnapshot).toHaveBeenCalledWith("conn-1", {
+        omitLive: true,
+      })
       expect(h.api.submitSessionFeedback).toHaveBeenCalledWith(
         "conn-1",
         "also check tests",

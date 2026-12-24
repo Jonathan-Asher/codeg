@@ -1,7 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::{extract::Extension, Json};
+use axum::{
+    extract::Extension,
+    http::{header, HeaderValue},
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde::Deserialize;
 
 use crate::acp::error::AcpError;
@@ -17,6 +22,10 @@ use crate::commands::acp as acp_commands;
 use crate::commands::custom_agents as custom_agent_commands;
 use crate::commands::deepseek_settings as deepseek_settings_commands;
 use crate::models::agent::AgentType;
+use crate::web::live_images;
+use crate::web::ws_frame_cap::{
+    to_snapshot_text, HTTP_SNAPSHOT_BYTES, HTTP_SNAPSHOT_WITHOUT_LIVE_BYTES,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1007,38 +1016,81 @@ pub async fn acp_list_connections(
 #[serde(rename_all = "camelCase")]
 pub struct AcpGetSessionSnapshotParams {
     pub connection_id: String,
+    /// Leave the running reply and its tool calls out. For a client that wants
+    /// a flag or the notes; an older server ignores it and answers whole.
+    #[serde(default)]
+    pub omit_live: bool,
 }
 
 pub async fn acp_get_session_snapshot(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpGetSessionSnapshotParams>,
-) -> Result<Json<Option<crate::acp::LiveSessionSnapshot>>, AppCommandError> {
+) -> Result<Response, AppCommandError> {
     let snap = acp_commands::acp_get_session_snapshot_core(
         &state.connection_manager,
         &params.connection_id,
+        params.omit_live,
     )
     .await
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(snap))
+    snapshot_response(snap, params.omit_live).await
+}
+
+/// The answer to a snapshot read. A turn that runs for a day holds tens of
+/// megabytes, which no client on a slow line gets within its request timeout,
+/// so one over [`HTTP_SNAPSHOT_BYTES`] goes out shrunk (see
+/// [`to_snapshot_text`]). Off the async workers: a long turn's images are
+/// decoded and hashed on the way.
+async fn snapshot_response(
+    snap: Option<crate::acp::LiveSessionSnapshot>,
+    omit_live: bool,
+) -> Result<Response, AppCommandError> {
+    let cap = if omit_live {
+        HTTP_SNAPSHOT_WITHOUT_LIVE_BYTES
+    } else {
+        HTTP_SNAPSHOT_BYTES
+    };
+    let frame = tokio::task::spawn_blocking(move || {
+        to_snapshot_text(&snap, cap, live_images::store())
+    })
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    if let Some(s) = frame.shrunk {
+        tracing::debug!(
+            "[snapshot] HTTP read shrunk from {} to {} bytes: {} images by reference, \
+             {} finished tool payloads left out",
+            s.original_bytes,
+            s.sent_bytes,
+            s.images,
+            s.tool_payloads
+        );
+    }
+    let json = HeaderValue::from_static("application/json");
+    Ok(([(header::CONTENT_TYPE, json)], frame.text).into_response())
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpGetSessionSnapshotByConversationParams {
     pub conversation_id: i32,
+    /// See [`AcpGetSessionSnapshotParams::omit_live`].
+    #[serde(default)]
+    pub omit_live: bool,
 }
 
 pub async fn acp_get_session_snapshot_by_conversation(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpGetSessionSnapshotByConversationParams>,
-) -> Result<Json<Option<crate::acp::LiveSessionSnapshot>>, AppCommandError> {
+) -> Result<Response, AppCommandError> {
     let snap = acp_commands::acp_get_session_snapshot_by_conversation_core(
         &state.connection_manager,
         params.conversation_id,
+        params.omit_live,
     )
     .await
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(snap))
+    snapshot_response(snap, params.omit_live).await
 }
 
 #[derive(Deserialize)]
@@ -2046,6 +2098,172 @@ mod tests {
     use super::*;
 
     use crate::acp::agent_mentions::append_agent_routes;
+    use crate::acp::types::AcpEvent;
+    use crate::web::event_bridge::EventEmitter;
+    use base64::Engine as _;
+    use serde_json::{json, Value};
+
+    const LONG_TURN_CALLS: usize = 5200;
+    /// One call in this many returned a screenshot: 127 of them.
+    const CALLS_PER_IMAGE: usize = 41;
+
+    /// A turn that has been open for a day, as one was measured: thousands of
+    /// finished calls, most of them shell commands that are their own label,
+    /// a hundred screenshots, and a reply that keeps growing. The user has
+    /// inserted a note with a picture, and the agent is waiting for a decision.
+    fn run_a_day_long_turn(state: &mut crate::acp::SessionState) {
+        let mut apply = |event: Value| {
+            let event: AcpEvent = serde_json::from_value(event).expect("a wire event");
+            state.apply_event(&event);
+        };
+        let png = |fill: usize, bytes: usize| {
+            base64::engine::general_purpose::STANDARD.encode(vec![fill as u8; bytes])
+        };
+        apply(json!({
+            "type": "user_message", "message_id": "m1",
+            "blocks": [{"type": "text", "text": "Run the plan"}],
+        }));
+        let script = "print('checking the next batch of rows')\n".repeat(85);
+        for i in 0..LONG_TURN_CALLS {
+            let id = format!("toolu_{i:06}");
+            let command = format!("python3 - <<'EOF'\n# step {i}\n{script}EOF");
+            apply(json!({
+                "type": "tool_call", "tool_call_id": id, "title": command, "kind": "execute",
+                "status": "in_progress", "raw_input": json!({"command": command}).to_string(),
+                "meta": {"claudeCode": {"toolName": "Bash"}},
+            }));
+            let images = (i % CALLS_PER_IMAGE == 0).then(|| {
+                json!([{"data": png(i / CALLS_PER_IMAGE, 126_000), "mime_type": "image/png"}])
+            });
+            apply(json!({
+                "type": "tool_call_update", "tool_call_id": id, "status": "completed",
+                "raw_output": "ok\n".repeat(300), "images": images,
+            }));
+            apply(json!({"type": "content_delta", "text": format!("Step {i} is done. ").repeat(6)}));
+        }
+        apply(json!({
+            "type": "tool_call", "tool_call_id": "toolu_running", "title": "cargo test",
+            "kind": "execute", "status": "in_progress", "raw_output": "running\n".repeat(7_000),
+        }));
+        apply(json!({"type": "feedback_submitted", "item": {
+            "id": "note-1", "text": "Use the second sheet. ".repeat(150), "status": "delivered",
+            "created_at": "2026-12-24T09:00:00Z",
+            "blocks": [{"type": "image", "data": png(200, 900_000), "mime_type": "image/png"}],
+        }}));
+        apply(json!({
+            "type": "permission_request", "request_id": "req-1", "options": [],
+            "tool_call": {"toolCallId": "toolu_running", "rawInput": {"command": script}},
+        }));
+        apply(json!({"type": "question_request", "question_id": "q-1", "questions": []}));
+        apply(json!({
+            "type": "plan_approval_request", "approval_id": "p-1", "tool_call_id": "toolu_plan",
+            "plan_markdown": "- a step of the plan\n".repeat(2_000),
+        }));
+    }
+
+    /// The body of a snapshot read, as a client gets it.
+    async fn read_snapshot(state: &Arc<AppState>, params: Value) -> String {
+        let params = serde_json::from_value(params).unwrap();
+        let response = acp_get_session_snapshot(Extension(state.clone()), Json(params))
+            .await
+            .unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        body_text(response).await
+    }
+
+    async fn body_text(response: Response) -> String {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+        String::from_utf8(body.unwrap().to_vec()).unwrap()
+    }
+
+    /// The whole of one long turn is tens of megabytes, which a desktop on a
+    /// slow line never receives within its 30 seconds. What it reads instead
+    /// stays at a few, and gives up nothing the user can lose.
+    #[tokio::test]
+    async fn a_day_long_turn_reads_as_a_few_megabytes_over_http() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new_for_test(db, tmp.path().join("data")));
+        let manager = &state.connection_manager;
+        manager
+            .insert_test_connection("c1", AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        let session = manager.get_state("c1").await.unwrap();
+        let (held, live) = {
+            let mut session = session.write().await;
+            session.conversation_id = Some(385);
+            run_a_day_long_turn(&mut session);
+            let calls = serde_json::to_string(&session.active_tool_calls).unwrap();
+            let live = serde_json::to_value(&session.live_message).unwrap();
+            (calls.len(), live)
+        };
+        assert!(held > 40_000_000, "the turn holds {held} bytes");
+
+        let body = read_snapshot(&state, json!({"connectionId": "c1"})).await;
+        assert!(
+            body.len() < 5_000_000,
+            "a snapshot read must stay at a few megabytes, got {}",
+            body.len()
+        );
+        let snap: Value = serde_json::from_str(&body).unwrap();
+
+        // The reply arrives whole, and each of its calls is there to draw.
+        assert_eq!(snap["live_message"], live);
+        let calls = snap["active_tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), LONG_TURN_CALLS + 1);
+        let running = calls.iter().find(|c| c["id"] == "toolu_running").unwrap();
+        assert_eq!(
+            running["output"]["content"].as_str().unwrap(),
+            "running\n".repeat(7_000)
+        );
+
+        // So do the decisions the agent waits for, and the note.
+        let whole = serde_json::to_value(session.read().await.to_snapshot()).unwrap();
+        for key in [
+            "pending_permission",
+            "pending_question",
+            "pending_plan_approval",
+            "pending_user_message",
+        ] {
+            assert!(whole[key].is_object(), "{key} is pending");
+            assert_eq!(snap[key], whole[key], "{key}");
+        }
+        assert_eq!(snap["feedback"][0]["text"], whole["feedback"][0]["text"]);
+
+        // No image is lost: each is a reference the server answers.
+        let images: Vec<&Value> = calls
+            .iter()
+            .flat_map(|c| c["images"].as_array().unwrap())
+            .chain(snap["feedback"][0]["blocks"].as_array().unwrap())
+            .collect();
+        assert_eq!(images.len(), LONG_TURN_CALLS.div_ceil(CALLS_PER_IMAGE) + 1);
+        for image in [images[0], images[images.len() - 1]] {
+            let path = image["data_ref"].as_str().expect("by reference");
+            let key = path.strip_prefix(live_images::LIVE_IMAGE_PATH_PREFIX);
+            let served = live_images::serve_live_image(axum::extract::Path(key.unwrap().into()));
+            assert_eq!(served.await.status(), axum::http::StatusCode::OK);
+        }
+
+        // A caller that asks for a flag or the notes gets no live state at all.
+        let small = read_snapshot(&state, json!({"connectionId": "c1", "omitLive": true})).await;
+        let by_conversation = acp_get_session_snapshot_by_conversation(
+            Extension(state.clone()),
+            Json(serde_json::from_value(json!({"conversationId": 385, "omitLive": true})).unwrap()),
+        );
+        let by_conversation = body_text(by_conversation.await.unwrap()).await;
+        for body in [small, by_conversation] {
+            assert!(body.len() < 100_000, "got {} bytes", body.len());
+            let small: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(small["live_message"], Value::Null);
+            assert_eq!(small["active_tool_calls"], json!([]));
+            assert_eq!(small["pending_permission"], whole["pending_permission"]);
+            assert_eq!(small["feedback"], snap["feedback"]);
+        }
+
+        // A connection that is gone reads as it always did.
+        let gone = read_snapshot(&state, json!({"connectionId": "c2"})).await;
+        assert_eq!(gone, "null");
+    }
 
     /// The editor reopens what it just saved from this response, so the web
     /// endpoint must return the saved item as the desktop command does.

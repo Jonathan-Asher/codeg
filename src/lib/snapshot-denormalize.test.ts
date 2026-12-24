@@ -465,6 +465,25 @@ describe("denormalizeSnapshot — fork capabilities", () => {
   })
 })
 
+describe("denormalizeSnapshot — goal actions", () => {
+  it("carries the advertised vocabulary, an empty one included", () => {
+    expect(
+      denormalizeSnapshot(baseSnapshot({ goal_actions: ["set", "clear"] }))
+        .goalActions
+    ).toEqual(["set", "clear"])
+    expect(
+      denormalizeSnapshot(baseSnapshot({ goal_actions: [] })).goalActions
+    ).toEqual([])
+  })
+
+  it("is null while nothing is known (starting up, or an older server)", () => {
+    expect(
+      denormalizeSnapshot(baseSnapshot({ goal_actions: null })).goalActions
+    ).toBeNull()
+    expect(denormalizeSnapshot(baseSnapshot()).goalActions).toBeNull()
+  })
+})
+
 describe("denormalizeSnapshot — side questions and prompt suggestions", () => {
   it("carries the codeg extensions and the latest prediction into the patch", () => {
     const patch = denormalizeSnapshot(

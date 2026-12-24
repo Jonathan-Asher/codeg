@@ -450,6 +450,10 @@ export interface ConnectionState {
   /** The adapter answers `/btw` side questions (codeg's claude-agent-acp
    *  build; backend `codeg_extensions`). Absent: no. */
   sideQuestion?: boolean
+  /** The goal actions the adapter advertised (`goal_actions` of the attach
+   *  snapshot), fixed for the connection's life. Absent or `null` until a
+   *  snapshot names them: one taken while the agent was starting does not. */
+  goalActions?: string[] | null
   /** The prompt Claude Code predicts the user sends next, shown as ghost
    *  text in an empty composer until a prompt goes out (STATUS_CHANGED →
    *  prompting), a clear arrives, a fork changes the session or another
@@ -2914,6 +2918,9 @@ function connectionsReducer(
       // at initialize, so the snapshot is how a later client learns it.
       const mergedSideQuestion =
         action.patch.sideQuestion || (current.sideQuestion ?? false)
+      // The first one known stays: the vocabulary never changes.
+      const mergedGoalActions =
+        current.goalActions ?? action.patch.goalActions ?? null
       const mergedSupportsRewind =
         action.patch.supportsRewind || current.supportsRewind
       const mergedModes = current.modes ?? action.patch.modes
@@ -2996,6 +3003,7 @@ function connectionsReducer(
           mergedForkStrictPoint === current.forkStrictPoint &&
           mergedForkWhileRunning === current.forkWhileRunning &&
           mergedSideQuestion === (current.sideQuestion ?? false) &&
+          mergedGoalActions === (current.goalActions ?? null) &&
           mergedSupportsRewind === current.supportsRewind &&
           mergedModes === current.modes &&
           mergedConfigOptions === current.configOptions &&
@@ -3021,6 +3029,7 @@ function connectionsReducer(
           forkStrictPoint: mergedForkStrictPoint,
           forkWhileRunning: mergedForkWhileRunning,
           sideQuestion: mergedSideQuestion,
+          goalActions: mergedGoalActions,
           supportsRewind: mergedSupportsRewind,
           hasPrompted: mergedHasPrompted,
           sessionFailures: mergedSessionFailures,
@@ -3106,6 +3115,7 @@ function connectionsReducer(
         forkStrictPoint: mergedForkStrictPoint,
         forkWhileRunning: mergedForkWhileRunning,
         sideQuestion: mergedSideQuestion,
+        goalActions: mergedGoalActions,
         supportsRewind: mergedSupportsRewind,
         hasPrompted: mergedHasPrompted,
         // Staleness is a current-state field (like status): apply the snapshot's

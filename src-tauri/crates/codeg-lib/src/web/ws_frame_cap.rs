@@ -43,8 +43,10 @@
 //! small `frame_dropped` event (same subscription and sequence number) rather
 //! than killing the client's stream.
 //!
-//! Only the live socket is budgeted. The desktop webview receives events
-//! through Tauri, untouched, and the HTTP conversation detail is never cut.
+//! The desktop webview receives events through Tauri, untouched, and the HTTP
+//! conversation detail is never cut. An HTTP read of a session's snapshot is
+//! held to [`HTTP_SNAPSHOT_BYTES`] by the first two steps alone, whoever asks
+//! (see [`to_snapshot_text`]).
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -62,6 +64,21 @@ pub const IOS_DEFAULT_MESSAGE_LIMIT: usize = 1024 * 1024;
 /// Budget for an iOS client that announced no limit: a quarter below its 1 MiB
 /// default, leaving room for the frame header and whatever a field adds.
 pub const LEGACY_IOS_FRAME_BYTES: usize = IOS_DEFAULT_MESSAGE_LIMIT / 4 * 3;
+
+/// What a session snapshot read over HTTP may weigh before it is shrunk. The
+/// desktop gives such a read 30 seconds, and a slow line carries about a
+/// quarter of a megabyte in each: a day-long turn's 40 MB never arrived.
+pub const HTTP_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+
+/// The same for a read that leaves the running turn out (`omitLive`). What is
+/// left is a few tens of kilobytes, unless the user put pictures into the
+/// prompt or a note.
+pub const HTTP_SNAPSHOT_WITHOUT_LIVE_BYTES: usize = 256 * 1024;
+
+/// The parts of a snapshot whose images may go by reference over HTTP: the ones
+/// that hold a turn's worth of them. What the user is asked to decide on goes
+/// as it is.
+const SNAPSHOT_IMAGE_KEYS: &[&str] = &["active_tool_calls", "feedback", "pending_user_message"];
 
 /// Smallest budget an announcement can set. Anything lower is a mistake, and
 /// honoring it would cut ordinary frames.
@@ -209,6 +226,47 @@ pub fn to_frame_text<T: Serialize>(
     })
 }
 
+/// Serialize a session snapshot for an HTTP read, shrinking one over `cap`.
+///
+/// Only the steps that lose nothing for good: images by reference, then the
+/// payload of finished tool calls. No text is ever cut — not the reply, not a
+/// pending approval, question or plan, not a note — so a snapshot holding more
+/// than `cap` of those is sent at that size. A shrunk one says so
+/// ([`FRAME_CUT_KEY`]), like a frame.
+pub fn to_snapshot_text<T: Serialize>(
+    snapshot: &T,
+    cap: usize,
+    images: &LiveImageStore,
+) -> serde_json::Result<Frame> {
+    let text = serde_json::to_string(snapshot)?;
+    if text.len() <= cap {
+        return Ok(Frame { text, shrunk: None });
+    }
+    let mut shrink = Shrink {
+        original_bytes: text.len(),
+        ..Shrink::default()
+    };
+    drop(text);
+    let mut value = serde_json::to_value(snapshot)?;
+    for key in SNAPSHOT_IMAGE_KEYS {
+        if let Some(part) = value.get_mut(*key) {
+            shrink.images += move_images(part, images);
+        }
+    }
+    if size(&value) > cap {
+        shrink.tool_payloads = trim_finished_tool_payloads(&mut value);
+    }
+    if let Value::Object(map) = &mut value {
+        map.insert(FRAME_CUT_KEY.to_string(), Value::Bool(true));
+    }
+    let text = serde_json::to_string(&value)?;
+    shrink.sent_bytes = text.len();
+    Ok(Frame {
+        text,
+        shrunk: Some(shrink),
+    })
+}
+
 /// A small stand-in for an attach `event` frame no shrinking could fit: the
 /// same subscription and sequence number, an event type no client acts on, and
 /// `frame_cut` so a client that knows it reloads. Snapshots, replays and the
@@ -261,7 +319,9 @@ fn shrink(value: &mut Value, serialized: usize, cap: usize, images: &LiveImageSt
     }
 
     if is_snapshot(value) {
-        report.tool_payloads = trim_finished_tool_payloads(value);
+        report.tool_payloads = value
+            .get_mut("snapshot")
+            .map_or(0, trim_finished_tool_payloads);
         if report.tool_payloads > 0 {
             current = size(value);
             if current <= cap {
@@ -400,10 +460,9 @@ fn is_base64_payload(s: &str) -> bool {
 
 // ── finished tool payloads (snapshots) ──────────────────────────────────────
 
-fn trim_finished_tool_payloads(value: &mut Value) -> usize {
-    let Some(calls) = value
-        .get_mut("snapshot")
-        .and_then(|s| s.get_mut("active_tool_calls"))
+fn trim_finished_tool_payloads(snapshot: &mut Value) -> usize {
+    let Some(calls) = snapshot
+        .get_mut("active_tool_calls")
         .and_then(Value::as_array_mut)
     else {
         return 0;
@@ -1018,5 +1077,83 @@ mod tests {
             .decode(IMAGE_PLACEHOLDER_PNG)
             .unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    // ── snapshots read over HTTP ────────────────────────────────────────────
+
+    /// A snapshot that fits is the one it always was, marker and all.
+    #[test]
+    fn an_http_snapshot_that_fits_is_sent_untouched() {
+        let snap = json!({
+            "live_message": {"content": [{"kind": "text", "text": "hi"}]},
+            "active_tool_calls": [{"id": "t1", "status": "completed", "output": "done",
+                "images": [{"data": big_png(), "mime_type": "image/png"}]}],
+        });
+        let f = to_snapshot_text(&snap, HTTP_SNAPSHOT_BYTES, &store()).unwrap();
+        assert!(f.shrunk.is_none());
+        assert_eq!(f.text, serde_json::to_string(&snap).unwrap());
+        assert_eq!(
+            to_snapshot_text(&None::<Value>, HTTP_SNAPSHOT_BYTES, &store())
+                .unwrap()
+                .text,
+            "null",
+            "a connection that is gone still answers null"
+        );
+    }
+
+    /// Images are the first to go, and are enough here: the finished call keeps
+    /// what it returned.
+    #[test]
+    fn an_http_snapshot_sends_images_by_reference_before_it_drops_a_payload() {
+        let images = store();
+        let snap = json!({
+            "active_tool_calls": [{"id": "t1", "status": "completed", "output": "done",
+                "images": [{"data": big_png(), "mime_type": "image/png"}]}],
+        });
+        let f = to_snapshot_text(&snap, 64 * 1024, &images).unwrap();
+        let shrunk = f.shrunk.unwrap();
+        assert_eq!((shrunk.images, shrunk.tool_payloads), (1, 0));
+        assert_eq!(shrunk.sent_bytes, f.text.len());
+        let sent: Value = serde_json::from_str(&f.text).unwrap();
+        assert_eq!(sent[FRAME_CUT_KEY], true);
+        let call = &sent["active_tool_calls"][0];
+        assert_eq!(call["output"], "done");
+        assert_eq!(call["images"][0]["data"], IMAGE_PLACEHOLDER_PNG);
+        let path = call["images"][0]["data_ref"].as_str().unwrap();
+        let key = path
+            .strip_prefix(super::super::live_images::LIVE_IMAGE_PATH_PREFIX)
+            .unwrap();
+        assert_eq!(images.get(key).unwrap().1.len(), 300_000);
+    }
+
+    /// Unlike a frame, a snapshot read over HTTP is never cut in its text,
+    /// however far over it stays: the reply, the notes, and what the user is
+    /// asked to decide on, images in the request included.
+    #[test]
+    fn an_http_snapshot_never_cuts_text_or_a_decision() {
+        let decision = json!({"request_id": "r1", "tool_call": {"rawInput": {
+            "command": "c".repeat(50_000),
+            "image": {"data": big_png(), "mime_type": "image/png"},
+        }}});
+        let snap = json!({
+            "live_message": {"content": [{"kind": "text", "text": "r".repeat(50_000)}]},
+            "active_tool_calls": [
+                {"id": "done", "status": "completed", "output": "o".repeat(50_000)},
+                {"id": "runs", "status": "in_progress", "output": "o".repeat(50_000)},
+            ],
+            "pending_permission": decision,
+            "pending_question": {"questions": [{"question": "q".repeat(50_000)}]},
+            "pending_plan_approval": {"plan_markdown": "p".repeat(50_000)},
+            "feedback": [{"id": "n1", "text": "n".repeat(4_000)}],
+        });
+        let f = to_snapshot_text(&snap, 64 * 1024, &store()).unwrap();
+        let shrunk = f.shrunk.unwrap();
+        assert_eq!((shrunk.fields, shrunk.dropped), (0, false));
+        let mut sent: Value = serde_json::from_str(&f.text).unwrap();
+        let mut expected = snap.clone();
+        // The one thing left out: what the finished call returned.
+        expected["active_tool_calls"][0]["output"] = Value::Null;
+        sent.as_object_mut().unwrap().remove(FRAME_CUT_KEY);
+        assert_eq!(sent, expected);
     }
 }

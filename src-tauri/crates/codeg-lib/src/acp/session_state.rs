@@ -1,6 +1,7 @@
 //! 会话级状态结构。后端权威：流式累积、in-flight tool calls、待处理 permission 等
 //! 全部住在这里。Phase 2 的 snapshot 端点直接从此处读取 live 部分。
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -3391,7 +3392,8 @@ impl SessionState {
     /// every attach stopped responding.
     ///
     /// Every call still ships, in the same (id-sorted) order, with its id,
-    /// kind, label, status and meta. That is the part nothing else can supply:
+    /// kind, label (shortened, see below), status and meta. That is the part
+    /// nothing else can supply:
     /// `denormalizeSnapshot` resolves each `LiveContentBlock::ToolCallRef` in
     /// `live_message.content` through this list and DROPS a block whose id is
     /// missing, so an entry left out is a tool card missing from the middle of
@@ -3409,23 +3411,29 @@ impl SessionState {
     ///   call's result is durable in the agent's own transcript, which is what
     ///   the conversation reloads from.
     ///
+    /// Those older calls also ship a label of at most
+    /// [`MAX_TRIMMED_LABEL_BYTES`]. A shell call's label is its whole command,
+    /// so a day-long turn of heredocs carried megabytes in labels alone, on
+    /// calls whose `input` was already gone. The start is what names the call.
+    ///
     /// `images` is NOT bounded, and deliberately: dropping the bytes does not
     /// degrade the card, it inverts it. The frontend reads an image-generation
     /// block with `image: null` and a terminal status as a FAILED generation
     /// (`generated-images-block.tsx`, and `isImageGenerationToolCall` still
     /// classifies the call from the `label` this keeps), so a trimmed success
-    /// would render "image generation failed". Carrying them whole is exactly
-    /// what the snapshot does today, so nothing here is a regression; what an
-    /// image-heavy turn costs is the same as before this function existed. The
+    /// would render "image generation failed". The local window needs them
+    /// inline: it has no server to load a reference from. An HTTP read of the
+    /// snapshot sends them by reference instead, once it is over its own budget
+    /// (`web::ws_frame_cap::to_snapshot_text`), as the event socket does. The
     /// bytes are still counted below, so they push older RESULT payload out
     /// first.
     ///
     /// The budget is spent, not enforced per entry, so the last entry admitted
-    /// may carry the total past it by its own size. In-flight entries and the
-    /// image data every entry keeps are counted against the budget but never
-    /// trimmed by it — which is why the floor can exceed it, and why the
-    /// accounting counts a trimmed entry's retained bytes rather than dropping
-    /// it from the tally.
+    /// may carry the total past it by its own size. In-flight entries and what
+    /// every entry keeps (images, label, meta) are counted against the budget
+    /// but never trimmed by it — which is why the floor can exceed it, and why
+    /// the accounting counts a trimmed entry's retained bytes rather than
+    /// dropping it from the tally.
     ///
     /// ## Assumption this rests on
     ///
@@ -3478,13 +3486,14 @@ impl SessionState {
             .collect();
 
         // Both halves, because the question the early return answers is
-        // "would shipping this whole be over budget", and the image bytes are
+        // "would shipping this whole be over budget", and what a call keeps is
         // part of what ships either way.
         let total = ordered
             .iter()
             .fold(0usize, |acc, (_, id, bytes)| {
+                let tc = &self.active_tool_calls[*id];
                 acc.saturating_add(*bytes)
-                    .saturating_add(images_slice_size(&self.active_tool_calls[*id].images))
+                    .saturating_add(tool_call_kept_bytes(tc, &tc.label))
             });
         if total <= MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES {
             // The ordinary turn: nothing to trim, wire shape byte-identical.
@@ -3496,20 +3505,21 @@ impl SessionState {
         let mut spent = 0usize;
         for (_, id, bytes) in ordered.iter().rev() {
             let tc = &self.active_tool_calls[*id];
-            // Counted on every entry, trimmed or not: images ship regardless
-            // (see the doc comment), so leaving them out of the tally would
-            // make the budget measure something the wire does not carry.
-            let kept = images_slice_size(&tc.images);
             let terminal = matches!(
                 tc.status,
                 ToolCallStatus::Completed | ToolCallStatus::Failed
             );
+            // What stays is counted on every entry, trimmed or not (see the doc
+            // comment): leaving it out of the tally would make the budget
+            // measure something the wire does not carry.
             if terminal && spent >= MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES {
                 trimmed.insert(*id);
-                spent = spent.saturating_add(kept);
+                spent = spent.saturating_add(tool_call_kept_bytes(tc, &trimmed_label(&tc.label)));
                 continue;
             }
-            spent = spent.saturating_add(*bytes).saturating_add(kept);
+            spent = spent
+                .saturating_add(*bytes)
+                .saturating_add(tool_call_kept_bytes(tc, &tc.label));
         }
 
         self.active_tool_calls
@@ -3525,7 +3535,7 @@ impl SessionState {
                 ToolCallState {
                     id: tc.id.clone(),
                     kind: tc.kind.clone(),
-                    label: tc.label.clone(),
+                    label: trimmed_label(&tc.label).into_owned(),
                     status: tc.status.clone(),
                     input: None,
                     output: None,
@@ -3549,14 +3559,31 @@ impl SessionState {
 
     /// 拷贝出对外可见的 wire-friendly snapshot。Phase 2 snapshot 端点直接调用此方法。
     pub fn to_snapshot(&self) -> LiveSessionSnapshot {
+        self.snapshot(true)
+    }
+
+    /// [`Self::to_snapshot`] without the running reply and its tool calls
+    /// (`live_message` is `None`, `active_tool_calls` is empty; every other
+    /// field is as in the whole one). For a reader that wants what the session
+    /// can do or its notes: those two are nearly all of a long turn's bytes.
+    pub fn to_snapshot_without_live(&self) -> LiveSessionSnapshot {
+        self.snapshot(false)
+    }
+
+    fn snapshot(&self, with_live: bool) -> LiveSessionSnapshot {
+        let (live_message, active_tool_calls) = if with_live {
+            (self.live_message.clone(), self.snapshot_tool_calls())
+        } else {
+            (None, Vec::new())
+        };
         LiveSessionSnapshot {
             connection_id: self.connection_id.clone(),
             conversation_id: self.conversation_id,
             folder_id: self.folder_id,
             status: self.status.clone(),
             external_id: self.external_id.clone(),
-            live_message: self.live_message.clone(),
-            active_tool_calls: self.snapshot_tool_calls(),
+            live_message,
+            active_tool_calls,
             pending_permission: self.pending_permission.clone(),
             pending_question: self.pending_question.clone(),
             pending_plan_approval: self.pending_plan_approval.clone(),
@@ -4088,10 +4115,37 @@ fn u32_is_zero(v: &u32) -> bool {
 /// instead of 24 MB.
 ///
 /// A ceiling on what is DROPPABLE, not a hard cap on the message: in-flight
-/// calls and every call's image data are counted against it but never trimmed
-/// by it, so a turn holding more of those than the budget ships more than the
-/// budget. That is the same size it ships today.
+/// calls and what every call keeps (its images, label and meta) are counted
+/// against it but never trimmed by it, so a turn holding more of those than the
+/// budget ships more than the budget. Over HTTP the images then go by
+/// reference (see `web::ws_frame_cap::to_snapshot_text`).
 const MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+/// The most label a finished call past [`MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES`]
+/// keeps, in bytes. Room for any title an agent writes; what it cuts is a
+/// command or a prompt used as one.
+const MAX_TRIMMED_LABEL_BYTES: usize = 256;
+
+/// `label` as a trimmed call carries it: its first
+/// [`MAX_TRIMMED_LABEL_BYTES`], ending in `…` when that cut anything.
+fn trimmed_label(label: &str) -> Cow<'_, str> {
+    if label.len() <= MAX_TRIMMED_LABEL_BYTES {
+        return Cow::Borrowed(label);
+    }
+    let mut end = MAX_TRIMMED_LABEL_BYTES - '…'.len_utf8();
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Owned(format!("{}…", &label[..end]))
+}
+
+/// What `tc` puts on the wire whether or not it is trimmed, with the `label` it
+/// ships.
+fn tool_call_kept_bytes(tc: &ToolCallState, label: &str) -> usize {
+    images_slice_size(&tc.images)
+        .saturating_add(json_str_len(label))
+        .saturating_add(opt_json_size(&tc.meta))
+}
 
 /// How many approval records [`SessionState::tool_approvals`] keeps. A record
 /// is a few hundred bytes, and a connection that has answered more than this
@@ -6511,6 +6565,71 @@ mod tests {
             kept > 32 && kept < CALLS,
             "expected a bounded recent window to keep its output, got {kept}"
         );
+    }
+
+    /// A shell call's label is its whole command, so on a long turn the labels
+    /// alone outweigh everything the budget bounds. The trimmed calls keep the
+    /// start of theirs; the recent and the running ones keep all of it.
+    #[test]
+    fn snapshot_shortens_the_labels_of_the_calls_it_trims() {
+        const CALLS: usize = 2000;
+        // Multi-byte text, so the cut lands inside a character unless it looks.
+        let command = format!("python3 - <<'EOF'\n{}\nEOF", "# שלום\n".repeat(400));
+        let mut s = fresh_state();
+        for i in 0..CALLS {
+            let id = format!("tc-{i:04}");
+            run_tool_call(&mut s, &id, 1024, true);
+            s.active_tool_calls.get_mut(&id).unwrap().label = command.clone();
+        }
+        run_tool_call(&mut s, "tc-running", 1024, false);
+        s.active_tool_calls.get_mut("tc-running").unwrap().label = command.clone();
+        assert!(CALLS * command.len() > 4 * MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES);
+
+        let snap = s.to_snapshot();
+        let wire = serde_json::to_string(&snap).expect("serialize snapshot");
+        assert!(
+            wire.len() < 2 * MAX_SNAPSHOT_TOOL_PAYLOAD_BYTES,
+            "labels must count against the budget, got {} bytes",
+            wire.len()
+        );
+
+        let label = |id: &str| -> String {
+            let tc = snap.active_tool_calls.iter().find(|tc| tc.id == id);
+            tc.expect("every call ships").label.clone()
+        };
+        let oldest = label("tc-0000");
+        assert!(oldest.len() <= MAX_TRIMMED_LABEL_BYTES);
+        let start = oldest.strip_suffix('…').expect("says that it was cut");
+        assert!(command.starts_with(start) && start.len() > MAX_TRIMMED_LABEL_BYTES - 8);
+        assert_eq!(label(&format!("tc-{:04}", CALLS - 1)), command);
+        assert_eq!(label("tc-running"), command);
+        assert_eq!(snap.active_tool_calls.len(), CALLS + 1);
+    }
+
+    /// The small read: everything a whole snapshot says about the session, less
+    /// the running reply and its tool calls.
+    #[test]
+    fn a_snapshot_without_live_differs_only_in_the_running_reply() {
+        let mut s = fresh_state();
+        run_tool_call(&mut s, "tc-1", 4 * 1024, true);
+        s.apply_event(&permission_request("req-1"));
+        s.goal_actions = Some(vec!["set".into(), "clear".into()]);
+        s.native_steering_available = true;
+
+        let mut whole = serde_json::to_value(s.to_snapshot()).unwrap();
+        let mut small = serde_json::to_value(s.to_snapshot_without_live()).unwrap();
+        assert!(whole["live_message"].is_object());
+        assert_eq!(small["live_message"], serde_json::Value::Null);
+        assert_eq!(small["active_tool_calls"], serde_json::json!([]));
+        assert_eq!(small["goal_actions"], serde_json::json!(["set", "clear"]));
+        for snap in [&mut whole, &mut small] {
+            let map = snap.as_object_mut().unwrap();
+            map.remove("live_message");
+            map.remove("active_tool_calls");
+            // A clock reading, taken once per snapshot.
+            map.remove("attach_elapsed_ms");
+        }
+        assert_eq!(small, whole);
     }
 
     /// The budget bounds finished work only. A single running call bigger than
