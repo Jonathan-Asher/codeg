@@ -85,6 +85,7 @@ pub fn configure_browser_bridge(bind_host: &str, port: u16) {
     browser_bridge::configure(config);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_web_server(
     listener: tokio::net::TcpListener,
     app_state: Arc<AppState>,
