@@ -21,6 +21,11 @@ fn main() {
         return;
     }
 
+    // Register `codeg-web`'s router, serve loop and browser bridge so the
+    // desktop app's embedded web server commands can spawn it without
+    // `codeg-lib` depending on `codeg-web`.
+    codeg_web::install_web_server_runtime();
+
     // The context is generated here, in the app's own package, and not in the
     // library: it is what tauri.conf.json (with the version a release stamps
     // into it), the icons and the capabilities compile into, so a change to

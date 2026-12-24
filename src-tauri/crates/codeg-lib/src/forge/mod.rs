@@ -13,7 +13,7 @@ pub mod feedback;
 pub mod gitea;
 pub mod github;
 pub mod gitlab;
-pub(crate) mod image_cache;
+pub mod image_cache;
 pub mod settings;
 pub mod thread_reply;
 

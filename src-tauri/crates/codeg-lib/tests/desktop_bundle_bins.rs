@@ -69,18 +69,26 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
         .collect();
     assert_eq!(bins, ["codeg"], "the app package has the app alone");
 
-    // The library's standalone binaries (`codeg-server`) each need a feature
-    // off by default and never given to `tauri build`, so a plain build of the
-    // workspace compiles none of them with the desktop's features. Sidecar
-    // executables (`codeg-mcp`, `codeg-cli`, `codeg-computer-helper`) live in
-    // their own workspace packages and never link `codeg-lib`.
+    // `codeg-lib` carries no binaries at all; `codeg-server` lives in
+    // `codeg-web` behind the `server` feature (off by default and never given
+    // to `tauri build`), and every sidecar executable (`codeg-mcp`,
+    // `codeg-cli`, `codeg-computer-helper`) lives in its own standalone
+    // workspace package.
     let library: toml::Table = std::fs::read_to_string(root().join("crates/codeg-lib/Cargo.toml"))
         .unwrap()
         .parse()
         .unwrap();
-    let defaults = strings(library["features"].get("default"));
+    assert!(
+        library.get("bin").is_none(),
+        "codeg-lib must have no [[bin]] targets"
+    );
+    let web: toml::Table = std::fs::read_to_string(root().join("crates/codeg-web/Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let defaults = strings(web["features"].get("default"));
     let given = features_tauri_build_is_given();
-    let bins = library["bin"].as_array().expect("[[bin]] targets");
+    let bins = web["bin"].as_array().expect("[[bin]] targets");
     for bin in bins {
         let name = bin["name"].as_str().unwrap();
         let required = strings(bin.get("required-features"));
@@ -94,13 +102,18 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
     assert!(
         bins.iter()
             .any(|bin| bin["name"].as_str() == Some("codeg-server")),
-        "codeg-server stays in codeg-lib behind the server feature"
+        "codeg-server lives in codeg-web behind the server feature"
     );
     let members = strings(manifest["workspace"].get("members"));
-    for sidecar in ["crates/codeg-mcp", "crates/codeg-cli", "crates/codeg-computer-helper"] {
+    for member in [
+        "crates/codeg-web",
+        "crates/codeg-mcp",
+        "crates/codeg-cli",
+        "crates/codeg-computer-helper",
+    ] {
         assert!(
-            members.iter().any(|m| m == sidecar),
-            "{sidecar} must be a workspace member: {members:?}"
+            members.iter().any(|m| m == member),
+            "{member} must be a workspace member: {members:?}"
         );
     }
 }

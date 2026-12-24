@@ -1649,11 +1649,12 @@ mod tests {
                 .unwrap()
                 .parse()
                 .unwrap();
-        assert!(lib_manifest["bin"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|b| b["name"].as_str() != Some("codeg-computer-helper")));
+        assert!(lib_manifest
+            .get("bin")
+            .and_then(toml::Value::as_array)
+            .is_none_or(|bins| bins
+                .iter()
+                .all(|b| b["name"].as_str() != Some("codeg-computer-helper"))));
         let helper_manifest: toml::Table =
             std::fs::read_to_string(root.join("crates/codeg-computer-helper/Cargo.toml"))
                 .unwrap()

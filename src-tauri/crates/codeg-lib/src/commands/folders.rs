@@ -4354,7 +4354,7 @@ fn compute_etag(content: &[u8], metadata: &std::fs::Metadata) -> String {
 ///
 /// Paths the user navigated to go through [`ensure_user_navigable_path`]
 /// instead.
-pub(crate) fn is_within_workspace(canonical_root: &Path, canonical_target: &Path) -> bool {
+pub fn is_within_workspace(canonical_root: &Path, canonical_target: &Path) -> bool {
     canonical_target.starts_with(canonical_root)
         || crate::folder_links::is_allowed(canonical_root, canonical_target)
 }
@@ -4377,7 +4377,7 @@ pub(crate) fn is_within_workspace(canonical_root: &Path, canonical_target: &Path
 ///
 /// The strict, registry-only rule stays where the path is *not* user-driven —
 /// see [`is_within_workspace`].
-pub(crate) fn ensure_user_navigable_path(
+pub fn ensure_user_navigable_path(
     root: &Path,
     target: &Path,
 ) -> Result<(), AppCommandError> {

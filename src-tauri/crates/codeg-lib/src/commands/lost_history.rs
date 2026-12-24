@@ -210,7 +210,7 @@ pub(crate) async fn history_unavailable_for(
 /// check, a session codeg has no record of — goes through, as before.
 /// `runtime_env` is the launch's own environment, which can keep Claude Code's
 /// sessions somewhere the parser does not look.
-pub(crate) async fn refuse_lost_history(
+pub async fn refuse_lost_history(
     conn: &DatabaseConnection,
     agent_type: AgentType,
     session_id: Option<&str>,

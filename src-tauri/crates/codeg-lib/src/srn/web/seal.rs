@@ -70,11 +70,11 @@ pub enum KeySource {
     #[cfg(feature = "tauri-runtime")]
     Keychain,
     /// Memory, for tests: the stored text, and whether reading fails.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     Memory(Arc<std::sync::Mutex<MemoryKey>>),
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 #[derive(Debug, Default)]
 pub struct MemoryKey {
     pub stored: Option<String>,
@@ -190,7 +190,7 @@ fn load_or_make(source: &KeySource) -> Result<[u8; KEY_BYTES], String> {
         KeySource::File(path) => file::load_or_make(path),
         #[cfg(feature = "tauri-runtime")]
         KeySource::Keychain => keychain_load_or_make(),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-utils"))]
         KeySource::Memory(memory) => {
             let mut memory = memory.lock().unwrap();
             if memory.unreadable {

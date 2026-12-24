@@ -27,7 +27,7 @@ use crate::app_error::{
 /// (39); otherwise fall through to the generic I/O mapping. Used at the bulk
 /// write boundaries (archive assembly, archive delivery) where running out of
 /// space is the most likely failure on large backups.
-pub(crate) fn map_disk_full(e: std::io::Error) -> AppCommandError {
+pub fn map_disk_full(e: std::io::Error) -> AppCommandError {
     if matches!(e.raw_os_error(), Some(28) | Some(39) | Some(112)) {
         return AppCommandError::io_error("Not enough disk space")
             .with_i18n(BACKUP_I18N_KEY_DISK_SPACE, BTreeMap::new());

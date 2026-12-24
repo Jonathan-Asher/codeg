@@ -186,7 +186,7 @@ fn reload_state() -> ReloadState {
     *RELOAD.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn manage_info() -> PoolManageInfo {
+pub fn manage_info() -> PoolManageInfo {
     PoolManageInfo {
         available: Maxpool::locate().is_ok(),
         reload: reload_state(),
@@ -196,7 +196,7 @@ pub(crate) fn manage_info() -> PoolManageInfo {
 // ─── Names ──────────────────────────────────────────────────────────────
 
 /// A name maxpool's CLI will read as one positional value.
-pub(crate) fn valid_new_name(raw: &str) -> Result<String, AppCommandError> {
+pub fn valid_new_name(raw: &str) -> Result<String, AppCommandError> {
     let name = raw.trim();
     if name.is_empty() {
         return Err(AppCommandError::invalid_input("An account needs a name."));
@@ -306,7 +306,7 @@ fn path_with(first: &Path) -> String {
 
 /// Start `maxpool login` for a new account (`name`, or the email it signs in
 /// as) or to sign `reconnect` in again, and return the link to open.
-pub(crate) async fn login_start(
+pub async fn login_start(
     name: Option<String>,
     reconnect: Option<String>,
 ) -> Result<PoolLoginStart, AppCommandError> {
@@ -392,7 +392,7 @@ fn login_verdict(after: &str) -> Option<Result<(), LoginFailure>> {
 
 /// Type the pasted callback address (or code) into the pending sign-in and
 /// wait for maxpool to save the account.
-pub(crate) async fn login_finish(handle: &str, pasted: &str) -> LoginOutcome {
+pub async fn login_finish(handle: &str, pasted: &str) -> LoginOutcome {
     let Some(mut taken) = PENDING.take(handle.trim()).await else {
         return LoginOutcome::failure(LoginFailure::Expired, false);
     };
@@ -448,7 +448,7 @@ pub(crate) async fn login_finish(handle: &str, pasted: &str) -> LoginOutcome {
 /// Where a pending sign-in stands. A browser on the host reaching the
 /// loopback callback finishes it with no paste at all; one being answered
 /// right now is still waiting as far as a poller is concerned.
-pub(crate) async fn login_state(handle: &str) -> LoginState {
+pub async fn login_state(handle: &str) -> LoginState {
     let handle = handle.trim();
     let state = match PENDING
         .peek(handle, |flow| match flow.try_exit() {
@@ -474,7 +474,7 @@ pub(crate) async fn login_state(handle: &str) -> LoginState {
     state
 }
 
-pub(crate) async fn login_cancel(handle: &str) {
+pub async fn login_cancel(handle: &str) {
     PENDING.cancel(handle.trim()).await;
 }
 
@@ -498,7 +498,7 @@ pub struct PoolChange {
     pub applied: PoolApply,
 }
 
-pub(crate) async fn rename(name: &str, new_name: &str) -> Result<PoolChange, AppCommandError> {
+pub async fn rename(name: &str, new_name: &str) -> Result<PoolChange, AppCommandError> {
     let pool = Maxpool::locate()?;
     super::owner::refuse_if_linked(name).await?;
     let name = existing_account(name).await?;
@@ -524,7 +524,7 @@ pub(crate) async fn rename(name: &str, new_name: &str) -> Result<PoolChange, App
     })
 }
 
-pub(crate) async fn remove(name: &str) -> Result<PoolChange, AppCommandError> {
+pub async fn remove(name: &str) -> Result<PoolChange, AppCommandError> {
     let pool = Maxpool::locate()?;
     super::owner::refuse_if_linked(name).await?;
     let name = existing_account(name).await?;
@@ -636,7 +636,7 @@ async fn config_update(
     Ok(status.code())
 }
 
-pub(crate) async fn set_enabled(name: &str, enabled: bool) -> Result<PoolChange, AppCommandError> {
+pub async fn set_enabled(name: &str, enabled: bool) -> Result<PoolChange, AppCommandError> {
     if let Some((owner, remote)) = super::owner::owned(name).await? {
         return owner
             .change(
@@ -703,7 +703,7 @@ await update((config) => {
 
 /// Make `name` the account the pool sends new requests to first, or (`None`)
 /// go back to automatic balancing.
-pub(crate) async fn set_preferred(name: Option<&str>) -> Result<PoolChange, AppCommandError> {
+pub async fn set_preferred(name: Option<&str>) -> Result<PoolChange, AppCommandError> {
     let name = name.map(str::trim).filter(|n| !n.is_empty());
     match name {
         Some(name) => {
@@ -847,7 +847,7 @@ await update((config) => {
 /// of the order goes to its codeg ([`super::owner`]), and this pool's own
 /// accounts keep theirs here. A pool that is all one linked pool's accounts
 /// clears that pool's order on `None`.
-pub(crate) async fn set_order(names: Option<Vec<String>>) -> Result<PoolChange, AppCommandError> {
+pub async fn set_order(names: Option<Vec<String>>) -> Result<PoolChange, AppCommandError> {
     if let Some(names) = &names {
         let unique: std::collections::HashSet<&String> = names.iter().collect();
         if names.is_empty() || unique.len() != names.len() || names.len() > super::MAX_ACCOUNTS {
@@ -963,7 +963,7 @@ fn reserve_cap(percent: f64) -> Result<f64, AppCommandError> {
 /// Keep `percent` of each of the account's windows (5-hour and weekly) in
 /// reserve (`None` = no reserve). The running server applies it on its next
 /// config read.
-pub(crate) async fn set_reserve(
+pub async fn set_reserve(
     name: &str,
     percent: Option<f64>,
     mode: super::PoolReserveMode,
@@ -1193,7 +1193,7 @@ async fn schedule_restart(_pool: Maxpool) -> PoolApply {
 }
 
 /// "Restart now": apply a waiting change without waiting for idle.
-pub(crate) async fn restart_now() -> Result<PoolManageInfo, AppCommandError> {
+pub async fn restart_now() -> Result<PoolManageInfo, AppCommandError> {
     Maxpool::locate()?;
     let port = pool_port().ok_or_else(no_pool)?;
     let state = restart_when_idle(port, true).await;

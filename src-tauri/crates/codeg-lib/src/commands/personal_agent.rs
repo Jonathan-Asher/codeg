@@ -65,7 +65,7 @@ fn refused(message: String) -> AppCommandError {
 /// request — does not cut it short between two of its writes (a message
 /// recorded but not handed over, a card pressed but not answered, a stop
 /// booked but its work still running).
-pub(crate) async fn on_own_task<T: Send + 'static>(
+pub async fn on_own_task<T: Send + 'static>(
     work: impl std::future::Future<Output = Result<T, AppCommandError>> + Send + 'static,
 ) -> Result<T, AppCommandError> {
     tokio::spawn(work)

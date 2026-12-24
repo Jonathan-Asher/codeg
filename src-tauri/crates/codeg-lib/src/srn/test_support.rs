@@ -32,7 +32,7 @@ use crate::harness::origin::Origin;
 
 /// What the stand-in answers a request with, instead of what SpaceRing would.
 #[derive(Debug, Clone)]
-pub(crate) enum Reply {
+pub enum Reply {
     /// As SpaceRing would.
     Normal,
     /// 200 with this JSON.
@@ -53,7 +53,7 @@ pub(crate) enum Reply {
 
 /// One request, as the stand-in received it.
 #[derive(Debug, Clone)]
-pub(crate) struct Seen {
+pub struct Seen {
     pub method: Method,
     pub path: String,
     pub headers: HeaderMap,
@@ -113,11 +113,11 @@ struct State {
     verifiers: HashMap<String, FlowSecret>,
 }
 
-pub(crate) const USER_SRN: u64 = 10_000;
-pub(crate) const AVATAR_PATH: &str =
+pub const USER_SRN: u64 = 10_000;
+pub const AVATAR_PATH: &str =
     "/api/avatars/0199b5e2-6c4f-7d1a-9f2e-3c8a1b5d7e90/4f1c2a9e8b7d6c5a.png";
 
-pub(crate) struct MockSrn {
+pub struct MockSrn {
     origin: Origin,
     state: Arc<Mutex<State>>,
     task: tokio::task::JoinHandle<()>,
@@ -614,7 +614,7 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
 }
 
 /// Whether connections to `127.0.0.1:<port>` are refused within a second.
-pub(crate) async fn wait_closed(port: u16) -> bool {
+pub async fn wait_closed(port: u16) -> bool {
     for _ in 0..100 {
         if tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
@@ -629,7 +629,7 @@ pub(crate) async fn wait_closed(port: u16) -> bool {
 
 /// What a raw request to the loopback listener got back.
 #[derive(Debug)]
-pub(crate) struct RawResponse {
+pub struct RawResponse {
     pub status: u16,
     /// Header lines, names lowercase.
     pub headers: Vec<(String, String)>,
@@ -648,7 +648,7 @@ impl RawResponse {
 /// Sends `GET <target>` to `127.0.0.1:<port>` exactly as written — `host`
 /// is the `Host` header's value, none when `None` — and reads the answer to
 /// its end.
-pub(crate) async fn raw_get(
+pub async fn raw_get(
     port: u16,
     target: &str,
     host: Option<&str>,
@@ -656,7 +656,7 @@ pub(crate) async fn raw_get(
     raw_request(port, "GET", target, host).await
 }
 
-pub(crate) async fn raw_request(
+pub async fn raw_request(
     port: u16,
     method: &str,
     target: &str,

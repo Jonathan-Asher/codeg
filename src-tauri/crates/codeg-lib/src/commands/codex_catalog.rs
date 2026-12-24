@@ -500,7 +500,7 @@ fn view_of(
 /// native catalog is checked as the provider sent it — unique slugs, and the
 /// codex that would run loading it — and the answer is cached for the save
 /// that follows.
-pub(crate) async fn codex_fetch_endpoint_catalog_core(
+pub async fn codex_fetch_endpoint_catalog_core(
     db: &AppDatabase,
     params: CodexCatalogRequestParams,
 ) -> Result<CodexEndpointCatalogView, AppCommandError> {
@@ -582,7 +582,7 @@ impl CatalogLookup {
 }
 
 /// The published provider list, when it answers the page's request.
-pub(crate) async fn codex_endpoint_catalog_published_core(
+pub async fn codex_endpoint_catalog_published_core(
     db: &AppDatabase,
     params: CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, AppCommandError> {
@@ -615,7 +615,7 @@ pub(crate) async fn published_at(
 
 /// The cached answer to exactly the page's request, under the codex that
 /// would run. Never fetches.
-pub(crate) async fn codex_endpoint_catalog_cached_core(
+pub async fn codex_endpoint_catalog_cached_core(
     db: &AppDatabase,
     params: CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, AppCommandError> {
@@ -659,7 +659,7 @@ pub struct CodexPlanPreviewParams {
 
 /// What saving the draft would make of the keys codeg manages. Never
 /// fetches, judges or writes.
-pub(crate) async fn codex_catalog_plan_preview_core(
+pub async fn codex_catalog_plan_preview_core(
     params: CodexPlanPreviewParams,
 ) -> Result<commit::PlanPreview, AppCommandError> {
     let home = crate::commands::acp::codex_home_dir();
@@ -796,7 +796,7 @@ fn lags_behind(owner: &Owner, published: &Published) -> bool {
     endpoint_moved || key_moved || intent_moved
 }
 
-pub(crate) async fn codex_endpoint_catalog_status_core(
+pub async fn codex_endpoint_catalog_status_core(
     db: &AppDatabase,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
     let home = crate::commands::acp::codex_home_dir();
@@ -857,7 +857,7 @@ pub(crate) async fn status_at(
 
 /// "Refresh now" (and "Apply"): fetch the provider list whatever its age and
 /// publish what the current settings make of it.
-pub(crate) async fn codex_refresh_endpoint_catalog_core(
+pub async fn codex_refresh_endpoint_catalog_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<CodexCatalogStatus, AppCommandError> {

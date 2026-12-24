@@ -47,16 +47,11 @@ tauri-runtime = [
 ]
 # Exposes test scaffolding (`AppState::new_for_test`, `EventEmitter::test_web_only`,
 # `ConnectionManager::insert_test_connection`, parser `with_base_dir`, the
-# `db::test_helpers` module) for integration tests in `tests/*.rs`. Without
-# this feature the items are physically uncompiled in release builds.
-# It also builds `codeg-server` (which integration tests run as
-# `CARGO_BIN_EXE_codeg-server`), so the test and lint runs cover it.
+# `db::test_helpers` module) for integration tests in `tests/*.rs` and in
+# `codeg-web`. Without this feature the items are physically uncompiled in
+# release builds.
 test-utils = ["server"]
-# The standalone `codeg-server` binary (its `[[bin]]` requires this). Desktop
-# builds leave it off, and it lives in this package, not in `codeg`: `tauri
-# build` bundles the app package's binaries, and codeg.app has no use for an
-# 80 MB server. Server builds, Docker and CI name it:
-#   cargo build --release --no-default-features --features server --bin codeg-server
+# Marker feature aligned with `codeg-web`'s `codeg-server` binary target.
 server = []
 # Built-in browser. `browser-child` compiles the embedded surface: a wry child
 # webview created directly through tauri-runtime-wry's re-exported `wry`
@@ -71,17 +66,6 @@ server = []
 browser-child = ["dep:tauri-runtime-wry", "dep:webview2-com", "dep:windows"]
 # Dev-only puppet driven by a JSON control file (see src/browser/smoke.rs).
 browser-smoke = []
-
-[[bin]]
-name = "codeg-server"
-path = "src/bin/codeg_server.rs"
-required-features = ["server"]
-
-# Runs the `codeg-server` binary, so only where that is built.
-[[test]]
-name = "credential_helper_subprocess"
-path = "tests/credential_helper_subprocess.rs"
-required-features = ["server"]
 
 [dependencies]
 # The wire contracts shared with the standalone sidecar packages, re-exported

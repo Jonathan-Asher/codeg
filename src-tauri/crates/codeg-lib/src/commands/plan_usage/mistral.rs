@@ -152,7 +152,7 @@ impl MistralPlanSettings {
 }
 
 /// The stored settings, and whether the user ever saved any.
-pub(crate) async fn load_settings(db: &AppDatabase) -> (MistralPlanSettings, bool) {
+pub async fn load_settings(db: &AppDatabase) -> (MistralPlanSettings, bool) {
     let stored = app_metadata_service::get_value(&db.conn, SETTINGS_KEY)
         .await
         .ok()

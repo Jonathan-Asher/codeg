@@ -26,8 +26,8 @@ use crate::network::proxy;
 use crate::preferences;
 use crate::terminal::manager::resolve_shell;
 
-pub(crate) const SYSTEM_PROXY_SETTINGS_KEY: &str = "system_proxy_settings";
-pub(crate) const SYSTEM_LANGUAGE_SETTINGS_KEY: &str = "system_language_settings";
+pub const SYSTEM_PROXY_SETTINGS_KEY: &str = "system_proxy_settings";
+pub const SYSTEM_LANGUAGE_SETTINGS_KEY: &str = "system_language_settings";
 pub(crate) const SYSTEM_TERMINAL_SETTINGS_KEY: &str = "system_terminal_settings";
 #[cfg(feature = "tauri-runtime")]
 pub(crate) const SYSTEM_CLOSE_BEHAVIOR_SETTINGS_KEY: &str = "system_close_behavior_settings";
@@ -35,7 +35,7 @@ pub(crate) const SYSTEM_CLOSE_BEHAVIOR_SETTINGS_KEY: &str = "system_close_behavi
 pub(crate) const SYSTEM_STARTUP_WORKSPACE_SETTINGS_KEY: &str = "system_startup_workspace_settings";
 #[cfg(feature = "tauri-runtime")]
 pub(crate) const CLOSE_REQUEST_EVENT: &str = "app://close-request";
-pub(crate) const LANGUAGE_SETTINGS_UPDATED_EVENT: &str = "app://language-settings-updated";
+pub const LANGUAGE_SETTINGS_UPDATED_EVENT: &str = "app://language-settings-updated";
 pub(crate) const TERMINAL_SETTINGS_UPDATED_EVENT: &str = "app://terminal-settings-updated";
 
 pub(crate) const TERMINAL_SHELL_OPTION_SYSTEM: &str = "system";

@@ -12,6 +12,7 @@
 [workspace]
 members = [
     "crates/codeg-lib",
+    "crates/codeg-web",
     "crates/codeg-mcp-protocol",
     "crates/codeg-mcp",
     "crates/codeg-cli-protocol",
@@ -19,11 +20,11 @@ members = [
     "crates/codeg-computer-protocol",
     "crates/codeg-computer-helper",
 ]
-# Commands run here without `-p` or `--workspace` mean the app and its library,
-# as they did when both were one package: `cargo test` runs the library's
-# tests, and `--bin codeg-server` finds the server binary in the library's
-# package.
-default-members = [".", "crates/codeg-lib"]
+# Commands run here without `-p` or `--workspace` mean the app, its core
+# library and its web service (`codeg-web`, which also carries `codeg-server`):
+# `cargo test` runs both crates' tests, and `--bin codeg-server` finds the
+# server binary in `codeg-web`.
+default-members = [".", "crates/codeg-lib", "crates/codeg-web"]
 resolver = "2"
 
 # One version for all four: the companion and the app speak a protocol with no
@@ -49,6 +50,7 @@ default = ["tauri-runtime", "browser-child"]
 # direct dependents, and the capabilities grant them.
 tauri-runtime = [
     "codeg-lib/tauri-runtime",
+    "codeg-web/tauri-runtime",
     "dep:tauri",
     "dep:tauri-build",
     "dep:serde_json",
@@ -65,10 +67,10 @@ tauri-runtime = [
 ]
 # The library's features, under the names they have always had here (see
 # crates/codeg-lib/Cargo.toml for what each does).
-browser-child = ["codeg-lib/browser-child"]
-browser-smoke = ["codeg-lib/browser-smoke"]
-test-utils = ["codeg-lib/test-utils"]
-server = ["codeg-lib/server"]
+browser-child = ["codeg-lib/browser-child", "codeg-web/browser-child"]
+browser-smoke = ["codeg-lib/browser-smoke", "codeg-web/browser-smoke"]
+test-utils = ["codeg-lib/test-utils", "codeg-web/test-utils"]
+server = ["codeg-lib/server", "codeg-web/server"]
 
 [[bin]]
 name = "codeg"
@@ -83,6 +85,7 @@ tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
 codeg-lib = { path = "crates/codeg-lib", default-features = false }
+codeg-web = { path = "crates/codeg-web", default-features = false }
 # The same tauri the library uses (one crate in the build). tauri-build checks
 # these features against tauri.conf.json, here, in the package it runs for.
 # No `macos-private-api`: since tauri 2.12.1 the transparent windows need

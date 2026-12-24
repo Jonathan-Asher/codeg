@@ -1,0 +1,72 @@
+[package]
+name = "codeg-web"
+description = "codeg's HTTP API, Axum router, WebSocket hub, browser bridge, and standalone codeg-server binary"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+name = "codeg_web"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+default = ["tauri-runtime", "browser-child"]
+tauri-runtime = ["codeg-lib/tauri-runtime"]
+browser-child = ["codeg-lib/browser-child"]
+browser-smoke = ["codeg-lib/browser-smoke"]
+server = ["codeg-lib/server"]
+test-utils = ["codeg-lib/test-utils", "server"]
+
+[[bin]]
+name = "codeg-server"
+path = "src/bin/codeg_server.rs"
+required-features = ["server"]
+
+[[test]]
+name = "credential_helper_subprocess"
+path = "tests/credential_helper_subprocess.rs"
+required-features = ["server"]
+
+[[test]]
+name = "server_single_owner"
+path = "tests/server_single_owner.rs"
+required-features = ["server"]
+
+[dependencies]
+codeg-lib = { path = "../codeg-lib", default-features = false }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+futures = "0.3"
+futures-util = "0.3"
+http = "1"
+http-body = "1"
+hyper-util = { version = "0.1", features = ["server", "http1", "http2", "service", "tokio", "client-legacy"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg", "gif"] }
+rand = "0.8"
+reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli", "rustls-tls"] }
+sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
+tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip", "compression-br"] }
+tracing = "0.1"
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum-test = { version = "17", features = ["ws"] }
+sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
+temp-env = { version = "0.3", features = ["async_closure"] }
+tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt", "registry", "std"] }
+url = "2"

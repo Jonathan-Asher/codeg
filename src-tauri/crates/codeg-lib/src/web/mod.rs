@@ -2,26 +2,44 @@
 #[cfg(feature = "tauri-runtime")]
 pub mod app_assets;
 pub mod auth;
-pub mod browser_bridge;
 pub mod browser_tunnel;
-pub mod client_keepalive;
-pub mod compression;
 pub mod event_bridge;
 pub mod handlers;
-pub mod image_previews;
-pub mod live_images;
 pub mod port_probe;
 pub mod proxy_auth;
-pub mod router;
-pub mod serve;
 pub mod shutdown;
 pub mod socket_inherit;
-pub mod ws;
-pub mod ws_attach;
 pub mod ws_frame_cap;
-pub mod ws_liveness;
 
 pub use port_probe::{PortState, WebServicePortProbe};
+
+/// Default HTTP/1 keep-alive idle timeout of the web service (`codeg_web::serve`).
+pub const DEFAULT_SERVER_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Hooks supplied by `codeg-web` at startup so `codeg-lib`'s desktop web
+/// server commands can spawn the Axum router and clear the dev-server port
+/// bridge without `codeg-lib` depending on `codeg-web`.
+pub struct WebServerRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub spawn_server: fn(
+        listener: tokio::net::TcpListener,
+        app_state: Arc<AppState>,
+        token: String,
+        static_dir: PathBuf,
+        shutdown_signal: Arc<ShutdownSignal>,
+        advertised_host: String,
+        actual_port: u16,
+        shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> tokio::task::JoinHandle<()>,
+    pub clear_bridge: fn(),
+}
+
+static WEB_SERVER_RUNTIME: std::sync::OnceLock<WebServerRuntime> = std::sync::OnceLock::new();
+
+/// Register the `codeg-web` runtime callbacks (called once by the binary entry point).
+pub fn register_web_server_runtime(runtime: WebServerRuntime) {
+    let _ = WEB_SERVER_RUNTIME.set(runtime);
+}
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -115,6 +133,10 @@ impl WebServerState {
         *self.token.lock().unwrap() = token;
         *self.host.lock().unwrap() = host;
         self.running.store(true, Ordering::Release);
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
     }
 
     /// True when the serve task is owned externally (e.g. by `codeg-server`
@@ -457,7 +479,7 @@ pub(crate) fn find_static_dir_tauri(app: &tauri::AppHandle) -> PathBuf {
     find_static_dir_fallback()
 }
 
-pub(crate) fn find_static_dir_fallback() -> PathBuf {
+pub fn find_static_dir_fallback() -> PathBuf {
     // Dev mode: "out/" is at the project root, three levels above this crate
     // (src-tauri/crates/codeg-lib).
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -635,7 +657,7 @@ pub fn addresses_for_bind(host: &str, port: u16) -> Vec<String> {
 // ── Core logic (shared by Tauri commands and web handlers) ──
 
 #[allow(dead_code)]
-pub(crate) async fn do_start_web_server_with_state(
+pub async fn do_start_web_server_with_state(
     app_state: Arc<AppState>,
     static_dir: PathBuf,
     port: Option<u16>,
@@ -707,27 +729,30 @@ pub(crate) async fn do_start_web_server_with_state(
     // call before binding the listener; only touches `<uploads_root>/.tmp/`.
     handlers::files::purge_upload_staging().await;
 
-    let router = router::build_router(
-        app_state.clone(),
-        token.clone(),
-        static_dir,
-        shutdown_signal.clone(),
-    );
+    let runtime = WEB_SERVER_RUNTIME.get().ok_or_else(|| {
+        AppCommandError::new(
+            AppErrorCode::ConfigurationMissing,
+            "Web server runtime is not registered",
+        )
+    })?;
 
     let local_addr = listener.local_addr().ok();
     let actual_port = local_addr.map(|a| a.port()).unwrap_or(port);
     // Advertise the IP the socket is actually bound to, not the raw config.
     let advertised_host = advertise_host(local_addr, &host);
     tracing::info!("[WEB] Starting web server on {}", addr);
-    configure_browser_bridge(&advertised_host, actual_port);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let handle = tokio::spawn(async move {
-        serve::serve(listener, router, async move {
-            let _ = shutdown_rx.await;
-        })
-        .await;
-    });
+    let handle = (runtime.spawn_server)(
+        listener,
+        app_state,
+        token.clone(),
+        static_dir,
+        shutdown_signal,
+        advertised_host.clone(),
+        actual_port,
+        shutdown_rx,
+    );
 
     *ws.handle.lock().unwrap() = Some(handle);
     *ws.shutdown_tx.lock().unwrap() = Some(shutdown_tx);
@@ -746,57 +771,11 @@ pub(crate) async fn do_start_web_server_with_state(
     })
 }
 
-/// Bridge listeners follow the web service: the address its socket is
-/// actually bound to (so a `localhost` that resolves to two families lands
-/// on the same one), the ports after its own unless `CODEG_BRIDGE_PORTS`
-/// says otherwise — or no port of its own at all when
-/// `CODEG_BRIDGE_HOST_PATTERN` names the targets by hostname.
-fn configure_browser_bridge(bind_host: &str, port: u16) {
-    let config = browser_bridge::BridgeConfig::from_env(bind_host, port);
-    match &config {
-        Some(config) => tracing::info!(
-            "[WEB] Port bridge for dev servers: {}",
-            describe_bridge(config)
-        ),
-        None => tracing::info!("[WEB] Port bridge for dev servers: {}", BRIDGE_OFF),
-    }
-    browser_bridge::configure(config);
-}
-
-/// What the startup log says when no bridge is configured. Both switches can
-/// be the reason: either turns it off, and an unreadable value in either does
-/// too rather than fall back to a default the operator did not write.
-pub const BRIDGE_OFF: &str = "off (CODEG_BRIDGE_PORTS / CODEG_BRIDGE_HOST_PATTERN)";
-
-/// How the bridge puts a dev server in front of the browser, for the log.
-pub fn describe_bridge(config: &browser_bridge::BridgeConfig) -> String {
-    match &config.host_pattern {
-        Some(pattern) => format!(
-            "hostnames {} on this port (CODEG_BRIDGE_HOST_PATTERN)",
-            pattern.to_text()
-        ),
-        None => format!(
-            "ports {} (CODEG_BRIDGE_PORTS)",
-            describe_ports(&config.ports)
-        ),
-    }
-}
-
-/// `3081-3090` for a contiguous pool, the list otherwise, `any free port` for `0`.
-pub fn describe_ports(ports: &[u16]) -> String {
-    if ports == [0] {
-        return "any free port".to_string();
-    }
-    let contiguous = ports.windows(2).all(|w| w[1] == w[0] + 1);
-    match (ports.first(), ports.last()) {
-        (Some(first), Some(last)) if contiguous && ports.len() > 2 => format!("{first}-{last}"),
-        _ => ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "),
-    }
-}
-
-pub(crate) async fn do_stop_web_server(state: &WebServerState) {
+pub async fn do_stop_web_server(state: &WebServerState) {
     // The bridge listeners belong to this web service: no API, no grants.
-    browser_bridge::configure(None);
+    if let Some(runtime) = WEB_SERVER_RUNTIME.get() {
+        (runtime.clear_bridge)();
+    }
     let handle_opt = state.handle.lock().unwrap().take();
     let shutdown_tx = state.shutdown_tx.lock().unwrap().take();
 
@@ -834,7 +813,7 @@ pub(crate) async fn do_stop_web_server(state: &WebServerState) {
     tracing::info!("[WEB] Web server stopped");
 }
 
-pub(crate) fn do_get_web_server_status(state: &WebServerState) -> Option<WebServerInfo> {
+pub fn do_get_web_server_status(state: &WebServerState) -> Option<WebServerInfo> {
     if !state.running.load(Ordering::Relaxed) {
         return None;
     }
@@ -854,7 +833,7 @@ pub(crate) fn do_get_web_server_status(state: &WebServerState) -> Option<WebServ
 /// being LISTENed on by some process. Used by the settings page to
 /// surface "stopped here, but the port is held by an orphan / another
 /// process" — the scenario in issue #126.
-pub(crate) async fn do_probe_web_service_port(
+pub async fn do_probe_web_service_port(
     conn: &DatabaseConnection,
     override_port: Option<u16>,
 ) -> Result<WebServicePortProbe, AppCommandError> {
@@ -1064,27 +1043,30 @@ pub(crate) async fn do_start_web_server_tauri(
     // desktop's, whose sign-in this does not touch.
     crate::srn::web::start_for_desktop(&app_state.db.conn);
 
-    let router = router::build_router(
-        app_state,
-        token.clone(),
-        static_dir,
-        shutdown_signal.clone(),
-    );
+    let runtime = WEB_SERVER_RUNTIME.get().ok_or_else(|| {
+        AppCommandError::new(
+            AppErrorCode::ConfigurationMissing,
+            "Web server runtime is not registered",
+        )
+    })?;
 
     let local_addr = listener.local_addr().ok();
     let actual_port = local_addr.map(|a| a.port()).unwrap_or(port_val);
     // Advertise the IP the socket is actually bound to, not the raw config.
     let advertised_host = advertise_host(local_addr, host_val);
     tracing::info!("[WEB] Starting web server on {}", addr);
-    configure_browser_bridge(&advertised_host, actual_port);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    let handle = tokio::spawn(async move {
-        serve::serve(listener, router, async move {
-            let _ = shutdown_rx.await;
-        })
-        .await;
-    });
+    let handle = (runtime.spawn_server)(
+        listener,
+        app_state,
+        token.clone(),
+        static_dir,
+        shutdown_signal,
+        advertised_host.clone(),
+        actual_port,
+        shutdown_rx,
+    );
 
     *ws.handle.lock().unwrap() = Some(handle);
     *ws.shutdown_tx.lock().unwrap() = Some(shutdown_tx);

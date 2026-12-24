@@ -142,7 +142,7 @@ fn visible_agent_reference_types(blocks: &[PromptInputBlock]) -> Vec<String> {
 /// The original blocks remain untouched until the connection loop, so
 /// broadcasts, previews, and optimistic user messages never contain this
 /// internal block.
-pub(crate) fn append_agent_routes(blocks: &mut Vec<PromptInputBlock>, delegation_enabled: bool) {
+pub fn append_agent_routes(blocks: &mut Vec<PromptInputBlock>, delegation_enabled: bool) {
     if !delegation_enabled {
         return;
     }

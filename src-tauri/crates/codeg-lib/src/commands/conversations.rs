@@ -1996,7 +1996,7 @@ pub(crate) async fn get_folder_conversation_turns_since(
 /// (see [`Need`]). The parse it is handed to runs on the blocking pool, so it
 /// is plain data rather than a closure.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ContentNeed {
+pub enum ContentNeed {
     /// Every turn.
     All,
     /// The live fetch: the requested window (every turn without one), and
@@ -2060,7 +2060,7 @@ impl ContentNeed {
 ///
 /// Turns before `need`'s first index may be stubs (see [`Need`]); every pass
 /// that reads turn content must stay at or after it.
-pub(crate) async fn load_folder_conversation(
+pub async fn load_folder_conversation(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
     need: ContentNeed,

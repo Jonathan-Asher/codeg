@@ -275,7 +275,7 @@ pub(crate) struct ImageQuery {
 
 /// The unguessable, expiring capability is issued by authenticated JSON/IPC.
 /// No application token is put in a URL; no client-supplied file is opened.
-pub(crate) async fn serve_image(
+pub async fn serve_image(
     AxumPath(key): AxumPath<String>,
     Query(query): Query<ImageQuery>,
 ) -> Response {

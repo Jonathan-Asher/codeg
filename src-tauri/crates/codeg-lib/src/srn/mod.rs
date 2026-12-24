@@ -87,8 +87,8 @@ pub(crate) mod store;
 #[cfg(feature = "tauri-runtime")]
 pub mod types;
 
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_support;
 #[cfg(all(test, feature = "tauri-runtime"))]
 mod tests;
 

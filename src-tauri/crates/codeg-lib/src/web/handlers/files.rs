@@ -638,7 +638,7 @@ fn try_reserve_in_flight<'a>(
 const UPLOAD_QUOTA_GROW_STEP: u64 = 8 * 1024 * 1024;
 
 /// One upload's share of the total-size quota.
-pub(super) struct QuotaReservation {
+pub struct QuotaReservation {
     guard: InFlightGuard<'static>,
     used: u64,
     cap: u64,
@@ -670,7 +670,7 @@ fn quota_exceeded_error(used: u64, cap: u64) -> AppCommandError {
         .with_i18n(UPLOAD_I18N_KEY_QUOTA_EXCEEDED, params)
 }
 
-pub(super) fn too_large_error(size: u64, limit: u64) -> AppCommandError {
+pub fn too_large_error(size: u64, limit: u64) -> AppCommandError {
     // Symmetric with the proxy's pre/post-decode caps in
     // `commands/remote_proxy.rs`: any layer can fire first depending on how
     // the request reached us, and they all surface as the same i18n key so
@@ -685,7 +685,7 @@ pub(super) fn too_large_error(size: u64, limit: u64) -> AppCommandError {
 
 /// What an upload needs from its surroundings. Tests point it at a temporary
 /// root, a private in-flight counter and fixed limits.
-pub(super) struct UploadEnv {
+pub struct UploadEnv {
     pub uploads_root: std::path::PathBuf,
     pub limits: UploadLimits,
     pub quota_cap: Option<u64>,
@@ -693,7 +693,7 @@ pub(super) struct UploadEnv {
 }
 
 impl UploadEnv {
-    pub(super) fn live() -> Self {
+    pub fn live() -> Self {
         Self {
             uploads_root: codeg_uploads_root(),
             limits: upload_limits(),
@@ -703,7 +703,7 @@ impl UploadEnv {
     }
 
     /// Admit `bytes` against the total quota, if one is configured.
-    pub(super) async fn reserve(
+    pub async fn reserve(
         &self,
         bytes: u64,
     ) -> Result<Option<QuotaReservation>, AppCommandError> {
@@ -922,7 +922,7 @@ async fn finalize_with_available_upload_name(
 /// distinct sessions whose ids degenerate to an empty string. Only allow
 /// `[A-Za-z0-9_-]`; everything else collapses to `_`. Empty input falls back
 /// to `"anon"`.
-pub(super) fn sanitize_session_bucket(raw: &str) -> String {
+pub fn sanitize_session_bucket(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| match c {
@@ -1045,13 +1045,13 @@ impl Drop for StagingCleanup {
 
 /// The error for an attachment over [`UPLOAD_MAX_BYTES`], whichever layer
 /// notices first; they all carry the same i18n key, so the toast reads alike.
-pub(crate) fn upload_too_large(size: u64) -> AppCommandError {
+pub fn upload_too_large(size: u64) -> AppCommandError {
     too_large_error(size, UPLOAD_MAX_BYTES)
 }
 
 /// Create `<uploads_root>/.tmp/` and confirm it is a real directory inside
 /// the root. Returns its path.
-pub(super) async fn prepare_staging_dir(
+pub async fn prepare_staging_dir(
     uploads_root: &std::path::Path,
 ) -> Result<std::path::PathBuf, AppCommandError> {
     // Ensure root exists before canonicalize/ensure_path_inside can compare.
@@ -1182,7 +1182,7 @@ async fn write_and_finalize(
     .await
 }
 
-pub(super) fn new_staging_name() -> String {
+pub fn new_staging_name() -> String {
     format!("{}.part", uuid::Uuid::new_v4().simple())
 }
 
@@ -1198,7 +1198,7 @@ pub async fn upload_attachment(
 }
 
 /// The body of `upload_attachment`, against an explicit environment.
-pub(super) async fn upload_multipart(
+pub async fn upload_multipart(
     env: &UploadEnv,
     headers: &HeaderMap,
     mut multipart: Multipart,
@@ -1350,7 +1350,7 @@ async fn stream_and_finalize(
 /// Move a fully written staging file into its session bucket under a free
 /// name and describe the result. `bucket` must already be sanitized
 /// (`sanitize_session_bucket`); `None` is the shared `anon` bucket.
-pub(super) async fn finalize_staged_upload(
+pub async fn finalize_staged_upload(
     uploads_root: &std::path::Path,
     tmp_dir: &std::path::Path,
     staging_name: &str,

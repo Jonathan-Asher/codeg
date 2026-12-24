@@ -668,7 +668,7 @@ fn ensure_workspace_root(root: &Path) -> Result<(), AppCommandError> {
     Ok(())
 }
 
-pub(crate) fn resolve_download_file_target(
+pub fn resolve_download_file_target(
     root_path: &str,
     rel_path: &str,
 ) -> Result<PathBuf, AppCommandError> {
@@ -735,7 +735,7 @@ pub async fn download_workspace_file(
     stream_file_response(&target, &name).await
 }
 
-pub(crate) async fn stream_file_response(
+pub async fn stream_file_response(
     target: &Path,
     name: &str,
 ) -> Result<Response, AppCommandError> {
@@ -796,7 +796,7 @@ fn inline_header(name: &str) -> Option<HeaderValue> {
 /// single-file download (relative, no `..`, lexically inside the root), and
 /// only for a video or audio extension — the byte endpoint answers with the
 /// type the extension implies, so it must never be handed an HTML file.
-pub(crate) async fn issue_media_capability_core(
+pub async fn issue_media_capability_core(
     manager: &crate::workspace_transfer::WorkspaceTransferManager,
     params: MediaCapabilityRequest,
 ) -> Result<MediaCapabilityIssued, AppCommandError> {
@@ -889,7 +889,7 @@ async fn serve_media_with_headers(
 
 /// Resolve a capability to the file it names, re-applying the download path
 /// rules — the file may have been moved or replaced since the mint.
-pub(crate) async fn resolve_media_target(
+pub async fn resolve_media_target(
     manager: &crate::workspace_transfer::WorkspaceTransferManager,
     token: &str,
 ) -> Result<(PathBuf, String), AppCommandError> {
@@ -907,7 +907,7 @@ pub(crate) async fn resolve_media_target(
 }
 
 /// Headers every media answer carries, whatever its status.
-pub(crate) fn media_response_headers(filename: &str) -> HeaderMap {
+pub fn media_response_headers(filename: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -985,7 +985,7 @@ async fn stream_media_response(
 /// Render an error as a whole-body HTTP response, for the URI-scheme
 /// transports (same status and JSON body the axum handlers would send).
 #[cfg_attr(not(feature = "tauri-runtime"), allow(dead_code))]
-pub(crate) fn buffered_error_response(err: AppCommandError) -> axum::http::Response<Vec<u8>> {
+pub fn buffered_error_response(err: AppCommandError) -> axum::http::Response<Vec<u8>> {
     let body = serde_json::to_vec(&err).unwrap_or_default();
     let status = err.into_response().status();
     let mut response = axum::http::Response::new(body);
@@ -1001,7 +1001,7 @@ pub(crate) fn buffered_error_response(err: AppCommandError) -> axum::http::Respo
 /// capped at `max_chunk` bytes — the desktop `codeg-media://` scheme hands its
 /// responder a whole body, so each Range request gets one bounded slice.
 #[cfg_attr(not(feature = "tauri-runtime"), allow(dead_code))]
-pub(crate) async fn buffered_media_response(
+pub async fn buffered_media_response(
     manager: &crate::workspace_transfer::WorkspaceTransferManager,
     token: &str,
     range: Option<&str>,

@@ -589,23 +589,23 @@ impl ProxyJwtAuth {
 
 /// A test issuer: one ES256 key, its key set preloaded into a
 /// `ProxyJwtAuth`, and assertions it signs. For other modules' tests.
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(any(test, feature = "test-utils"))]
+pub mod testing {
     use super::*;
     use ring::rand::SystemRandom;
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
     use serde_json::json;
 
-    pub(crate) const HEADER: &str = "cf-access-jwt-assertion";
-    pub(crate) const ISSUER: &str = "https://team.example.test";
-    pub(crate) const AUDIENCE: &str = "app-audience-tag";
+    pub const HEADER: &str = "cf-access-jwt-assertion";
+    pub const ISSUER: &str = "https://team.example.test";
+    pub const AUDIENCE: &str = "app-audience-tag";
 
-    pub(crate) struct TestIssuer {
+    pub struct TestIssuer {
         pair: EcdsaKeyPair,
     }
 
     impl TestIssuer {
-        pub(crate) fn new() -> Self {
+        pub fn new() -> Self {
             let rng = SystemRandom::new();
             let pkcs8 =
                 EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
@@ -617,7 +617,7 @@ pub(crate) mod testing {
 
         /// A `ProxyJwtAuth` that already holds this issuer's key, so no
         /// request reaches the (unroutable) key URL.
-        pub(crate) async fn auth(&self) -> ProxyJwtAuth {
+        pub async fn auth(&self) -> ProxyJwtAuth {
             let config = ProxyAuthConfig {
                 header: HeaderName::from_static(HEADER),
                 jwks_url: reqwest::Url::parse("http://127.0.0.1:9/certs").unwrap(),
@@ -634,7 +634,7 @@ pub(crate) mod testing {
         }
 
         /// A currently valid assertion for `audience`.
-        pub(crate) fn assertion_for(&self, audience: &str) -> String {
+        pub fn assertion_for(&self, audience: &str) -> String {
             let now = unix_now();
             let header = json!({"alg": "ES256", "kid": "k", "typ": "JWT"});
             let claims = json!({"iss": ISSUER, "aud": [audience], "exp": now + 300,
@@ -651,7 +651,7 @@ pub(crate) mod testing {
             format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
         }
 
-        pub(crate) fn assertion(&self) -> String {
+        pub fn assertion(&self) -> String {
             self.assertion_for(AUDIENCE)
         }
     }

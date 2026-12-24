@@ -228,8 +228,8 @@ jobs:
         working-directory: src-tauri
         run: |
           if grep -nE 'folder_service::|conversation_service::|tab_service::|import_service::' \
-             crates/codeg-lib/src/web/handlers/folders.rs \
-             crates/codeg-lib/src/web/handlers/conversations.rs; then
+             crates/codeg-web/src/handlers/folders.rs \
+             crates/codeg-web/src/handlers/conversations.rs; then
             echo "::error::Web handlers must call commands/*_core, not services directly."
             exit 1
           fi

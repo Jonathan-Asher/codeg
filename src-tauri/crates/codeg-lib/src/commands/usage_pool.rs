@@ -1564,7 +1564,7 @@ fn reapply_owners() {
 
 /// The pool for the plan-usage report: re-read when `force` (the screen's
 /// refresh), otherwise the held reading while it's recent.
-pub(crate) async fn report_reading(force: bool) -> Option<PlanUsagePool> {
+pub async fn report_reading(force: bool) -> Option<PlanUsagePool> {
     refresh(if force { FORCE_MIN_AGE } else { POLL_INTERVAL }).await
 }
 
@@ -1747,7 +1747,7 @@ pub(crate) fn resume_at_from(
     }
 }
 
-pub(crate) mod manage;
+pub mod manage;
 pub(crate) mod owner;
 pub(crate) mod records;
 pub mod resets;

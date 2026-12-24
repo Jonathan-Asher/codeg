@@ -56,8 +56,8 @@ impl ClientSecret {
         &self.0
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_test_value(value: &str) -> Self {
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn from_test_value(value: &str) -> Self {
         Self(value.to_string())
     }
 }

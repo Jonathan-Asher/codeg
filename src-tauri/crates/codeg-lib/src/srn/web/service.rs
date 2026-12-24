@@ -64,12 +64,12 @@ fn span(duration: Duration) -> chrono::Duration {
     chrono::Duration::from_std(duration).expect("a short duration")
 }
 
-pub(crate) fn rfc3339(at: DateTime<Utc>) -> String {
+pub fn rfc3339(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// SHA-256, hex: how cookies and states are kept.
-pub(crate) fn digest(value: &str) -> String {
+pub fn digest(value: &str) -> String {
     Sha256::digest(value.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -78,9 +78,9 @@ pub(crate) fn digest(value: &str) -> String {
 
 /// The time, which tests move by hand.
 #[derive(Clone)]
-pub(crate) enum Clock {
+pub enum Clock {
     System,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     Manual(Arc<Mutex<DateTime<Utc>>>),
 }
 
@@ -88,7 +88,7 @@ impl Clock {
     fn now(&self) -> DateTime<Utc> {
         match self {
             Self::System => Utc::now(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-utils"))]
             Self::Manual(at) => *at.lock().unwrap(),
         }
     }
@@ -96,7 +96,7 @@ impl Clock {
 
 /// How long requests wait on SpaceRing, which tests shorten.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Waits {
+pub struct Waits {
     /// A status read, for the check it started ([`CHECK_WAIT`]).
     pub check: Duration,
     /// A sign-out, for SpaceRing's confirmation ([`LOGOUT_DEADLINE`]).
@@ -196,7 +196,7 @@ impl SrnWeb {
         )
     }
 
-    pub(crate) fn assemble(
+    pub fn assemble(
         config: Option<WebConfig>,
         api: SrnApi,
         key: KeySource,
@@ -946,8 +946,8 @@ impl SrnWeb {
     }
 
     /// Waits for the checks and revocations under way (tests).
-    #[cfg(test)]
-    pub(crate) async fn settle(&self) {
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn settle(&self) {
         self.background.close();
         self.background.wait().await;
         self.background.reopen();

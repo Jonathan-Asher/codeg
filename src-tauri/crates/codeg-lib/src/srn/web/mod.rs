@@ -38,9 +38,6 @@ pub mod seal;
 pub mod service;
 pub mod types;
 
-#[cfg(test)]
-mod tests;
-
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 

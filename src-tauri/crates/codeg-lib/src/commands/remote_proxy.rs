@@ -5369,7 +5369,7 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(HTTP_POOL_IDLE_TIMEOUT < crate::web::serve::ConnectionTimeouts::DEFAULT.idle);
+        assert!(HTTP_POOL_IDLE_TIMEOUT < crate::web::DEFAULT_SERVER_IDLE_TIMEOUT);
     }
 
     #[tokio::test(start_paused = true)]
