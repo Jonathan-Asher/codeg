@@ -90,7 +90,7 @@ impl AcpNativeParser {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn new_in_with_trae_sessions(
         agent_type: AgentType,
         root: PathBuf,

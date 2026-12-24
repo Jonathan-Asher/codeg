@@ -13,13 +13,16 @@ pub use codeg_parsers::parsers::{
     latest_turn_total_usage_tokens, load_file_lines, merge_context_window_stats,
     message_turn_count, normalize_path_for_matching, openclaw, opencode, path_eq_for_matching, pi,
     presence_in_buckets, presence_of_file, qoder, relocate_orphaned_tool_results,
-    resolve_patch_line_numbers, resolve_patch_text, sanitize_detail, sanitize_turns, sanitized,
+    resolve_patch_line_numbers, resolve_patch_text, sanitize_detail, sanitize_turns,
     strip_numbered_lines, structurize_read_tool_output, subagent_transcript_paths,
     subagent_transcripts_in, title_from_user_text, truncate_str, turn_current_at,
     turn_error_message, user_turn_block, user_turn_block_from_wire, with_reported_context_percent,
     AgentEnv, AgentEnvs, AgentParser, AppendOnlyIndex, CacheUse, ExternalSource, Need, ParseError,
     TranscriptPresence, COMPACTION_SUMMARY_META_KEY,
 };
+
+#[cfg(any(test, feature = "test-utils"))]
+pub use codeg_parsers::parsers::sanitized;
 
 pub mod antigravity {
     pub use codeg_parsers::parsers::antigravity::*;

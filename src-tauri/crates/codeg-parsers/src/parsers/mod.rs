@@ -656,7 +656,7 @@ pub fn build_agent_parser_with_text(
 
 /// A parser wrapped the way [`build_agent_parser`] wraps every one, for tests
 /// that build their parser over a fixture directory.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub fn sanitized(inner: impl AgentParser + 'static) -> Box<dyn AgentParser> {
     Box::new(RouteSanitized(Box::new(inner)))
 }

@@ -317,6 +317,9 @@ javascriptcore-rs = { version = "=1.1.2", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
+# Enable parser test fixtures (`with_base_dir`, `sanitized`, etc.) whenever
+# `codeg-lib` tests compile, even without `--features test-utils`.
+codeg-parsers = { path = "../codeg-parsers", features = ["test-utils"] }
 # The companion, for the end-to-end tests that drive it against the broker
 # over a real socket (it does not depend on this crate).
 codeg-mcp = { path = "../codeg-mcp" }

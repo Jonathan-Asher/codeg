@@ -436,7 +436,7 @@ impl DetailCache {
         lock(&self.map).total
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn contains(&self, agent: AgentType, path: &Path) -> bool {
         lock(&self.map).entries.contains_key(&CacheKey {
             agent,

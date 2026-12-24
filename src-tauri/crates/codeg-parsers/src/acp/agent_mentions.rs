@@ -969,7 +969,7 @@ fn find_halved_body_prefix(text: &str) -> Option<usize> {
 /// content. The Codex parser asks `internal_frames::contains_only_frames`,
 /// which also counts the talk and move frames; this routing-frame-only form is
 /// kept for the tests that pin the frame grammar.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub fn contains_only_internal_frames(input: &str) -> bool {
     contains_internal_frames(input) && strip_internal_frames(input).trim().is_empty()
 }

@@ -425,13 +425,13 @@ pub struct ChatToolCall {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ModelUsageStats {
     #[prost(uint64, tag = "2")]
-    input_tokens: u64,
+    pub input_tokens: u64,
     #[prost(uint64, tag = "3")]
-    output_tokens: u64,
+    pub output_tokens: u64,
     #[prost(uint64, tag = "4")]
-    cache_write_tokens: u64,
+    pub cache_write_tokens: u64,
     #[prost(uint64, tag = "5")]
-    cache_read_tokens: u64,
+    pub cache_read_tokens: u64,
 }
 
 /// `exa.codeium_common_pb.ModelInfo` — only the two human-readable names.
@@ -440,9 +440,9 @@ pub struct ModelUsageStats {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ModelInfo {
     #[prost(string, tag = "8")]
-    model_name: String,
+    pub model_name: String,
     #[prost(string, tag = "20")]
-    display_name: String,
+    pub display_name: String,
 }
 
 /// `exa.cortex_pb.CortexStepMetadata`.
@@ -494,7 +494,7 @@ struct GenRequest {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TextOrScopeItem {
     #[prost(string, tag = "1")]
-    text: String,
+    pub text: String,
 }
 
 /// `exa.cortex_pb.CortexStepUserInput`. `query` is the plain prompt; `items` is
@@ -524,7 +524,7 @@ pub struct PlannerResponse {
 
 /// `exa.cortex_pb.RunCommandOutput`.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct RunCommandOutput {
+pub struct RunCommandOutput {
     #[prost(string, tag = "1")]
     full: String,
     #[prost(string, tag = "2")]
@@ -534,82 +534,82 @@ struct RunCommandOutput {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RunCommand {
     #[prost(string, tag = "1")]
-    command: String,
+    pub command: String,
     #[prost(int32, tag = "6")]
-    exit_code: i32,
+    pub exit_code: i32,
     #[prost(string, tag = "23")]
-    command_line: String,
+    pub command_line: String,
     #[prost(message, optional, tag = "21")]
-    combined_output: Option<RunCommandOutput>,
+    pub combined_output: Option<RunCommandOutput>,
     #[prost(string, tag = "4")]
-    stdout: String,
+    pub stdout: String,
     #[prost(string, tag = "5")]
-    stderr: String,
+    pub stderr: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ViewFile {
     #[prost(string, tag = "1")]
-    absolute_path_uri: String,
+    pub absolute_path_uri: String,
     #[prost(string, tag = "4")]
-    content: String,
+    pub content: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct WriteToFile {
     #[prost(string, tag = "1")]
-    target_file_uri: String,
+    pub target_file_uri: String,
     #[prost(bool, tag = "4")]
-    file_created: bool,
+    pub file_created: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FileChange {
     #[prost(string, tag = "1")]
-    absolute_path_uri: String,
+    pub absolute_path_uri: String,
     #[prost(string, tag = "5")]
-    instruction: String,
+    pub instruction: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GrepSearch {
     #[prost(string, tag = "1")]
-    query: String,
+    pub query: String,
     #[prost(string, tag = "3")]
-    raw_output: String,
+    pub raw_output: String,
     #[prost(string, tag = "5")]
-    grep_error: String,
+    pub grep_error: String,
     #[prost(uint32, tag = "7")]
-    total_results: u32,
+    pub total_results: u32,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ListDirectory {
     #[prost(string, tag = "1")]
-    directory_path_uri: String,
+    pub directory_path_uri: String,
     #[prost(string, repeated, tag = "2")]
-    children: Vec<String>,
+    pub children: Vec<String>,
     #[prost(bool, tag = "4")]
-    dir_not_found: bool,
+    pub dir_not_found: bool,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct McpTool {
     #[prost(string, tag = "1")]
-    server_name: String,
+    pub server_name: String,
     #[prost(message, optional, tag = "2")]
-    tool_call: Option<ChatToolCall>,
+    pub tool_call: Option<ChatToolCall>,
     #[prost(string, tag = "3")]
-    result_string: String,
+    pub result_string: String,
     #[prost(bool, tag = "7")]
-    user_rejected: bool,
+    pub user_rejected: bool,
 }
 
 /// `google.protobuf.Any`. Only the two wire fields — the payload is decoded by
 /// hand after checking `type_url`, because the inner messages live in Go-side
 /// protos that are not worth mirroring whole.
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct ProtoAny {
+pub struct ProtoAny {
     #[prost(string, tag = "1")]
     type_url: String,
     #[prost(bytes = "vec", tag = "2")]
@@ -656,36 +656,36 @@ impl ProtoAny {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AgencyToolCall {
     #[prost(string, tag = "2")]
-    function_name: String,
+    pub function_name: String,
     #[prost(message, repeated, tag = "4")]
-    response_messages: Vec<ProtoAny>,
+    pub response_messages: Vec<ProtoAny>,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct SearchWeb {
     #[prost(string, tag = "1")]
-    query: String,
+    pub query: String,
     #[prost(string, tag = "5")]
-    summary: String,
+    pub summary: String,
 }
 
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ReadUrlContent {
     #[prost(string, tag = "1")]
-    url: String,
+    pub url: String,
     #[prost(string, tag = "3")]
-    resolved_url: String,
+    pub resolved_url: String,
 }
 
 /// `exa.cortex_pb.CortexErrorDetails`.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ErrorDetails {
     #[prost(string, tag = "1")]
-    user_error_message: String,
+    pub user_error_message: String,
     #[prost(string, tag = "2")]
-    short_error: String,
+    pub short_error: String,
     #[prost(string, tag = "3")]
-    full_error: String,
+    pub full_error: String,
 }
 
 /// `exa.cortex_pb.AskQuestionOption`.
@@ -708,7 +708,7 @@ struct AntigravityAskOption {
 /// `skipped` (a Stop while the question waits stores the same; 1.5.0 stored no
 /// step for that).
 #[derive(Clone, PartialEq, ::prost::Message)]
-struct AntigravityAskItem {
+pub struct AntigravityAskItem {
     #[prost(string, tag = "1")]
     question: String,
     #[prost(message, repeated, tag = "2")]
@@ -728,7 +728,7 @@ struct AntigravityAskItem {
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AntigravityAskQuestions {
     #[prost(message, repeated, tag = "1")]
-    items: Vec<AntigravityAskItem>,
+    pub items: Vec<AntigravityAskItem>,
 }
 
 /// The `CHECKPOINT` step (step type 23) a context compaction leaves: agy
@@ -741,9 +741,9 @@ pub struct CheckpointStep {}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ErrorMessageStep {
     #[prost(message, optional, tag = "3")]
-    error: Option<ErrorDetails>,
+    pub error: Option<ErrorDetails>,
     #[prost(bool, tag = "5")]
-    should_show_user: bool,
+    pub should_show_user: bool,
 }
 
 // Native notifications include the original typed message. The sender id is
@@ -1225,7 +1225,7 @@ pub fn has_subagents(sessions_dir: &Path, session_id: &str) -> bool {
 
 /// Write a trajectory that launched `child` with call `call_id`, as agy 1.5.20
 /// records it — for the live path's tests, which cannot build a [`Step`].
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, child: &str) {
     let call = ChatToolCall {
         id: call_id.into(),
@@ -1269,7 +1269,7 @@ pub fn write_test_subagent_launch(dir: &Path, session_id: &str, call_id: &str, c
 
 /// Write a trajectory whose newest round, prompted at `prompted_at` (Unix
 /// seconds), is a `/compact` that went through — for the live path's tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 pub fn write_test_compaction_round(dir: &Path, session_id: &str, prompted_at: i64) {
     let at = |seconds| {
         Some(StepMetadata {
@@ -1321,13 +1321,13 @@ pub fn session_db_path(directory: &Path, fallback: Option<&Path>, id: &str) -> P
 }
 
 pub struct AntigravityParser {
-    base_dir: PathBuf,
+    pub base_dir: PathBuf,
     /// Sessions the standalone `agy_acp_server` wrote before codeg switched to
     /// `agy acp`. Still listed so that history does not disappear.
-    legacy_dir: Option<PathBuf>,
+    pub legacy_dir: Option<PathBuf>,
     /// The CLI's default tree under the OS home, consulted only for a session
     /// the caller already identified (see [`default_trajectory_dir`]).
-    fallback: Option<PathBuf>,
+    pub fallback: Option<PathBuf>,
 }
 
 impl AntigravityParser {
@@ -2245,9 +2245,9 @@ pub struct SessionParse {
 /// One `invoke_subagent` call and the child conversation it created.
 #[derive(Clone, Debug)]
 pub struct SubagentLaunch {
-    call_id: String,
-    child_id: String,
-    type_name: Option<String>,
+    pub call_id: String,
+    pub child_id: String,
+    pub type_name: Option<String>,
 }
 
 /// Accumulator for the assistant turn currently being built.
