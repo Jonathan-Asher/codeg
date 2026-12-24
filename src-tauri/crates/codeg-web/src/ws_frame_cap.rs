@@ -50,7 +50,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::live_images::LiveImageStore;
-use crate::presence::IOS_CLIENT_PROTOCOL;
+use codeg_lib::presence::IOS_CLIENT_PROTOCOL;
 
 /// Subprotocol prefix a client offers to state the largest text frame it
 /// accepts, e.g. `codeg-max-frame.67108864`.

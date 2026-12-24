@@ -25,7 +25,7 @@ pub use acp::{
 };
 pub use acp::scratch_dir::scratch_sweep_task;
 pub use network::proxy::init_proxy_from_db;
-mod app_error;
+pub mod app_error;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod app_menu;
 pub mod app_state;
@@ -64,7 +64,7 @@ pub mod keyring_store;
 pub mod launch_env;
 pub mod logging;
 pub mod models;
-mod network;
+pub mod network;
 pub mod office_watch;
 pub mod parsers;
 pub mod paths;
@@ -102,7 +102,7 @@ pub mod srn;
 pub mod supervise;
 pub mod talk;
 pub mod text_generation;
-mod terminal;
+pub mod terminal;
 /// Natural read-aloud: BlueTTS through the macOS `codeg-tts` sidecar.
 pub mod tts;
 pub mod turn_timings;

@@ -50,7 +50,7 @@ pub struct BackupInputs<'a> {
 /// Build a backup archive at `dest_path`. Emits [`BACKUP_PROGRESS_EVENT`]
 /// throughout and honors `cancel`. Writes to a sibling `.part` file and renames
 /// on success so a crash never leaves a half-written backup at `dest_path`.
-pub(crate) async fn create_backup_core(
+pub async fn create_backup_core(
     inputs: BackupInputs<'_>,
     options: BackupOptions,
     dest_path: &Path,

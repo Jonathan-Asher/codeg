@@ -71,6 +71,31 @@ use model::{ChangedKind, DirRole, SkillsChanged, SKILLS_CHANGED_EVENT};
 
 pub use model::{SkillsApplyRequest, SkillsApplyResult, SkillsInventory};
 
+/// Every environment variable that moves an agent's skill directory away from
+/// the home directory. Shared by tests that run inside a hermetic home.
+pub const RELOCATING_VARS: &[&str] = &[
+    "CODEX_HOME",
+    "OPENCODE_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
+    "HERMES_HOME",
+    "KIMI_CODE_HOME",
+    "PI_CODING_AGENT_DIR",
+    "GROK_HOME",
+    "DSH_HOME",
+    "DSH_AGENTS_HOME",
+    "QODER_CONFIG_DIR",
+    "QODER_CLI_HOME",
+    "QODER_CONFIG_DIR_NAME",
+    "GEMINI_HOME",
+    "GEMINI_CLI_HOME",
+    "KIRO_HOME",
+    "TRAE_HOME",
+    "TRAECLI_HOME",
+    "CURSOR_CONFIG_DIR",
+    "ZCODE_HOME",
+    "CLAUDE_CONFIG_DIR",
+];
+
 /// One agent's global skill directories, in the order it reads them.
 #[derive(Debug, Clone)]
 pub struct AgentDirs {

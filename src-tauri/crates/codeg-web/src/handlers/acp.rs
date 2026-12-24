@@ -2047,9 +2047,24 @@ mod tests {
 
     use codeg_lib::acp::agent_mentions::append_agent_routes;
 
+    #[cfg(not(windows))]
+    async fn with_hermetic_home<F: std::future::Future>(
+        home: &std::path::Path,
+        body: F,
+    ) -> F::Output {
+        let mut vars: Vec<(&str, Option<std::ffi::OsString>)> = vec![
+            ("HOME", Some(home.as_os_str().to_owned())),
+            ("USERPROFILE", Some(home.as_os_str().to_owned())),
+        ];
+        for var in codeg_lib::skills::RELOCATING_VARS {
+            vars.push((var, None));
+        }
+        temp_env::async_with_vars(vars, body).await
+    }
+
     /// The editor reopens what it just saved from this response, so the web
     /// endpoint must return the saved item as the desktop command does.
-    #[cfg(not(windows))] // a home of its own: `skills::tests::with_hermetic_home`
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn skill_save_returns_the_item_the_web_editor_needs() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2067,7 +2082,7 @@ mod tests {
         let db = codeg_lib::db::test_helpers::fresh_in_memory_db().await;
         let state = Arc::new(AppState::new_for_test(db, tmp.path().join("data")));
         let home = tempfile::tempdir().unwrap();
-        let response = codeg_lib::skills::tests::with_hermetic_home(
+        let response = with_hermetic_home(
             home.path(),
             acp_save_agent_skill(Extension(state), Json(params)),
         )

@@ -139,7 +139,7 @@ pub fn current() -> Origin {
 /// An override that is not a usable origin is not followed: the build falls
 /// back to the release origin and says so in the log, rather than talking to
 /// whatever the text happened to parse as.
-pub(crate) fn resolve(release: bool, value: Option<&str>) -> Origin {
+pub fn resolve(release: bool, value: Option<&str>) -> Origin {
     if release {
         return Origin::release();
     }
