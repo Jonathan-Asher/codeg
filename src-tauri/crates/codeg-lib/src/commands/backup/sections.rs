@@ -239,7 +239,7 @@ impl LiveRoots {
 
     /// Point every section at `base/<id>` so a test exercises the real table
     /// without touching the user's home directory.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn rooted_at(base: &Path) -> Self {
         Self {
             paths: MANAGED_SECTIONS

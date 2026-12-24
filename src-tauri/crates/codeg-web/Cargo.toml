@@ -65,8 +65,10 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 axum-test = { version = "17", features = ["ws"] }
+portable-pty = "0.8"
 sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
 temp-env = { version = "0.3", features = ["async_closure"] }
 tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt", "registry", "std"] }
 url = "2"
+walkdir = "2"

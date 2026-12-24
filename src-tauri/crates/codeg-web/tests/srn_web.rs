@@ -305,7 +305,7 @@ impl Rig {
 
     /// The service's time, as the answers write it.
     fn now(&self) -> String {
-        super::service::rfc3339(*self.clock.lock().unwrap())
+        codeg_lib::srn::web::service::rfc3339(*self.clock.lock().unwrap())
     }
 
     async fn sessions(&self) -> Vec<srn_web_session::Model> {
@@ -368,9 +368,9 @@ async fn a_sign_in_starts_with_the_instance_s_client_and_a_flow_cookie() {
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     let state = sent["state"].as_str().unwrap();
-    assert_eq!(row.state_hash, super::service::digest(state));
+    assert_eq!(row.state_hash, codeg_lib::srn::web::service::digest(state));
     let flow = browser.cookies[FLOW_COOKIE].clone();
-    assert_eq!(row.flow_hash, super::service::digest(&flow));
+    assert_eq!(row.flow_hash, codeg_lib::srn::web::service::digest(&flow));
     let text = format!("{row:?}");
     for secret in [state, flow.as_str(), id.as_str()] {
         assert!(!text.contains(secret), "{text}");
@@ -559,7 +559,7 @@ async fn round_trip(access: Access) {
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     let cookie = browser.session().unwrap().clone();
-    assert_eq!(row.cookie_hash, super::service::digest(&cookie));
+    assert_eq!(row.cookie_hash, codeg_lib::srn::web::service::digest(&cookie));
     let token = rig.srn.tokens()[0].clone();
     assert!(!format!("{row:?}").contains(&token));
     assert!(!format!("{row:?}").contains(&cookie));
@@ -750,7 +750,7 @@ async fn an_older_session_is_replaced_and_its_connection_ended() {
     assert_ne!(old_cookie, new_cookie);
     let rows = rig.sessions().await;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].cookie_hash, super::service::digest(&new_cookie));
+    assert_eq!(rows[0].cookie_hash, codeg_lib::srn::web::service::digest(&new_cookie));
     assert!(
         !rig.srn.token_works(&old_token),
         "the old connection lives on"
@@ -929,7 +929,7 @@ async fn an_unanswered_or_busy_spacering_keeps_the_session() {
     let rig = rig_waiting(
         Access::Token,
         Waits {
-            check: super::service::CHECK_DEADLINE,
+            check: codeg_lib::srn::web::service::CHECK_DEADLINE,
             ..Waits::default()
         },
     )
@@ -1003,7 +1003,7 @@ async fn a_check_answered_in_time_is_the_read_s_own_answer() {
     let row = &rig.sessions().await[0];
     assert_eq!(
         state["online"]["confirmedAt"],
-        super::service::rfc3339(row.last_confirmed_at.unwrap())
+        codeg_lib::srn::web::service::rfc3339(row.last_confirmed_at.unwrap())
     );
     assert_eq!(state["online"]["confirmedAt"], rig.now());
     assert_eq!(rig.srn.count(ME), 2);
@@ -1032,7 +1032,7 @@ async fn a_slow_check_answers_the_read_at_once_and_the_next_read_after_it() {
     assert_eq!(state["online"]["checking"], true);
     assert_eq!(
         state["online"]["confirmedAt"],
-        super::service::rfc3339(before.last_confirmed_at.unwrap())
+        codeg_lib::srn::web::service::rfc3339(before.last_confirmed_at.unwrap())
     );
     // a read meanwhile starts no second check
     let meanwhile = rig.status(&mut browser).await;
@@ -1043,7 +1043,7 @@ async fn a_slow_check_answers_the_read_at_once_and_the_next_read_after_it() {
     let row = &rig.sessions().await[0];
     assert_eq!(row.display_name, "Ada L.");
     assert_eq!(
-        super::service::rfc3339(row.last_confirmed_at.unwrap()),
+        codeg_lib::srn::web::service::rfc3339(row.last_confirmed_at.unwrap()),
         rig.now()
     );
     assert_eq!(row.check_problem, None);
@@ -1054,7 +1054,7 @@ async fn a_slow_check_answers_the_read_at_once_and_the_next_read_after_it() {
     assert_eq!(after["online"]["checking"], false);
     assert_eq!(
         after["online"]["confirmedAt"],
-        super::service::rfc3339(row.last_confirmed_at.unwrap())
+        codeg_lib::srn::web::service::rfc3339(row.last_confirmed_at.unwrap())
     );
     assert_eq!(rig.srn.count(ME), 2);
     assert!(browser.session().is_some());
@@ -1495,7 +1495,7 @@ async fn the_cleanup_removes_what_is_over_and_ends_its_connections() {
     assert_eq!(rows.len(), 1);
     assert_eq!(
         rows[0].cookie_hash,
-        super::service::digest(recent.session().unwrap())
+        codeg_lib::srn::web::service::digest(recent.session().unwrap())
     );
     assert!(!rig.srn.token_works(&old_token), "not revoked");
     assert!(rig.logins().await.is_empty());
@@ -1566,7 +1566,7 @@ async fn the_key_file_and_plain_tokens_stay_out_of_codeg_s_backup() {
     assert!(!snapshot
         .windows(cookie.len())
         .any(|w| w == cookie.as_bytes()));
-    let hash = super::service::digest(&cookie);
+    let hash = codeg_lib::srn::web::service::digest(&cookie);
     assert!(
         snapshot.windows(hash.len()).any(|w| w == hash.as_bytes()),
         "the session is not in the snapshot"

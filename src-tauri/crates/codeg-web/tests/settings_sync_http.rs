@@ -10,9 +10,9 @@ use serde_json::{json, Map, Value};
 
 use codeg_lib::app_state::AppState;
 use codeg_lib::commands::feedback::load_feedback_settings;
-use codeg_lib::commands::prompt_suggestions;
+use codeg_lib::acp::prompt_suggestions;
 use codeg_lib::commands::settings_sync::{push_sections, SyncHttpReply, SyncPushStatus};
-use codeg_lib::commands::talk::load_talk_settings;
+use codeg_lib::talk::load_talk_settings;
 use codeg_lib::db::test_helpers::fresh_in_memory_db;
 use codeg_lib::dictation_refine::{self, RefineProvider};
 use codeg_lib::talk::{TalkAddress, TalkLanguage};
