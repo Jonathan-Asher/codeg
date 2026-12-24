@@ -2,7 +2,7 @@
 
 // Shared file/media upload handlers that desktop commands also call live
 // in `codeg-lib::web::handlers` and are re-exported here.
-pub use codeg_lib::web::handlers::{files, workspace_files};
+pub use codeg_lib::web::handlers::{files, upload_jail, workspace_files};
 
 pub mod acp;
 pub mod app_update;

@@ -2,5 +2,5 @@
 
 mod error;
 pub mod files;
-mod upload_jail;
+pub mod upload_jail;
 pub mod workspace_files;
