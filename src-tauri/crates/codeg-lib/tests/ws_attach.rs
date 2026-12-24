@@ -573,6 +573,19 @@ fn assert_nothing_that_matters_is_lost(snapshot: &Value, whole: &Value) {
         blocks_of(whole, true),
         "the agent's own text"
     );
+    // What sub-agents said is all there too, in paragraphs of its own where
+    // the calls between went.
+    let said = |snapshot: &Value| -> Vec<(String, String)> {
+        blocks_of(snapshot, false)
+            .iter()
+            .filter(|b| b["kind"] == "text")
+            .map(|b| {
+                let text = b["text"].as_str().unwrap().trim_start().to_owned();
+                (b["parent_tool_use_id"].to_string(), text)
+            })
+            .collect()
+    };
+    assert_eq!(said(snapshot), said(whole), "sub-agents' text");
     let calls = snapshot["active_tool_calls"].as_array().unwrap();
     let whole_calls = whole["active_tool_calls"].as_array().unwrap();
     let unfinished = |calls: &[Value]| -> Vec<Value> {
@@ -588,14 +601,6 @@ fn assert_nothing_that_matters_is_lost(snapshot: &Value, whole: &Value) {
         unfinished(whole_calls),
         "calls still open"
     );
-    // The agent's own calls are all there; it is sub-agents' steps that went.
-    let own = |calls: &[Value]| {
-        calls
-            .iter()
-            .filter(|c| c["meta"]["claudeCode"]["parentToolUseId"].is_null())
-            .count()
-    };
-    assert_eq!(own(calls), own(whole_calls));
     // No reference to a call that was not sent.
     let ids: HashSet<&str> = calls.iter().map(|c| c["id"].as_str().unwrap()).collect();
     for block in blocks_of(snapshot, false) {
@@ -661,7 +666,6 @@ async fn a_day_long_turn_opens_within_seconds_on_a_slow_line() {
     );
     let ahead = &head.frame["snapshot"];
     assert_eq!(ahead["pending_permission"], whole["pending_permission"]);
-    assert_eq!(ahead["feedback"], whole["feedback"]);
     assert_eq!(ahead["status"], "prompting");
     assert_eq!(ahead["awaiting_background"], true);
     assert!(ahead["live_message"].is_null());

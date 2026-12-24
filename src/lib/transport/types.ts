@@ -67,10 +67,10 @@ export interface AttachHandlers {
   onSnapshot(snapshot: LiveSessionSnapshot, eventSeq: number): void
   /**
    * What waits for the user, ahead of a snapshot large enough to take a slow
-   * line a while: the status, an open approval, question or plan approval.
-   * The rest of the session is not in it (no running reply, no commands, no
-   * tasks), and `onSnapshot` follows with everything, as of the same moment.
-   * A server that predates it sends only the snapshot.
+   * line a while: a snapshot whose long parts are left empty (the running reply
+   * and its prompt, the notes, the commands, the tasks). `onSnapshot` follows
+   * with everything, as of the same moment. A server that predates it sends
+   * only the snapshot.
    */
   onSnapshotHead?(head: LiveSessionSnapshot): void
   onReplay(events: EventEnvelope[], highWaterSeq: number): void

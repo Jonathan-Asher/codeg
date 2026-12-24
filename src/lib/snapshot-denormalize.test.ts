@@ -721,11 +721,16 @@ it("does not treat agent-supplied snapshot metadata as trusted OAuth progress", 
   expect(block.info.meta?.keep).toBe(true)
 })
 
-// A long turn's attach snapshot leaves the older steps out together with their
-// place in the reply (`thin_snapshot` in `web/ws_frame_cap.rs`). Where a stretch
-// held only sub-agents' steps, a blank block of theirs stands for them.
-describe("denormalizeSnapshot — a snapshot with its older steps left out", () => {
-  const call = (id: string, toolName: string): ToolCallState => ({
+// A long turn's attach snapshot leaves the older calls out together with their
+// place in the reply (`thin_snapshot` in `web/ws_frame_cap.rs`). Between two
+// texts of the agent's own one call stays, and a sub-agent's text that followed
+// one of its calls that went opens a paragraph.
+describe("denormalizeSnapshot — a snapshot with its older calls left out", () => {
+  const call = (
+    id: string,
+    toolName: string,
+    parentToolUseId?: string
+  ): ToolCallState => ({
     id,
     kind: "execute",
     label: id,
@@ -734,11 +739,15 @@ describe("denormalizeSnapshot — a snapshot with its older steps left out", () 
     output: null,
     content: null,
     locations: null,
-    meta: { claudeCode: { toolName } },
+    meta: { claudeCode: { toolName, parentToolUseId } },
     images: [],
   })
+  const ref = (id: string) => ({
+    kind: "tool_call_ref" as const,
+    tool_call_id: id,
+  })
 
-  it("reads as the reply it was: the agent's text whole and unbroken, no step for the blank", () => {
+  it("reads as the reply it was: the agent's text whole and unbroken, a sub-agent's in paragraphs", () => {
     const patch = denormalizeSnapshot(
       baseSnapshot({
         status: "prompting",
@@ -747,15 +756,21 @@ describe("denormalizeSnapshot — a snapshot with its older steps left out", () 
           role: "assistant",
           started_at: "2026-12-24T10:00:00Z",
           content: [
-            { kind: "tool_call_ref", tool_call_id: "launch" },
+            ref("launch"),
             { kind: "text", text: "The first half of a sen" },
-            { kind: "text", text: "", parent_tool_use_id: "launch" },
+            { kind: "text", text: "Reading.", parent_tool_use_id: "launch" },
+            { kind: "text", text: "\n\nRead.", parent_tool_use_id: "launch" },
+            ref("step"),
             { kind: "text", text: "tence." },
-            { kind: "tool_call_ref", tool_call_id: "own" },
+            ref("own"),
             { kind: "text", text: "Next." },
           ],
         },
-        active_tool_calls: [call("launch", "Agent"), call("own", "Bash")],
+        active_tool_calls: [
+          call("launch", "Agent"),
+          call("step", "Read", "launch"),
+          call("own", "Bash"),
+        ],
       })
     )
     const { turns } = buildStreamingTurnsFromLiveMessage(1, patch.liveMessage!)
@@ -763,10 +778,16 @@ describe("denormalizeSnapshot — a snapshot with its older steps left out", () 
     expect(
       blocks.flatMap((block) => (block.type === "text" ? [block.text] : []))
     ).toEqual(["The first half of a sentence.", "Next."])
-    const calls = blocks.filter((block) => block.type === "tool_use")
-    expect(calls).toHaveLength(2)
-    expect(
-      blocks.some((block) => block.type === "tool_result" && block.agent_stats)
-    ).toBe(false)
+    const transcripts = blocks.flatMap((block) =>
+      block.type === "tool_result" && block.agent_transcript
+        ? [block.agent_transcript]
+        : []
+    )
+    expect(transcripts).toEqual([
+      [
+        { type: "text", text: "Reading.\n\nRead." },
+        { type: "tool_call", childIndex: 0 },
+      ],
+    ])
   })
 })

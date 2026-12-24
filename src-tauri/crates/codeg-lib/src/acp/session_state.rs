@@ -3571,11 +3571,14 @@ impl SessionState {
     }
 
     /// What a client needs first, small however long the turn is: the status,
-    /// what waits for the user, the notes. [`Self::to_snapshot_without_live`]
-    /// less the lists that grow with the turn or are long by nature, which only
-    /// the whole snapshot carries.
+    /// what waits for the user, what the session can do.
+    /// [`Self::to_snapshot_without_live`] less what grows with the turn, may
+    /// hold pictures or is long by nature, which only the whole snapshot
+    /// carries. The notes are among those: a client reads them over HTTP.
     pub fn to_snapshot_head(&self) -> LiveSessionSnapshot {
         LiveSessionSnapshot {
+            pending_user_message: None,
+            feedback: Vec::new(),
             available_commands: Vec::new(),
             async_tasks: Vec::new(),
             tool_cards: Vec::new(),

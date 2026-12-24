@@ -887,8 +887,7 @@ type Action =
     }
   | {
       /** What waits for the user, ahead of the snapshot it belongs to (see
-       *  `AttachHandlers.onSnapshotHead`). Only those fields of the patch are
-       *  read. */
+       *  `AttachHandlers.onSnapshotHead`). */
       type: "HYDRATE_HEAD"
       contextKey: string
       patch: import("@/lib/snapshot-denormalize").SnapshotPatch
@@ -3224,45 +3223,43 @@ function connectionsReducer(
       if (!current || current.connectionId !== patch.connectionId) return state
       // The same guard as the snapshot's: what is in memory is newer.
       if (patch.eventSeq <= current.lastAppliedSeq) return state
+      const wasPrompting = current.status === "prompting"
       // A turn that ended meanwhile is the snapshot's to settle: it brings the
       // reply that goes with the end.
-      if (current.status === "prompting" && patch.status !== "prompting") {
-        return state
-      }
-      const openRequests = openRequestsOf(current, patch)
+      if (wasPrompting && patch.status !== "prompting") return state
+      const open = openRequestsOf(current, patch)
       // Nothing runs and nothing waits: a session at rest opens on its whole
       // snapshot, all at once.
       if (
         patch.status !== "prompting" &&
-        !openRequests.pendingPermission &&
-        !openRequests.pendingAskQuestion &&
-        !openRequests.pendingPlanApproval
+        !open.pendingPermission &&
+        !open.pendingAskQuestion &&
+        !open.pendingPlanApproval
       ) {
         return state
       }
-      const attachPhase = patch.attachPhase ?? current.attachPhase
-      const next = new Map(state)
-      // `lastAppliedSeq` stays where it is: the snapshot is as of the same
-      // moment, and has to count as news when it lands.
+      // Everything the head holds counts, as from a snapshot; what it leaves
+      // empty stays as it is here (its empty lists of tasks and cards add
+      // nothing to the merge). A turn this client did not know of starts
+      // without a reply rather than under the previous one's.
+      const next = connectionsReducer(state, {
+        ...action,
+        type: "HYDRATE_FROM_SNAPSHOT",
+      })
+      const hydrated = next.get(action.contextKey)
+      if (!hydrated) return state
+      // `next` is that reducer's own copy. `lastAppliedSeq` stays where it is:
+      // the snapshot is as of the same moment, and has to count as news when
+      // it lands.
       next.set(action.contextKey, {
-        ...current,
-        status: statusWhileAttaching(patch.status, attachPhase),
-        attachPhase,
-        sessionId: patch.sessionId,
-        modes: current.modes ?? patch.modes,
-        configOptions: current.configOptions ?? patch.configOptions,
-        promptCapabilities: patch.promptCapabilities,
-        selectorsReady: patch.selectorsReady || current.selectorsReady,
-        hasPrompted: patch.hasPrompted || current.hasPrompted,
-        awaitingBackground:
-          patch.status === "prompting" && patch.awaitingBackground,
-        nativeSteering: patch.nativeSteering,
-        askDelegate: patch.askDelegate ?? null,
-        ...openRequests,
-        pendingPermission: mergePendingPermissionWithLiveMessage(
-          openRequests.pendingPermission,
-          current.liveMessage
-        ),
+        ...hydrated,
+        liveMessage: wasPrompting ? current.liveMessage : null,
+        steeredMessageIds: wasPrompting
+          ? current.steeredMessageIds
+          : EMPTY_STEERED_MESSAGE_IDS,
+        pendingUserMessage: current.pendingUserMessage,
+        availableCommands: current.availableCommands,
+        lastAppliedSeq: current.lastAppliedSeq,
       })
       return next
     }
@@ -8521,7 +8518,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           dispatch({
             type: "HYDRATE_HEAD",
             contextKey,
-            patch: denormalizeSnapshot(head),
+            patch: presentSnapshotPatchRef.current(
+              contextKey,
+              denormalizeSnapshot(head)
+            ),
           })
           lastActivityRef.current.set(contextKey, Date.now())
         },

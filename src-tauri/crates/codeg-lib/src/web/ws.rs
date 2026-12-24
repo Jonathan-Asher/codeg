@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use super::live_images;
 use super::shutdown::ShutdownSignal;
 use super::ws_attach::{self, ClientMsg, DetachReason, ServerMsg, OUTBOUND_CAPACITY};
-use super::ws_frame_cap::{self, Frame, FrameBudget, SNAPSHOT_HEAD_BYTES};
+use super::ws_frame_cap::{self, Frame, FrameBudget, SNAPSHOT_HEAD_ABOVE};
 use super::ws_liveness::{self, send_bounded, PeerLiveness, SendFailed, Tick};
 use crate::app_state::AppState;
 use crate::logging::throttle::{LagLogThrottle, LeadingEdgeThrottle, LAG_LOG_WINDOW};
@@ -104,13 +104,13 @@ fn log_cut_frame(
         tracing::warn!(
             "[WS] {kind} frame of {} bytes shrunk for this client's {}-byte budget; moved {} \
              image(s) out by reference, left out {} finished tool payload(s) and {} older \
-             step(s), cut {} string field(s){}; sent {} bytes ({} oversized frame(s) since the \
+             call(s), cut {} string field(s){}; sent {} bytes ({} oversized frame(s) since the \
              last report)",
             shrunk.original_bytes,
             budget.limit().unwrap_or_default(),
             shrunk.images,
             shrunk.tool_payloads,
-            shrunk.steps,
+            shrunk.calls,
             shrunk.fields,
             if shrunk.dropped {
                 "; still too large, sent a frame_dropped notice instead"
@@ -285,9 +285,9 @@ async fn handle_ws_connection(
                                 // What waits for the user must not wait behind
                                 // a snapshot a slow line takes a while for.
                                 if let Some(Ok(head)) = head
-                                    .filter(|_| frame.text.len() > SNAPSHOT_HEAD_BYTES)
+                                    .filter(|_| frame.text.len() > SNAPSHOT_HEAD_ABOVE)
                                     .map(|head| {
-                                        ws_frame_cap::to_attach_text(
+                                        ws_frame_cap::to_frame_text(
                                             &head,
                                             budget,
                                             live_images::store(),

@@ -28,10 +28,9 @@
 //!    a failed image on every client.
 //! 2. **What a snapshot repeats of the transcript,** oldest first
 //!    ([`thin_snapshot`]): the payload of finished tool calls (`input` /
-//!    `output` / `content` / `locations`), then the older steps of sub-agents,
-//!    then the older finished calls of the agent itself, each with its place
-//!    in the reply. The agent's own text is not touched, nor is anything that
-//!    still runs.
+//!    `output` / `content` / `locations`), then the older finished calls, each
+//!    with its place in the reply, sub-agents' before the agent's own. No text
+//!    is touched, no plan, and nothing that still runs.
 //! 3. **Tool payload text, then any text,** cut to one water-filled length, the
 //!    largest that brings the frame under budget, so one huge output gives up
 //!    its tail while every ordinary string goes through whole. A string that
@@ -85,10 +84,9 @@ pub const DEFLATE_ABOVE: usize = 4 * 1024;
 /// socket for the minute that took.
 pub const ATTACH_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
-/// The same for the head that goes before a large snapshot
-/// (`ServerMsg::SnapshotHead`), where only images are left to move out. A
-/// snapshot that is no larger needs no head.
-pub const SNAPSHOT_HEAD_BYTES: usize = 64 * 1024;
+/// A snapshot no larger than this needs no head before it
+/// (`ServerMsg::SnapshotHead`).
+pub const SNAPSHOT_HEAD_ABOVE: usize = 64 * 1024;
 
 /// The default message limit of `URLSessionWebSocketTask`.
 pub const IOS_DEFAULT_MESSAGE_LIMIT: usize = 1024 * 1024;
@@ -171,10 +169,6 @@ const MARKER_META_KEYS: &[&str] = &[
     "codeg.compactionSummary",
 ];
 
-/// Room for the blank sub-agent block that takes the place of a stretch of
-/// sub-agents' steps (see [`thin_snapshot`]).
-const STAND_IN_BYTES: usize = 128;
-
 /// The largest text frame one client accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameBudget(Option<usize>);
@@ -237,8 +231,8 @@ pub struct Shrink {
     pub images: usize,
     /// Finished tool calls whose payload a snapshot left out.
     pub tool_payloads: usize,
-    /// Older steps (calls, and sub-agents' text) a snapshot left out whole.
-    pub steps: usize,
+    /// Older finished calls a snapshot left out whole.
+    pub calls: usize,
     /// Strings cut.
     pub fields: usize,
     /// Still too large for the client: replaced by a `frame_dropped` event.
@@ -263,9 +257,8 @@ pub fn to_frame_text<T: Serialize>(
 }
 
 /// [`to_frame_text`] for an attach-protocol message: a snapshot is thinned past
-/// [`ATTACH_SNAPSHOT_BYTES`] and its head past [`SNAPSHOT_HEAD_BYTES`], by the
-/// steps that lose nothing the transcript does not hold. Text is still cut only
-/// where the client's own budget requires it.
+/// [`ATTACH_SNAPSHOT_BYTES`], by the steps that lose nothing the transcript does
+/// not hold. Text is still cut only where the client's own budget requires it.
 pub fn to_attach_text(
     msg: &ServerMsg,
     budget: FrameBudget,
@@ -273,7 +266,6 @@ pub fn to_attach_text(
 ) -> serde_json::Result<Frame> {
     let lean = match msg {
         ServerMsg::Snapshot { .. } => ATTACH_SNAPSHOT_BYTES,
-        ServerMsg::SnapshotHead { .. } => SNAPSHOT_HEAD_BYTES,
         _ => usize::MAX,
     };
     frame_text(msg, budget, lean, images)
@@ -588,193 +580,120 @@ fn is_base64_payload(s: &str) -> bool {
 /// that, by leaving out what the transcript holds anyway:
 ///
 /// 1. the payload of finished tool calls;
-/// 2. the older steps of sub-agents, calls and text alike: nearly all of a turn
-///    that works through them, drawn inside their launch's card, and a thread
-///    of their own on disk;
-/// 3. the older finished calls of the agent itself.
+/// 2. the older finished calls themselves, sub-agents' before the agent's own:
+///    nearly all of a turn that works through them, and drawn inside their
+///    launch's card.
 ///
-/// The agent's own text, its plans, and every call still pending or running
-/// stay, whatever they weigh. So does a call something else hangs on: a
-/// sub-agent's launch, one an approval, a running background task or a card
-/// names ([`calls_in_use`]).
+/// Every text stays, and so does every call that still runs, that holds a plan
+/// or that something else hangs on ([`calls_in_use`]).
 ///
-/// A step goes with its place in the reply, so no client meets a reference to a
-/// call it was not sent. What it stood between must not run together, though,
-/// or come apart: each stretch between two blocks of the agent's own text keeps
-/// its last call, and one that held only sub-agents' steps keeps a blank
-/// sub-agent block, which is how the client knows that the text around it is
-/// one run a sub-agent talked into.
+/// A call goes with its place in the reply, so no client meets a reference to
+/// one it was not sent.
 fn thin_snapshot(snapshot: &mut Value, over: usize, report: &mut Shrink) {
     let order = arrival_order(snapshot);
-    let mut over = trim_finished_tool_payloads(snapshot, &order, over, report);
-    if over == 0 {
+    let over = trim_finished_tool_payloads(snapshot, &order, over, report);
+    let left_out = older_calls(snapshot, over);
+    if left_out.is_empty() {
         return;
     }
-    let in_use = calls_in_use(snapshot);
-    let Some(mut calls) = take_array(snapshot.get_mut("active_tool_calls")) else {
-        return;
-    };
-    let live = snapshot.get_mut("live_message");
-    let Some(mut content) = take_array(live.and_then(|live| live.get_mut("content"))) else {
-        snapshot["active_tool_calls"] = Value::Array(calls);
-        return;
-    };
-
-    let places = places(&content, &calls);
-    let removable = |call: usize| {
-        let call = &calls[call];
-        is_finished(call)
-            && !call_id(call).is_some_and(|id| in_use.contains(id))
-            && !is_marker(call)
-    };
-    // The last call of the agent's own in each stretch between its texts.
-    let mut last_own_call: HashMap<usize, usize> = HashMap::new();
-    for (at, place) in places.iter().enumerate() {
-        if let Step::Own(_) = place.step {
-            last_own_call.insert(place.stretch, at);
-        }
+    report.calls = left_out.len();
+    if let Some(calls) = snapshot["active_tool_calls"].as_array_mut() {
+        calls.retain(|call| !call_id(call).is_some_and(|id| left_out.contains_key(id)));
     }
-    let mut needs_stand_in: HashSet<usize> = places
-        .iter()
-        .map(|place| place.stretch)
-        .filter(|stretch| !last_own_call.contains_key(stretch))
-        .collect();
-    let mut left_out = vec![false; content.len()];
-    let mut dropped_calls = vec![false; calls.len()];
-    for sub_agents in [true, false] {
-        for (at, place) in places.iter().enumerate() {
-            if over == 0 {
-                break;
-            }
-            let call = match place.step {
-                Step::SubAgent(call) if sub_agents && call.is_none_or(removable) => call,
-                Step::Own(call)
-                    if !sub_agents
-                        && removable(call)
-                        && last_own_call.get(&place.stretch) != Some(&at) =>
-                {
-                    Some(call)
-                }
-                _ => continue,
-            };
-            left_out[at] = true;
-            let mut saved = size(&content[at]) + 1;
-            if let Some(call) = call {
-                dropped_calls[call] = true;
-                saved += size(&calls[call]) + 1;
-            }
-            if needs_stand_in.remove(&place.stretch) {
-                saved = saved.saturating_sub(STAND_IN_BYTES);
-            }
-            over = over.saturating_sub(saved);
-            report.steps += 1;
-        }
-    }
-
-    // A stretch whose steps were all sub-agents' keeps a blank one of theirs.
-    let mut stand_in: HashMap<usize, Option<usize>> = HashMap::new();
-    for (at, place) in places.iter().enumerate() {
-        match place.step {
-            Step::Text => {}
-            _ if !left_out[at] => {
-                stand_in.insert(place.stretch, None);
-            }
-            _ => {
-                stand_in
-                    .entry(place.stretch)
-                    .and_modify(|kept| *kept = kept.map(|_| at))
-                    .or_insert(Some(at));
-            }
-        }
-    }
-    for at in stand_in.into_values().flatten() {
-        let parent = parent_of(&content[at], &calls, &places[at]).map(str::to_owned);
-        content[at] = json!({"kind": "text", "text": "", "parent_tool_use_id": parent});
-        left_out[at] = false;
-    }
-
-    // Where a message the user sent sits is counted in blocks before it.
-    let mut kept_before = Vec::with_capacity(content.len() + 1);
-    let mut kept = 0u64;
-    for out in &left_out {
-        kept_before.push(kept);
-        kept += u64::from(!out);
-    }
-    kept_before.push(kept);
-    let mut left_out = left_out.into_iter();
-    content.retain(|_| !left_out.next().unwrap_or(false));
-    let mut dropped_calls = dropped_calls.into_iter();
-    calls.retain(|_| !dropped_calls.next().unwrap_or(false));
-    snapshot["active_tool_calls"] = Value::Array(calls);
     let live = &mut snapshot["live_message"];
-    live["content"] = Value::Array(content);
-    for steer in live
-        .get_mut("steers")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        let after = steer.get("after").and_then(Value::as_u64);
-        if let Some(kept) = after.and_then(|after| kept_before.get(after as usize)) {
+    // Where a message the user sent sits is counted in blocks before it.
+    let mut kept_before = vec![0u64];
+    if let Some(content) = live["content"].as_array_mut() {
+        // Sub-agents whose last call before here went.
+        let mut broken_off: HashSet<&str> = HashSet::new();
+        content.retain_mut(|block| {
+            let gone = block_call_id(block).and_then(|id| left_out.get(id));
+            if let Some(Some(parent)) = gone {
+                broken_off.insert(parent);
+            } else if block["parent_tool_use_id"]
+                .as_str()
+                .is_some_and(|parent| broken_off.remove(parent))
+            {
+                // The client joins what one sub-agent says between two calls.
+                if let Some(text) = block["text"].as_str() {
+                    block["text"] = Value::String(format!("\n\n{text}"));
+                }
+            }
+            kept_before.push(kept_before[kept_before.len() - 1] + u64::from(gone.is_none()));
+            gone.is_none()
+        });
+    }
+    let steers = live.get_mut("steers").and_then(Value::as_array_mut);
+    for steer in steers.into_iter().flatten() {
+        let after = steer["after"].as_u64().unwrap_or(u64::MAX) as usize;
+        if let Some(kept) = kept_before.get(after) {
             steer["after"] = Value::from(*kept);
         }
     }
 }
 
-/// What one block of a running reply is, to [`thin_snapshot`].
-#[derive(Debug, Clone, Copy)]
-enum Step {
-    /// The agent's own text, a plan, anything this does not know.
-    Text,
-    /// A call of the agent's own, by its place in the call table.
-    Own(usize),
-    /// A sub-agent's call, or a sub-agent's text.
-    SubAgent(Option<usize>),
-}
-
-/// A block, and the stretch between two blocks of the agent's own text it is in.
-struct Place {
-    step: Step,
-    stretch: usize,
-}
-
-fn places(content: &[Value], calls: &[Value]) -> Vec<Place> {
-    let by_id: HashMap<&str, usize> = calls
-        .iter()
-        .enumerate()
-        .filter_map(|(at, call)| Some((call_id(call)?, at)))
-        .collect();
-    let mut stretch = 0;
-    content
-        .iter()
-        .map(|block| {
-            let step = match block_call_id(block) {
-                Some(id) => match by_id.get(id) {
-                    // A parent the client was not sent makes the call one of
-                    // the agent's own there too.
-                    Some(&at) if parent_call(&calls[at]).is_some_and(|p| by_id.contains_key(p)) => {
-                        Step::SubAgent(Some(at))
-                    }
-                    Some(&at) => Step::Own(at),
-                    None => Step::Text,
-                },
-                None if block["parent_tool_use_id"].is_string() => Step::SubAgent(None),
-                None => Step::Text,
-            };
-            if let Step::Text = step {
-                stretch += 1;
-            }
-            Place { step, stretch }
-        })
-        .collect()
-}
-
-/// The sub-agent launch a sub-agent's block belongs to.
-fn parent_of<'a>(block: &'a Value, calls: &'a [Value], place: &Place) -> Option<&'a str> {
-    match place.step {
-        Step::SubAgent(Some(call)) => parent_call(&calls[call]),
-        _ => block["parent_tool_use_id"].as_str(),
+/// The calls to leave out of a snapshot to save about `over` bytes, each with
+/// the launch of the sub-agent that made it, if one did.
+///
+/// Of the calls between two texts of the agent's own, the last of its own
+/// stays, or the last of its sub-agents' if it made none: the client starts a
+/// paragraph after the one and goes on in the middle of a word after the other.
+fn older_calls(snapshot: &Value, mut over: usize) -> HashMap<String, Option<String>> {
+    struct Step<'a> {
+        id: &'a str,
+        block: &'a Value,
+        call: &'a Value,
+        parent: Option<&'a str>,
+        stretch: usize,
     }
+    let calls: HashMap<&str, &Value> = array(&snapshot["active_tool_calls"])
+        .iter()
+        .filter_map(|call| Some((call_id(call)?, call)))
+        .collect();
+    let mut steps = Vec::new();
+    let mut stretch = 0;
+    for block in array(&snapshot["live_message"]["content"]) {
+        if let Some((&id, &call)) = block_call_id(block).and_then(|id| calls.get_key_value(id)) {
+            // With a parent it was not sent, the client takes a call for the
+            // agent's own.
+            let parent = parent_call(call).filter(|parent| calls.contains_key(parent));
+            steps.push(Step {
+                id,
+                block,
+                call,
+                parent,
+                stretch,
+            });
+        } else if !block["parent_tool_use_id"].is_string() {
+            stretch += 1;
+        }
+    }
+    let mut stays: HashMap<usize, &str> = HashMap::new();
+    for own in [false, true] {
+        for step in steps.iter().filter(|step| step.parent.is_none() == own) {
+            stays.insert(step.stretch, step.id);
+        }
+    }
+
+    let in_use = calls_in_use(snapshot);
+    let mut left_out = HashMap::new();
+    for own in [false, true] {
+        for step in steps.iter().filter(|step| step.parent.is_none() == own) {
+            if over == 0 {
+                return left_out;
+            }
+            if is_finished(step.call)
+                && !is_marker(step.call)
+                && !holds_plan(step.call)
+                && !in_use.contains(step.id)
+                && stays[&step.stretch] != step.id
+            {
+                over = over.saturating_sub(size(step.call) + size(step.block) + 2);
+                left_out.insert(step.id.to_owned(), step.parent.map(str::to_owned));
+            }
+        }
+    }
+    left_out
 }
 
 /// The call that launched the sub-agent this call was made by, as each agent's
@@ -796,6 +715,13 @@ fn is_marker(call: &Value) -> bool {
     call["meta"]
         .as_object()
         .is_some_and(|meta| MARKER_META_KEYS.iter().any(|key| meta.contains_key(*key)))
+}
+
+/// Whether this call is how the agent wrote down its plan: the document it
+/// proposed, or a checklist. Some agents send it no other way.
+fn holds_plan(call: &Value) -> bool {
+    let input = &call["input"];
+    input["plan"].is_string() || input["todos"].is_array() || input["steps"].is_array()
 }
 
 /// Ids of the calls something in the snapshot hangs on: the launch of every
@@ -867,7 +793,7 @@ fn trim_finished_tool_payloads(
             break;
         }
         let call = &mut calls[at];
-        if !is_finished(call) {
+        if !is_finished(call) || holds_plan(call) {
             continue;
         }
         let mut saved = 0;
@@ -902,10 +828,6 @@ fn block_call_id(block: &Value) -> Option<&str> {
 
 fn array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
-}
-
-fn take_array(value: Option<&mut Value>) -> Option<Vec<Value>> {
-    value.and_then(Value::as_array_mut).map(std::mem::take)
 }
 
 // ── text ────────────────────────────────────────────────────────────────────
@@ -1286,7 +1208,7 @@ mod tests {
         assert!(f.text.len() <= LEGACY_IOS_FRAME_BYTES);
         let shrunk = f.shrunk.unwrap();
         assert!((10..20).contains(&shrunk.tool_payloads), "{shrunk:?}");
-        assert_eq!(shrunk.steps, 0, "every call is still there");
+        assert_eq!(shrunk.calls, 0, "every call is still there");
         assert_eq!(shrunk.fields, 0, "no text needed cutting");
         let sent: Value = serde_json::from_str(&f.text).unwrap();
         assert_eq!(
@@ -1341,12 +1263,13 @@ mod tests {
         })
     }
 
-    /// Sub-agents' older steps go first, with their place in the reply, and
+    /// Sub-agents' older calls go first, with their place in the reply, and
     /// only as many as it takes. What the client reads off what is left stays
-    /// right: a text a sub-agent talked into is still one run, and a message
-    /// the user sent still follows the block it followed.
+    /// right: a text a sub-agent worked through is still one run, what the
+    /// sub-agent said is still in paragraphs, and a message the user sent still
+    /// follows the block it followed.
     #[test]
-    fn a_snapshot_leaves_out_sub_agents_older_steps() {
+    fn a_snapshot_leaves_out_sub_agents_older_calls() {
         let mut calls = vec![step("launch", "completed", None)];
         let mut content = vec![
             text("I start."),
@@ -1356,14 +1279,20 @@ mod tests {
         for i in 0..150 {
             let id = format!("old-{i:03}");
             calls.push(step(&id, "completed", Some("launch")));
-            content.extend([reference(&id), sub_text("Looking.")]);
+            content.push(reference(&id));
+            if i % 50 == 1 {
+                content.push(sub_text("Looking."));
+            }
         }
         // Still open, however old: one that runs, and one an approval names.
         calls.push(step("runs", "in_progress", Some("launch")));
         calls.push(step("asked", "completed", Some("launch")));
         content.push(text("tence."));
+        // The agent's plan, which nothing else in the snapshot holds.
+        calls.push(step("plan", "completed", None));
+        calls.last_mut().unwrap()["input"] = json!({"plan": "1. Look. ".repeat(100)});
         calls.push(step("own", "completed", None));
-        content.push(reference("own"));
+        content.extend([reference("plan"), reference("own")]);
         content.extend([reference("runs"), reference("asked")]);
         let sent_after = content.len();
         content.push(text("After the message."));
@@ -1394,20 +1323,28 @@ mod tests {
             assert_eq!(called, placed, "{id}: a call and its place go together");
             called
         };
-        assert!(!has("old-000") && !has("old-149"));
+        assert!(!has("old-000") && !has("old-148"));
         assert!(has("launch") && has("own") && has("runs") && has("asked"));
-        assert!(has("new-149"), "the newest steps stay");
+        assert!(has("new-149"), "the newest calls stay");
         assert_eq!(
-            content[..5],
+            content[..8],
             [
                 text("I start."),
                 reference("launch"),
                 text("The first half of a sen"),
-                sub_text(""),
+                sub_text("\n\nLooking."),
+                sub_text("\n\nLooking."),
+                sub_text("\n\nLooking."),
+                reference("old-149"),
                 text("tence."),
             ],
-            "a blank block of the sub-agent holds the two halves together"
+            "one of the sub-agent's calls stays between the two halves"
         );
+        assert!(has("plan"));
+        let plan = array(&sent["snapshot"]["active_tool_calls"])
+            .iter()
+            .find(|call| call["id"] == "plan");
+        assert!(holds_plan(plan.unwrap()));
         let after = sent["snapshot"]["live_message"]["steers"][0]["after"].as_u64();
         assert_eq!(content[after.unwrap() as usize], text("After the message."));
     }

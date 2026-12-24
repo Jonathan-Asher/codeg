@@ -94,11 +94,10 @@ pub enum ServerMsg {
         head: Option<Box<LiveSessionSnapshot>>,
     },
     /// What waits for the user, ahead of the `Snapshot` it belongs to, which
-    /// follows on the same socket and is as of the same `event_seq`: the
-    /// status, an open approval, question or plan approval, the notes
-    /// (`SessionState::to_snapshot_head`). It holds no part of the running
-    /// reply and says so by nothing: a client applies only the fields above
-    /// and does not take `event_seq` as reached.
+    /// follows on the same socket and is as of the same `event_seq`: a
+    /// snapshot with the parts that can be long left empty
+    /// (`SessionState::to_snapshot_head`). A client leaves what it has of those
+    /// alone, and does not take `event_seq` as reached.
     SnapshotHead {
         subscription_id: String,
         connection_id: String,

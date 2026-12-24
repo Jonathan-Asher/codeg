@@ -13120,6 +13120,39 @@ describe("what waits for the user, ahead of a large snapshot", () => {
     expect(conn().pendingPermission).toBeNull()
   })
 
+  // The panel takes what a session that is up can do for the agent's own
+  // answer, and remembers it: Fork and Edit vanished until the snapshot came.
+  it("says what the session can do, and keeps what it leaves out", async () => {
+    const handlers = await attachTab()
+    const commands = [{ name: "review", description: "", input_hint: null }]
+    deliverSnapshot(handlers, {
+      status: "connected",
+      liveMessage: { ...reply, id: "live-0" },
+      availableCommands: commands,
+      supportsFork: true,
+    })
+    deliverHead(handlers, {
+      eventSeq: 90,
+      availableCommands: [],
+      supportsFork: true,
+      forkStrictPoint: true,
+      supportsRewind: true,
+      lastError: "Out of credit",
+      pendingPermission: permission("r1"),
+    })
+    expect(conn()).toMatchObject({
+      status: "prompting",
+      supportsFork: true,
+      forkStrictPoint: true,
+      supportsRewind: true,
+      error: "Out of credit",
+      availableCommands: commands,
+      // The turn is a new one: the reply here was the one before it.
+      liveMessage: null,
+      lastAppliedSeq: 40,
+    })
+  })
+
   it("does not open a session at rest on half its state", async () => {
     const handlers = await attachTab()
     deliverHead(handlers, { status: "connected" })
