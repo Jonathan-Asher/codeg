@@ -2374,4 +2374,210 @@ mod tests {
             "[Fork-3] Topic"
         );
     }
+
+    fn parse_codex_multi_message_rollout() -> crate::models::ConversationDetail {
+        use crate::parsers::{codex::CodexParser, AgentParser};
+        const MEMORY_CITATION: &str = "<oai-mem-citation>\n<citation_entries>\nMEMORY.md:44-44|note=[ssh host]\n</citation_entries>\n<rollout_ids>\n01a1e0a3-02d0-7752-8b73-8894880ea5c3\n</rollout_ids>\n</oai-mem-citation>";
+        let record = |ts: &str, kind: &str, payload: serde_json::Value| {
+            serde_json::json!({"timestamp": ts, "type": kind, "payload": payload})
+        };
+        let mut lines = vec![record(
+            "2026-11-18T12:22:36Z",
+            "session_meta",
+            serde_json::json!({"id": "multi-1", "cwd": "/w", "cli_version": "0.166.0"}),
+        )];
+        let mut clock = 0u32;
+        let mut ts = || {
+            clock += 1;
+            format!("2026-11-18T12:{:02}:{:02}Z", 23 + clock / 60, clock % 60)
+        };
+        let user = |lines: &mut Vec<serde_json::Value>, ts: String, turn: &str, text: &str| {
+            lines.push(record(&ts, "event_msg", serde_json::json!({"type": "task_started", "turn_id": turn})));
+            lines.push(record(&ts, "response_item", serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})));
+            lines.push(record(&ts, "event_msg", serde_json::json!({"type": "item_completed", "turn_id": turn, "item": {"type": "UserMessage", "id": format!("u-{turn}"), "content": [{"type": "text", "text": text, "text_elements": []}]}})));
+        };
+        let agent = |lines: &mut Vec<serde_json::Value>, ts: String, turn: &str, id: &str, phase: &str, text: &str, record_text: &str| {
+            lines.push(record(&ts, "event_msg", serde_json::json!({"type": "item_completed", "turn_id": turn, "item": {"type": "AgentMessage", "id": id, "phase": phase, "content": [{"type": "Text", "text": text}]}})));
+            lines.push(record(&ts, "response_item", serde_json::json!({"type": "message", "role": "assistant", "id": id, "phase": phase, "status": "completed", "content": [{"type": "output_text", "text": record_text}]})));
+        };
+        let steer = |lines: &mut Vec<serde_json::Value>, ts: String, turn: &str, text: &str| {
+            lines.push(record(&ts, "response_item", serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})));
+            lines.push(record(&ts, "event_msg", serde_json::json!({"type": "item_completed", "turn_id": turn, "item": {"type": "UserMessage", "id": format!("u-{turn}-steer"), "client_id": "c0ffee", "content": [{"type": "text", "text": text, "text_elements": []}]}})));
+        };
+        let tool = |lines: &mut Vec<serde_json::Value>, ts: String, call: &str| {
+            lines.push(record(&ts, "response_item", serde_json::json!({"type": "function_call", "name": "shell", "call_id": call, "arguments": "{\"command\":[\"ls\"]}"})));
+            lines.push(record(&ts, "response_item", serde_json::json!({"type": "function_call_output", "call_id": call, "output": "ok"})));
+        };
+        let end = |lines: &mut Vec<serde_json::Value>, ts: String, turn: &str| {
+            lines.push(record(&ts, "event_msg", serde_json::json!({"type": "task_complete", "turn_id": turn})));
+        };
+        let abort = |lines: &mut Vec<serde_json::Value>, ts: String, turn: &str| {
+            lines.push(record(&ts, "event_msg", serde_json::json!({"type": "turn_aborted", "turn_id": turn, "reason": "interrupted"})));
+        };
+
+        user(&mut lines, ts(), "t1", "build the plugin");
+        agent(&mut lines, ts(), "t1", "msg_1", "commentary", "I'll check the docs first.", "I'll check the docs first.");
+        tool(&mut lines, ts(), "c1");
+        agent(&mut lines, ts(), "t1", "msg_2", "commentary", "Checking.", "Checking.");
+        tool(&mut lines, ts(), "c2");
+        agent(&mut lines, ts(), "t1", "msg_3", "final_answer", "Built it.\n\n", &format!("Built it.\n\n{MEMORY_CITATION}"));
+        end(&mut lines, ts(), "t1");
+
+        user(&mut lines, ts(), "t2", "again");
+        agent(&mut lines, ts(), "t2", "msg_4", "commentary", "Checking.", "Checking.");
+        steer(&mut lines, ts(), "t2", "faster please");
+        tool(&mut lines, ts(), "c3");
+        agent(&mut lines, ts(), "t2", "msg_5", "final_answer", "Checking.", "Checking.");
+        end(&mut lines, ts(), "t2");
+
+        user(&mut lines, ts(), "t3", "once more");
+        agent(&mut lines, ts(), "t3", "msg_6", "final_answer", "Checking.", "Checking.");
+        end(&mut lines, ts(), "t3");
+
+        user(&mut lines, ts(), "t4", "look at the logs");
+        agent(&mut lines, ts(), "t4", "msg_7", "commentary", "Looking.", "Looking.");
+        tool(&mut lines, ts(), "c4");
+        abort(&mut lines, ts(), "t4");
+
+        user(&mut lines, ts(), "t5", "and the config");
+        tool(&mut lines, ts(), "c5");
+        abort(&mut lines, ts(), "t5");
+
+        user(&mut lines, ts(), "t6", "never mind");
+        agent(&mut lines, ts(), "t6", "msg_8", "final_answer", "Ok.", "Ok.");
+        end(&mut lines, ts(), "t6");
+
+        let body = lines
+            .iter()
+            .map(|l| serde_json::to_string(l).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions/2026/11/18");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(sessions.join("rollout-2026-11-18T12-22-36-multi-1.jsonl"), body).unwrap();
+        CodexParser::with_base_dir(tmp.path().join("sessions"))
+            .get_conversation("multi-1")
+            .unwrap()
+    }
+
+    fn codex_multi_items() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("msg_1", "I'll check the docs first."),
+            ("msg_2", "Checking."),
+            ("msg_3", "Built it.\n\n"),
+            ("msg_4", "Checking."),
+            ("msg_5", "Checking."),
+            ("msg_6", "Checking."),
+            ("msg_7", "Looking."),
+            ("msg_8", "Ok."),
+        ]
+    }
+
+    fn codex_multi_occurrence(item: &str) -> u32 {
+        let items = codex_multi_items();
+        let at = items.iter().position(|(id, _)| *id == item).expect("an item");
+        items[..=at].iter().filter(|(_, text)| *text == items[at].1).count() as u32
+    }
+
+    fn codex_reply_before<'a>(
+        detail: &'a crate::models::ConversationDetail,
+        text: &str,
+    ) -> &'a MessageTurn {
+        let user = detail
+            .turns
+            .iter()
+            .position(|t| {
+                matches!(t.role, TurnRole::User)
+                    && t.blocks
+                        .iter()
+                        .any(|b| matches!(b, ContentBlock::Text { text: body } if body == text))
+            })
+            .expect("the user message");
+        detail.turns[..user]
+            .iter()
+            .rev()
+            .find(|t| !t.blocks.is_empty())
+            .expect("a turn before it")
+    }
+
+    #[test]
+    fn a_codex_edit_names_the_message_codex_holds() {
+        let detail = parse_codex_multi_message_rollout();
+        let item_text = |item: &str| {
+            codex_multi_items()
+                .into_iter()
+                .find(|(id, _)| *id == item)
+                .map(|(_, text)| text)
+                .expect("an item")
+        };
+        for (edited, item) in [
+            ("again", "msg_3"),
+            ("once more", "msg_5"),
+            ("look at the logs", "msg_6"),
+            ("and the config", "msg_7"),
+        ] {
+            let reply = codex_reply_before(&detail, edited);
+            let point = resolve_fork_point(&detail.turns, &reply.id, AgentType::Codex)
+                .unwrap_or_else(|| panic!("{edited}: no fork point"));
+            assert_eq!(point.message_id, item, "{edited}");
+            assert_eq!(
+                point.message_fingerprint,
+                Some(fingerprint_agent_message(item_text(item))),
+                "{edited}"
+            );
+            assert_eq!(
+                point.message_occurrence,
+                Some(codex_multi_occurrence(item)),
+                "{edited}"
+            );
+        }
+        assert_eq!(codex_multi_occurrence("msg_5"), 3);
+        assert_eq!(codex_multi_occurrence("msg_6"), 4);
+    }
+
+    #[test]
+    fn a_codex_reply_without_a_message_refuses_an_edit() {
+        let detail = parse_codex_multi_message_rollout();
+        let reply = codex_reply_before(&detail, "never mind");
+        for mode in [ForkMode::Edit, ForkMode::EditInPlace] {
+            let err = settle_fork_point(Ok(detail.turns.as_slice()), &reply.id, AgentType::Codex, mode)
+                .expect_err("nothing to name");
+            assert_eq!(err.code(), Some("fork_point_unresolved"));
+            assert!(err.to_string().contains("no message from Codex"), "{err}");
+        }
+        let err = settle_fork_point(
+            Ok(detail.turns.as_slice()),
+            &reply.id,
+            AgentType::Codex,
+            ForkMode::Branch,
+        )
+        .expect_err("not the tail");
+        assert!(
+            err.to_string()
+                .contains("Cannot locate the selected Codex fork point"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_codex_note_steered_into_a_running_turn_refuses_an_edit() {
+        let detail = parse_codex_multi_message_rollout();
+        let settle = |edited: &str| {
+            settle_fork_point(
+                Ok(detail.turns.as_slice()),
+                &codex_reply_before(&detail, edited).id,
+                AgentType::Codex,
+                ForkMode::Edit,
+            )
+        };
+        let err = settle("faster please").expect_err("a steered note");
+        assert_eq!(err.code(), Some("fork_point_unresolved"));
+        assert!(err.to_string().contains("still working"), "{err}");
+        let opened = settle("again").unwrap().expect("a fork point");
+        assert_eq!(opened.message_id, "msg_3");
+        let after = settle("once more").unwrap().expect("a fork point");
+        assert_eq!(after.message_id, "msg_5");
+    }
 }

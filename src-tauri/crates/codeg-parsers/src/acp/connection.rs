@@ -569,7 +569,7 @@ pub const EXIT_CODE_META_KEY: &str = "codeg.exitCode";
 
 /// The facts an OpenCode completion carries only under `rawOutput.metadata`,
 /// lifted onto the call's `_meta` for its card (see [`opencode_metadata_meta`]).
-fn opencode_completion_meta(
+pub fn opencode_completion_meta(
     name: Option<&str>,
     raw_output: &Option<serde_json::Value>,
 ) -> serde_json::Map<String, serde_json::Value> {

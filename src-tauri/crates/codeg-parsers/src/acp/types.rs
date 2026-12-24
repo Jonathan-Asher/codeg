@@ -394,3 +394,27 @@ pub fn prompt_block_from_wire(item: &serde_json::Value) -> Option<PromptInputBlo
     }
 }
 
+
+/// A block of the user's submitted prompt, broadcast via `AcpEvent::UserMessage`
+/// and stored in the live snapshot. Intentionally narrower than
+/// [`PromptInputBlock`]: only what a viewer needs to render the user turn.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UserMessageBlock {
+    Text { text: String },
+    Image { data: String, mime_type: String },
+}
+
+/// Project the wire `PromptInputBlock`s the sender submitted into the lean
+/// [`UserMessageBlock`]s broadcast to viewers.
+pub fn user_blocks_from_prompt(blocks: &[PromptInputBlock]) -> Vec<UserMessageBlock> {
+    blocks
+        .iter()
+        .map(|b| match project_user_prompt_block(b) {
+            UserTurnBlock::Text { text } => UserMessageBlock::Text { text },
+            UserTurnBlock::Image {
+                data, mime_type, ..
+            } => UserMessageBlock::Image { data, mime_type },
+        })
+        .collect()
+}

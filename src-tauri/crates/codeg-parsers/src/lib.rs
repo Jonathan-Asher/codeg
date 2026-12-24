@@ -5,8 +5,6 @@
 //! (`codeg`) and server (`codeg-server`) share one compiled artifact, and edits
 //! in `codeg-lib` never recompile the ~109k LOC parser layer or its unit tests.
 
-#![cfg_attr(debug_assertions, allow(linker_messages))]
-
 pub mod acp;
 pub mod acp_transcript;
 pub mod intern;

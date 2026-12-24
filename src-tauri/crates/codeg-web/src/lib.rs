@@ -6,7 +6,7 @@
 //! framing, or `codeg-server` recompile this crate alone without touching
 //! `codeg-lib`.
 
-#![cfg_attr(debug_assertions, allow(linker_messages))]
+#![cfg_attr(all(test, debug_assertions), allow(linker_messages))]
 
 pub mod browser_bridge;
 pub mod client_keepalive;

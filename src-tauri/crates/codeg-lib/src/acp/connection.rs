@@ -1,7 +1,7 @@
 pub use codeg_parsers::acp::connection::{
     extract_tool_call_images, grok_failed_compaction_meta, json_value_to_text,
-    map_prompt_blocks, opencode_metadata_meta, serialize_tool_call_content,
-    synthesize_edit_input_from_diffs, HUNK_SEPARATOR,
+    map_prompt_blocks, opencode_completion_meta, opencode_metadata_meta,
+    serialize_tool_call_content, synthesize_edit_input_from_diffs, HUNK_SEPARATOR,
 };
 #[allow(unused_imports)]
 use codeg_parsers::acp::connection::{diff_block_payload, normalize_git_patch, patch_header_path, build_new_file_diff};

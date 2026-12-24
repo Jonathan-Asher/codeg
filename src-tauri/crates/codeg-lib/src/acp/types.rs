@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 pub use codeg_parsers::acp::types::{
     attachment_display_name, attachment_marker, attachment_names_from_prompt,
-    project_user_prompt_block, prompt_block_from_wire, PromptInputBlock, ToolCallImageInfo,
-    UserTurnBlock,
+    project_user_prompt_block, prompt_block_from_wire, user_blocks_from_prompt,
+    PromptInputBlock, ToolCallImageInfo, UserMessageBlock, UserTurnBlock,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1235,41 +1235,6 @@ pub enum ConfigStaleKind {
     AgentConfig,
     /// A model provider row this agent is bound to (url / key / model) changed.
     ModelProvider,
-}
-
-/// A block of the user's submitted prompt, broadcast via [`AcpEvent::UserMessage`]
-/// and stored in the live snapshot. Intentionally narrower than
-/// [`PromptInputBlock`]: only what a viewer needs to render the user turn.
-/// Non-image `Resource` / `ResourceLink` prompt blocks are folded into `Text`
-/// markdown links by [`project_user_prompt_block`]; an image-mime embedded
-/// `Resource` (how an `image:false` / `embedded_context:true` agent carries a
-/// pasted image — and still how a format the agent cannot decode travels) is
-/// promoted to `Image` so the viewer renders a thumbnail, not a link.
-// `Eq` because `FeedbackItem` carries these and derives it; every field is a
-// `String`, so the bound costs nothing.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum UserMessageBlock {
-    Text { text: String },
-    Image { data: String, mime_type: String },
-}
-
-
-/// Project the wire `PromptInputBlock`s the sender submitted into the lean
-/// [`UserMessageBlock`]s broadcast to viewers.
-///
-/// A thin adapter over [`project_user_prompt_block`] — it only drops the image
-/// `uri`, which this carrier has nowhere to put (see [`UserTurnBlock`]).
-pub fn user_blocks_from_prompt(blocks: &[PromptInputBlock]) -> Vec<UserMessageBlock> {
-    blocks
-        .iter()
-        .map(|b| match project_user_prompt_block(b) {
-            UserTurnBlock::Text { text } => UserMessageBlock::Text { text },
-            UserTurnBlock::Image {
-                data, mime_type, ..
-            } => UserMessageBlock::Image { data, mime_type },
-        })
-        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
