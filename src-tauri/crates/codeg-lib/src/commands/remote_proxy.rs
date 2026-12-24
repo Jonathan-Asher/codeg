@@ -4843,6 +4843,11 @@ mod tests {
         let server = tokio::spawn(async move {
             let socket =
                 serve_slow_frame(listener, padded_frame(6 * 1024 * 1024), 1024 * 1024).await;
+            // Loopback runs on real time: with nothing else due, a paused clock
+            // would leap seconds ahead of the last bytes being read.
+            tokio::time::resume();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::pause();
             stopped_tx.send(Instant::now()).unwrap();
             std::future::pending::<()>().await;
             drop(socket);
