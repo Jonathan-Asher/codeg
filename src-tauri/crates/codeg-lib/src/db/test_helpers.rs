@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
 
 use crate::db::error::DbError;
@@ -39,7 +39,42 @@ pub async fn fresh_disk_db(dir: &Path) -> AppDatabase {
     AppDatabase { conn }
 }
 
-pub async fn fresh_in_memory_db() -> AppDatabase {
+/// The fully migrated schema, built once per test process.
+///
+/// Running every migration takes seconds of CPU in a debug build, and about a
+/// thousand tests each want a database of their own. Copying the finished pages
+/// gives each test the same private database for a few milliseconds.
+static MIGRATED: tokio::sync::OnceCell<std::sync::Mutex<rusqlite::Connection>> =
+    tokio::sync::OnceCell::const_new();
+
+/// Copy every page of `src` over `dst`.
+fn copy_database(src: &rusqlite::Connection, dst: &mut rusqlite::Connection) {
+    let backup = rusqlite::backup::Backup::new(src, dst).expect("start database copy");
+    let step = backup.step(-1).expect("copy database");
+    assert_eq!(step, rusqlite::backup::StepResult::Done, "copy database");
+}
+
+/// Run `f` on the one connection behind an in-memory `conn`, as rusqlite sees
+/// it. Both crates link the same SQLite (see `rusqlite` in Cargo.toml), so the
+/// handle can be shared while the pool's connection is held.
+async fn with_raw_connection<R>(
+    conn: &DatabaseConnection,
+    f: impl FnOnce(&mut rusqlite::Connection) -> R,
+) -> R {
+    let mut pooled = conn
+        .get_sqlite_connection_pool()
+        .acquire()
+        .await
+        .expect("acquire in-memory connection");
+    let mut handle = pooled.lock_handle().await.expect("lock sqlite handle");
+    // SAFETY: the handle stays locked, and so valid and unused by the pool, for
+    // as long as `raw` lives; `from_handle` does not take ownership of it.
+    let mut raw = unsafe { rusqlite::Connection::from_handle(handle.as_raw_handle().as_ptr()) }
+        .expect("wrap sqlite handle");
+    f(&mut raw)
+}
+
+async fn open_in_memory() -> DatabaseConnection {
     let conn = Database::connect("sqlite::memory:")
         .await
         .expect("open in-memory sqlite");
@@ -50,10 +85,29 @@ pub async fn fresh_in_memory_db() -> AppDatabase {
     ))
     .await
     .expect("foreign_keys pragma");
-    Migrator::up(&conn, None)
-        .await
-        .map_err(|e| DbError::Migration(e.to_string()))
-        .expect("run migrations");
+    conn
+}
+
+pub async fn fresh_in_memory_db() -> AppDatabase {
+    let migrated = MIGRATED
+        .get_or_init(|| async {
+            let conn = open_in_memory().await;
+            Migrator::up(&conn, None)
+                .await
+                .map_err(|e| DbError::Migration(e.to_string()))
+                .expect("run migrations");
+            let mut template =
+                rusqlite::Connection::open_in_memory().expect("open template database");
+            with_raw_connection(&conn, |raw| copy_database(raw, &mut template)).await;
+            std::sync::Mutex::new(template)
+        })
+        .await;
+    let conn = open_in_memory().await;
+    with_raw_connection(&conn, |raw| {
+        let template = migrated.lock().unwrap_or_else(|e| e.into_inner());
+        copy_database(&template, raw);
+    })
+    .await;
     AppDatabase { conn }
 }
 
@@ -69,4 +123,47 @@ pub async fn seed_conversation(db: &AppDatabase, folder_id: i32, agent_type: Age
         .await
         .expect("seed conversation")
         .id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn dump(conn: &DatabaseConnection, sql: &str) -> Vec<String> {
+        conn.query_all(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
+            .await
+            .expect("query")
+            .iter()
+            .map(|row| row.try_get_by_index::<String>(0).expect("text column"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_copied_database_has_the_schema_the_migrations_make() {
+        let migrated = open_in_memory().await;
+        Migrator::up(&migrated, None).await.expect("run migrations");
+        let copied = fresh_in_memory_db().await.conn;
+        for sql in [
+            "SELECT type || ' ' || name || ' ' || COALESCE(sql, '') FROM sqlite_master ORDER BY 1",
+            "SELECT version FROM seaql_migrations ORDER BY 1",
+        ] {
+            let expected = dump(&migrated, sql).await;
+            assert!(!expected.is_empty());
+            assert_eq!(dump(&copied, sql).await, expected);
+        }
+        assert_eq!(
+            dump(&copied, "SELECT CAST(foreign_keys AS TEXT) FROM pragma_foreign_keys").await,
+            ["1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn copied_databases_do_not_share_rows() {
+        let (one, two) = (fresh_in_memory_db().await, fresh_in_memory_db().await);
+        seed_folder(&one, "/only/in/one").await;
+        let count = "SELECT CAST(COUNT(*) AS TEXT) FROM folder WHERE path = '/only/in/one'";
+        assert_eq!(dump(&one.conn, count).await, ["1"]);
+        assert_eq!(dump(&two.conn, count).await, ["0"]);
+        assert_eq!(dump(&fresh_in_memory_db().await.conn, count).await, ["0"]);
+    }
 }
