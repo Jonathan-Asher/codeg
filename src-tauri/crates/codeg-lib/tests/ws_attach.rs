@@ -544,7 +544,7 @@ async fn attach(
     }
 }
 
-fn blocks_of<'a>(snapshot: &'a Value, own_text: bool) -> Vec<&'a Value> {
+fn blocks_of(snapshot: &Value, own_text: bool) -> Vec<&Value> {
     snapshot["live_message"]["content"]
         .as_array()
         .unwrap()
