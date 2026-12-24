@@ -80,11 +80,13 @@ async fn migrated_template() -> &'static std::sync::Mutex<rusqlite::Connection> 
 
 /// On-disk SQLite DB mirroring `init_database` essentials. Backup tests need a
 /// real file because `VACUUM INTO` against a `sqlite::memory:` pool routes the
-/// snapshot to a separate, empty connection.
+/// snapshot to a separate, empty connection. When `source.db` already exists in
+/// `dir` (e.g. a restart test reopening the same file), its existing rows are
+/// preserved instead of overwritten.
 pub async fn fresh_disk_db(dir: &Path) -> AppDatabase {
-    let migrated = migrated_template().await;
     let path = dir.join("source.db");
-    {
+    if !path.exists() {
+        let migrated = migrated_template().await;
         let mut disk = rusqlite::Connection::open(&path).expect("open disk template target");
         let template = migrated.lock().unwrap_or_else(|e| e.into_inner());
         copy_database(&template, &mut disk);
@@ -190,6 +192,18 @@ mod tests {
         );
         assert_eq!(
             dump(&disk.conn, "SELECT CAST(foreign_keys AS TEXT) FROM pragma_foreign_keys").await,
+            ["1"]
+        );
+        // Reopening the same directory must preserve existing rows (restart tests).
+        seed_folder(&disk, "/persisted/across/reopen").await;
+        drop(disk);
+        let reopened = fresh_disk_db(dir.path()).await;
+        assert_eq!(
+            dump(
+                &reopened.conn,
+                "SELECT CAST(COUNT(*) AS TEXT) FROM folder WHERE path = '/persisted/across/reopen'"
+            )
+            .await,
             ["1"]
         );
     }

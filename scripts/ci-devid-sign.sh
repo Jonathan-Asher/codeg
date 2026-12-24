@@ -163,7 +163,13 @@ done <<< "$machos"
 
 # Updater archive: same layout as tauri's (entries under codeg.app/), and
 # no AppleDouble or xattr entries, which would land inside the bundle on
-# extraction and break its seal.
+# extraction and break its seal. Local direct-install builds can set
+# CODEG_SIGN_SKIP_TAR=1 to skip packing and re-unpacking the 116 MB archive.
+if [ "${CODEG_SIGN_SKIP_TAR:-0}" = 1 ]; then
+  echo "Developer ID signed: $APP (archive skipped: CODEG_SIGN_SKIP_TAR=1)"
+  exit 0
+fi
+
 TARGZ="$MACOS_DIR/codeg.app.tar.gz"
 rm -f "$TARGZ" "$TARGZ.sig"
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags \
