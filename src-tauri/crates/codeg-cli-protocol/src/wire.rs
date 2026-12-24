@@ -815,7 +815,7 @@ mod tests {
                 launch: Launch::default(),
                 pending: None,
                 conversation_id: Some(4),
-                link: Some(session_link(4)),
+                link: Some("codeg://session/4".into()),
                 agent: None,
                 assistant: None,
                 target_index: None,
