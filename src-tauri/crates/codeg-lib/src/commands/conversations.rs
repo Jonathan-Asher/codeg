@@ -1633,7 +1633,7 @@ impl<'a> DelegationIndex<'a> {
 /// A folder conversation's row and its parsed transcript, before any turn is
 /// copied out: [`get_folder_conversation_core`] materializes all of it, the
 /// windowed paths only the turns they return.
-pub(crate) struct LoadedFolderConversation {
+pub struct LoadedFolderConversation {
     /// The row, patched the way the detail reports it (followed external id,
     /// turn count, transcript model).
     summary: DbConversationSummary,

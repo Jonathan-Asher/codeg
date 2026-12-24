@@ -269,7 +269,7 @@ pub(crate) fn valid_image_url(url: &str) -> bool {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct ImageQuery {
+pub struct ImageQuery {
     cap: String,
 }
 
