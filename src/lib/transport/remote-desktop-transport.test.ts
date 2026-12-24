@@ -157,6 +157,7 @@ describe("remote desktop event recovery", () => {
       subscription_id: sub.subscriptionId,
       connection_id: "session-1",
       since_seq: 10,
+      head_first: true,
     })
     const missed = { seq: 11, event: { content: "during the drop" } }
     emit({
@@ -177,6 +178,34 @@ describe("remote desktop event recovery", () => {
     ready()
     expect(latestSentFrame().since_seq).toBe(12)
     expect(resync).toHaveBeenCalledTimes(2)
+  })
+
+  it("hands over what waits for the user before the snapshot, and asks for the snapshot again if the socket drops between the two", async () => {
+    const t = transport()
+    const h = { ...handlers(), onSnapshotHead: vi.fn() }
+    const sub = t.eventStream().attach("session-1", {}, h)
+    await flush()
+    ready()
+    expect(latestSentFrame()).toMatchObject({ head_first: true })
+    const head = { pending_permission: { request_id: "r1" } }
+    const headFrame = {
+      type: "snapshot_head",
+      subscription_id: sub.subscriptionId,
+      connection_id: "session-1",
+      snapshot: head,
+      event_seq: 40,
+    }
+    emit(headFrame)
+    expect(h.onSnapshotHead).toHaveBeenCalledWith(head)
+    expect(h.onSnapshot).not.toHaveBeenCalled()
+
+    drop()
+    ready()
+    expect(latestSentFrame().since_seq).toBeUndefined()
+    emit(headFrame)
+    const snapshot = { live_message: { content: "the whole turn" } }
+    emit({ ...headFrame, type: "snapshot", snapshot })
+    expect(h.onSnapshot).toHaveBeenCalledWith(snapshot, 40)
   })
 
   it("ignores duplicate ready signals within the same connection", async () => {

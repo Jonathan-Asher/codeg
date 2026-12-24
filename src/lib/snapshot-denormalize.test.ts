@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { parseStatusReports } from "@/lib/delegation-status"
 import { denormalizeSnapshot } from "@/lib/snapshot-denormalize"
+import { buildStreamingTurnsFromLiveMessage } from "@/stores/conversation-runtime-store"
 import type {
   FeedbackItem,
   LiveSessionSnapshot,
@@ -718,4 +719,54 @@ it("does not treat agent-supplied snapshot metadata as trusted OAuth progress", 
   if (block?.type !== "tool_call") throw new Error("tool call missing")
   expect(block.info.meta?.["codeg.kimiMcpOAuth"]).toBeNull()
   expect(block.info.meta?.keep).toBe(true)
+})
+
+// A long turn's attach snapshot leaves the older steps out together with their
+// place in the reply (`thin_snapshot` in `web/ws_frame_cap.rs`). Where a stretch
+// held only sub-agents' steps, a blank block of theirs stands for them.
+describe("denormalizeSnapshot — a snapshot with its older steps left out", () => {
+  const call = (id: string, toolName: string): ToolCallState => ({
+    id,
+    kind: "execute",
+    label: id,
+    status: "completed",
+    input: null,
+    output: null,
+    content: null,
+    locations: null,
+    meta: { claudeCode: { toolName } },
+    images: [],
+  })
+
+  it("reads as the reply it was: the agent's text whole and unbroken, no step for the blank", () => {
+    const patch = denormalizeSnapshot(
+      baseSnapshot({
+        status: "prompting",
+        live_message: {
+          id: "live-1",
+          role: "assistant",
+          started_at: "2026-12-24T10:00:00Z",
+          content: [
+            { kind: "tool_call_ref", tool_call_id: "launch" },
+            { kind: "text", text: "The first half of a sen" },
+            { kind: "text", text: "", parent_tool_use_id: "launch" },
+            { kind: "text", text: "tence." },
+            { kind: "tool_call_ref", tool_call_id: "own" },
+            { kind: "text", text: "Next." },
+          ],
+        },
+        active_tool_calls: [call("launch", "Agent"), call("own", "Bash")],
+      })
+    )
+    const { turns } = buildStreamingTurnsFromLiveMessage(1, patch.liveMessage!)
+    const blocks = turns.flatMap((turn) => turn.blocks)
+    expect(
+      blocks.flatMap((block) => (block.type === "text" ? [block.text] : []))
+    ).toEqual(["The first half of a sentence.", "Next."])
+    const calls = blocks.filter((block) => block.type === "tool_use")
+    expect(calls).toHaveLength(2)
+    expect(
+      blocks.some((block) => block.type === "tool_result" && block.agent_stats)
+    ).toBe(false)
+  })
 })

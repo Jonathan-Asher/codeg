@@ -49,6 +49,7 @@ type WsFrame = unknown
 
 const ATTACH_FRAME_TYPES = new Set([
   "snapshot",
+  "snapshot_head",
   "replay",
   "event",
   "detached",

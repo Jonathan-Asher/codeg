@@ -26,15 +26,22 @@
 //!    and a `data_ref` field names the path that serves the real one. An image
 //!    is never emptied: half an image decodes to nothing, and an empty one is
 //!    a failed image on every client.
-//! 2. **Finished tool payloads of a snapshot.** A snapshot's completed and
-//!    failed tool calls lose `input` / `output` / `content` / `locations`, the
-//!    same trim the snapshot itself applies past its own budget. Those results
-//!    are durable in the transcript; the live reply's text is not touched.
+//! 2. **What a snapshot repeats of the transcript,** oldest first
+//!    ([`thin_snapshot`]): the payload of finished tool calls (`input` /
+//!    `output` / `content` / `locations`), then the older steps of sub-agents,
+//!    then the older finished calls of the agent itself, each with its place
+//!    in the reply. The agent's own text is not touched, nor is anything that
+//!    still runs.
 //! 3. **Tool payload text, then any text,** cut to one water-filled length, the
 //!    largest that brings the frame under budget, so one huge output gives up
 //!    its tail while every ordinary string goes through whole. A string that
 //!    holds JSON is cut inside, string by string, and written back as valid
-//!    JSON. Cut text ends with a marker.
+//!    JSON. Cut text ends with a marker. What the user is asked to decide on
+//!    is cut last, once nothing else is left to give.
+//!
+//! An attach snapshot goes through the first two steps well before it reaches
+//! its client's limit, past [`ATTACH_SNAPSHOT_BYTES`]: the limit is what a
+//! client can take, not what a slow line carries in time.
 //!
 //! Every frame that was shrunk says so at the top level (`"frame_cut": true`),
 //! so a client that knows the field reloads the conversation over HTTP — which
@@ -48,15 +55,40 @@
 //! held to [`HTTP_SNAPSHOT_BYTES`] by the first two steps alone, whoever asks
 //! (see [`to_snapshot_text`]).
 
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::live_images::LiveImageStore;
+use super::ws_attach::ServerMsg;
 use crate::presence::IOS_CLIENT_PROTOCOL;
 
 /// Subprotocol prefix a client offers to state the largest text frame it
 /// accepts, e.g. `codeg-max-frame.67108864`.
 pub const MAX_FRAME_PROTOCOL_PREFIX: &str = "codeg-max-frame.";
+
+/// Subprotocol a client offers when it takes frames compressed: one over
+/// [`DEFLATE_ABOVE`] then comes as a binary message holding the zlib stream of
+/// the same JSON text ([`deflate`]). Nothing here speaks the WebSocket's own
+/// `permessage-deflate`.
+pub const DEFLATE_PROTOCOL: &str = "codeg-deflate";
+
+/// Frames up to this size are sent as they are: compressing them saves nothing
+/// a line would notice.
+pub const DEFLATE_ABOVE: usize = 4 * 1024;
+
+/// What an attach snapshot may weigh before it gives up what the transcript
+/// holds anyway, for a client with a frame limit. Ten seconds of a 100 KB/s
+/// line; a turn open for a day came to 5.4 MB, and nothing else got through its
+/// socket for the minute that took.
+pub const ATTACH_SNAPSHOT_BYTES: usize = 1024 * 1024;
+
+/// The same for the head that goes before a large snapshot
+/// (`ServerMsg::SnapshotHead`), where only images are left to move out. A
+/// snapshot that is no larger needs no head.
+pub const SNAPSHOT_HEAD_BYTES: usize = 64 * 1024;
 
 /// The default message limit of `URLSessionWebSocketTask`.
 pub const IOS_DEFAULT_MESSAGE_LIMIT: usize = 1024 * 1024;
@@ -112,6 +144,36 @@ const TOOL_PAYLOAD_KEYS: &[&str] = &[
     "input_preview",
     "locations",
 ];
+
+/// Snapshot fields that hold what the user is asked to decide on.
+const ASK_KEYS: &[&str] = &[
+    "pending_permission",
+    "pending_question",
+    "pending_plan_approval",
+];
+
+/// The events that raise the same.
+const ASK_EVENTS: &[&str] = &[
+    "permission_request",
+    "question_request",
+    "plan_approval_request",
+];
+
+/// `meta` keys of the calls that are no ordinary step: a delegation to another
+/// agent, a Pi run or background job, and the calls that stand for a divider or
+/// a note in the thread.
+const MARKER_META_KEYS: &[&str] = &[
+    "codeg.delegation",
+    "codeg.subagentRun",
+    "codeg.backgroundJob",
+    "codeg.agentWake",
+    "codeg.systemNote",
+    "codeg.compactionSummary",
+];
+
+/// Room for the blank sub-agent block that takes the place of a stretch of
+/// sub-agents' steps (see [`thin_snapshot`]).
+const STAND_IN_BYTES: usize = 128;
 
 /// The largest text frame one client accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +237,8 @@ pub struct Shrink {
     pub images: usize,
     /// Finished tool calls whose payload a snapshot left out.
     pub tool_payloads: usize,
+    /// Older steps (calls, and sub-agents' text) a snapshot left out whole.
+    pub steps: usize,
     /// Strings cut.
     pub fields: usize,
     /// Still too large for the client: replaced by a `frame_dropped` event.
@@ -195,11 +259,38 @@ pub fn to_frame_text<T: Serialize>(
     budget: FrameBudget,
     images: &LiveImageStore,
 ) -> serde_json::Result<Frame> {
+    frame_text(msg, budget, usize::MAX, images)
+}
+
+/// [`to_frame_text`] for an attach-protocol message: a snapshot is thinned past
+/// [`ATTACH_SNAPSHOT_BYTES`] and its head past [`SNAPSHOT_HEAD_BYTES`], by the
+/// steps that lose nothing the transcript does not hold. Text is still cut only
+/// where the client's own budget requires it.
+pub fn to_attach_text(
+    msg: &ServerMsg,
+    budget: FrameBudget,
+    images: &LiveImageStore,
+) -> serde_json::Result<Frame> {
+    let lean = match msg {
+        ServerMsg::Snapshot { .. } => ATTACH_SNAPSHOT_BYTES,
+        ServerMsg::SnapshotHead { .. } => SNAPSHOT_HEAD_BYTES,
+        _ => usize::MAX,
+    };
+    frame_text(msg, budget, lean, images)
+}
+
+/// `lean` is where the lossless steps begin, the budget where text is cut.
+fn frame_text<T: Serialize>(
+    msg: &T,
+    budget: FrameBudget,
+    lean: usize,
+    images: &LiveImageStore,
+) -> serde_json::Result<Frame> {
     let text = serde_json::to_string(msg)?;
     let Some(cap) = budget.limit() else {
         return Ok(Frame { text, shrunk: None });
     };
-    if text.len() <= cap {
+    if text.len() <= cap.min(lean) {
         return Ok(Frame { text, shrunk: None });
     }
     let original_bytes = text.len();
@@ -207,7 +298,7 @@ pub fn to_frame_text<T: Serialize>(
     let mut value = serde_json::to_value(msg)?;
     // Leave room for the `frame_cut` flag added below.
     let target = cap.saturating_sub(FRAME_CUT_KEY.len() + 8);
-    let mut shrink = shrink(&mut value, original_bytes, target, images);
+    let mut shrink = shrink(&mut value, original_bytes, lean.min(target), target, images);
     if let Value::Object(map) = &mut value {
         map.insert(FRAME_CUT_KEY.to_string(), Value::Bool(true));
     }
@@ -253,9 +344,9 @@ pub fn to_snapshot_text<T: Serialize>(
             shrink.images += move_images(part, images);
         }
     }
-    if size(&value) > cap {
-        shrink.tool_payloads = trim_finished_tool_payloads(&mut value);
-    }
+    let over = size(&value).saturating_sub(cap);
+    let order = arrival_order(&value);
+    trim_finished_tool_payloads(&mut value, &order, over, &mut shrink);
     if let Value::Object(map) = &mut value {
         map.insert(FRAME_CUT_KEY.to_string(), Value::Bool(true));
     }
@@ -303,8 +394,46 @@ fn size(value: &Value) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// Shrink `value` (serialized at `serialized` bytes) toward `cap`.
-fn shrink(value: &mut Value, serialized: usize, cap: usize, images: &LiveImageStore) -> Shrink {
+/// Whether the client behind these offered subprotocols takes compressed frames.
+pub fn takes_deflate(protocols: Option<&str>) -> bool {
+    protocols
+        .into_iter()
+        .flat_map(|v| v.split(','))
+        .any(|p| p.trim() == DEFLATE_PROTOCOL)
+}
+
+/// `text` as a [`DEFLATE_PROTOCOL`] binary message carries it, or `None` for
+/// one too short to be worth it.
+pub fn deflate(text: &str) -> Option<Vec<u8>> {
+    if text.len() <= DEFLATE_ABOVE {
+        return None;
+    }
+    let mut out = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    out.write_all(text.as_bytes()).ok()?;
+    out.finish().ok()
+}
+
+/// The text of a [`deflate`]d message, refusing one that unpacks past `max`.
+pub fn inflate(data: &[u8], max: usize) -> std::io::Result<String> {
+    let mut text = String::new();
+    flate2::read::ZlibDecoder::new(data)
+        .take(max as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > max {
+        return Err(std::io::Error::other("compressed frame unpacks too large"));
+    }
+    Ok(text)
+}
+
+/// Shrink `value` (serialized at `serialized` bytes): toward `lean` by the
+/// steps that lose nothing for good, toward `cap` by cutting text.
+fn shrink(
+    value: &mut Value,
+    serialized: usize,
+    lean: usize,
+    cap: usize,
+    images: &LiveImageStore,
+) -> Shrink {
     let mut report = Shrink {
         images: move_images(value, images),
         ..Shrink::default()
@@ -314,23 +443,18 @@ fn shrink(value: &mut Value, serialized: usize, cap: usize, images: &LiveImageSt
     } else {
         serialized
     };
-    if current <= cap {
+    if current <= lean {
         return report;
     }
 
     if is_snapshot(value) {
-        report.tool_payloads = value
-            .get_mut("snapshot")
-            .map_or(0, trim_finished_tool_payloads);
-        if report.tool_payloads > 0 {
+        if let Some(snapshot) = value.get_mut("snapshot") {
+            thin_snapshot(snapshot, current - lean, &mut report);
             current = size(value);
-            if current <= cap {
-                return report;
-            }
         }
     }
 
-    for tier in [Tier::ToolPayload, Tier::Any] {
+    for tier in [Tier::ToolPayload, Tier::Any, Tier::Asks] {
         // The planner is exact for plain strings and close for JSON carried in
         // strings (escaping, re-serialization); re-measure and go again.
         for _ in 0..4 {
@@ -458,39 +582,330 @@ fn is_base64_payload(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
 }
 
-// ── finished tool payloads (snapshots) ──────────────────────────────────────
+// ── what a snapshot repeats of the transcript ───────────────────────────────
 
-fn trim_finished_tool_payloads(snapshot: &mut Value) -> usize {
+/// Take about `over` bytes out of a snapshot, oldest first and no more than
+/// that, by leaving out what the transcript holds anyway:
+///
+/// 1. the payload of finished tool calls;
+/// 2. the older steps of sub-agents, calls and text alike: nearly all of a turn
+///    that works through them, drawn inside their launch's card, and a thread
+///    of their own on disk;
+/// 3. the older finished calls of the agent itself.
+///
+/// The agent's own text, its plans, and every call still pending or running
+/// stay, whatever they weigh. So does a call something else hangs on: a
+/// sub-agent's launch, one an approval, a running background task or a card
+/// names ([`calls_in_use`]).
+///
+/// A step goes with its place in the reply, so no client meets a reference to a
+/// call it was not sent. What it stood between must not run together, though,
+/// or come apart: each stretch between two blocks of the agent's own text keeps
+/// its last call, and one that held only sub-agents' steps keeps a blank
+/// sub-agent block, which is how the client knows that the text around it is
+/// one run a sub-agent talked into.
+fn thin_snapshot(snapshot: &mut Value, over: usize, report: &mut Shrink) {
+    let order = arrival_order(snapshot);
+    let mut over = trim_finished_tool_payloads(snapshot, &order, over, report);
+    if over == 0 {
+        return;
+    }
+    let in_use = calls_in_use(snapshot);
+    let Some(mut calls) = take_array(snapshot.get_mut("active_tool_calls")) else {
+        return;
+    };
+    let live = snapshot.get_mut("live_message");
+    let Some(mut content) = take_array(live.and_then(|live| live.get_mut("content"))) else {
+        snapshot["active_tool_calls"] = Value::Array(calls);
+        return;
+    };
+
+    let places = places(&content, &calls);
+    let removable = |call: usize| {
+        let call = &calls[call];
+        is_finished(call)
+            && !call_id(call).is_some_and(|id| in_use.contains(id))
+            && !is_marker(call)
+    };
+    // The last call of the agent's own in each stretch between its texts.
+    let mut last_own_call: HashMap<usize, usize> = HashMap::new();
+    for (at, place) in places.iter().enumerate() {
+        if let Step::Own(_) = place.step {
+            last_own_call.insert(place.stretch, at);
+        }
+    }
+    let mut needs_stand_in: HashSet<usize> = places
+        .iter()
+        .map(|place| place.stretch)
+        .filter(|stretch| !last_own_call.contains_key(stretch))
+        .collect();
+    let mut left_out = vec![false; content.len()];
+    let mut dropped_calls = vec![false; calls.len()];
+    for sub_agents in [true, false] {
+        for (at, place) in places.iter().enumerate() {
+            if over == 0 {
+                break;
+            }
+            let call = match place.step {
+                Step::SubAgent(call) if sub_agents && call.is_none_or(removable) => call,
+                Step::Own(call)
+                    if !sub_agents
+                        && removable(call)
+                        && last_own_call.get(&place.stretch) != Some(&at) =>
+                {
+                    Some(call)
+                }
+                _ => continue,
+            };
+            left_out[at] = true;
+            let mut saved = size(&content[at]) + 1;
+            if let Some(call) = call {
+                dropped_calls[call] = true;
+                saved += size(&calls[call]) + 1;
+            }
+            if needs_stand_in.remove(&place.stretch) {
+                saved = saved.saturating_sub(STAND_IN_BYTES);
+            }
+            over = over.saturating_sub(saved);
+            report.steps += 1;
+        }
+    }
+
+    // A stretch whose steps were all sub-agents' keeps a blank one of theirs.
+    let mut stand_in: HashMap<usize, Option<usize>> = HashMap::new();
+    for (at, place) in places.iter().enumerate() {
+        match place.step {
+            Step::Text => {}
+            _ if !left_out[at] => {
+                stand_in.insert(place.stretch, None);
+            }
+            _ => {
+                stand_in
+                    .entry(place.stretch)
+                    .and_modify(|kept| *kept = kept.map(|_| at))
+                    .or_insert(Some(at));
+            }
+        }
+    }
+    for at in stand_in.into_values().flatten() {
+        let parent = parent_of(&content[at], &calls, &places[at]).map(str::to_owned);
+        content[at] = json!({"kind": "text", "text": "", "parent_tool_use_id": parent});
+        left_out[at] = false;
+    }
+
+    // Where a message the user sent sits is counted in blocks before it.
+    let mut kept_before = Vec::with_capacity(content.len() + 1);
+    let mut kept = 0u64;
+    for out in &left_out {
+        kept_before.push(kept);
+        kept += u64::from(!out);
+    }
+    kept_before.push(kept);
+    let mut left_out = left_out.into_iter();
+    content.retain(|_| !left_out.next().unwrap_or(false));
+    let mut dropped_calls = dropped_calls.into_iter();
+    calls.retain(|_| !dropped_calls.next().unwrap_or(false));
+    snapshot["active_tool_calls"] = Value::Array(calls);
+    let live = &mut snapshot["live_message"];
+    live["content"] = Value::Array(content);
+    for steer in live
+        .get_mut("steers")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let after = steer.get("after").and_then(Value::as_u64);
+        if let Some(kept) = after.and_then(|after| kept_before.get(after as usize)) {
+            steer["after"] = Value::from(*kept);
+        }
+    }
+}
+
+/// What one block of a running reply is, to [`thin_snapshot`].
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// The agent's own text, a plan, anything this does not know.
+    Text,
+    /// A call of the agent's own, by its place in the call table.
+    Own(usize),
+    /// A sub-agent's call, or a sub-agent's text.
+    SubAgent(Option<usize>),
+}
+
+/// A block, and the stretch between two blocks of the agent's own text it is in.
+struct Place {
+    step: Step,
+    stretch: usize,
+}
+
+fn places(content: &[Value], calls: &[Value]) -> Vec<Place> {
+    let by_id: HashMap<&str, usize> = calls
+        .iter()
+        .enumerate()
+        .filter_map(|(at, call)| Some((call_id(call)?, at)))
+        .collect();
+    let mut stretch = 0;
+    content
+        .iter()
+        .map(|block| {
+            let step = match block_call_id(block) {
+                Some(id) => match by_id.get(id) {
+                    // A parent the client was not sent makes the call one of
+                    // the agent's own there too.
+                    Some(&at) if parent_call(&calls[at]).is_some_and(|p| by_id.contains_key(p)) => {
+                        Step::SubAgent(Some(at))
+                    }
+                    Some(&at) => Step::Own(at),
+                    None => Step::Text,
+                },
+                None if block["parent_tool_use_id"].is_string() => Step::SubAgent(None),
+                None => Step::Text,
+            };
+            if let Step::Text = step {
+                stretch += 1;
+            }
+            Place { step, stretch }
+        })
+        .collect()
+}
+
+/// The sub-agent launch a sub-agent's block belongs to.
+fn parent_of<'a>(block: &'a Value, calls: &'a [Value], place: &Place) -> Option<&'a str> {
+    match place.step {
+        Step::SubAgent(Some(call)) => parent_call(&calls[call]),
+        _ => block["parent_tool_use_id"].as_str(),
+    }
+}
+
+/// The call that launched the sub-agent this call was made by, as each agent's
+/// adapter says it — the keys the client nests a sub-agent's calls by.
+fn parent_call(call: &Value) -> Option<&str> {
+    let meta = &call["meta"];
+    [
+        &meta["claudeCode"]["parentToolUseId"],
+        &meta["codebuddy.ai/parentToolCallId"],
+        &meta["codeg.parentToolCallId"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+}
+
+/// Whether this call is more than a step: something of codeg's own is drawn
+/// from it.
+fn is_marker(call: &Value) -> bool {
+    call["meta"]
+        .as_object()
+        .is_some_and(|meta| MARKER_META_KEYS.iter().any(|key| meta.contains_key(*key)))
+}
+
+/// Ids of the calls something in the snapshot hangs on: the launch of every
+/// sub-agent, and whatever an open request, a delegation, a running background
+/// task or a live card names.
+fn calls_in_use(snapshot: &Value) -> HashSet<String> {
+    fn strings(value: &Value, out: &mut HashSet<String>) {
+        match value {
+            Value::String(s) => {
+                out.insert(s.clone());
+            }
+            Value::Array(items) => items.iter().for_each(|item| strings(item, out)),
+            Value::Object(map) => map.values().for_each(|item| strings(item, out)),
+            _ => {}
+        }
+    }
+    let mut ids = HashSet::new();
+    for call in array(&snapshot["active_tool_calls"]) {
+        ids.extend(parent_call(call).map(str::to_owned));
+    }
+    for block in array(&snapshot["live_message"]["content"]) {
+        ids.extend(block["parent_tool_use_id"].as_str().map(str::to_owned));
+    }
+    for key in ASK_KEYS {
+        ids.extend(snapshot[*key]["tool_call_id"].as_str().map(str::to_owned));
+    }
+    for card in array(&snapshot["tool_cards"]) {
+        ids.extend(card["tool_call_id"].as_str().map(str::to_owned));
+    }
+    strings(&snapshot["active_delegations"], &mut ids);
+    strings(&snapshot["background_outstanding_tasks"], &mut ids);
+    ids
+}
+
+/// The snapshot's calls, oldest first: the order the running reply refers to
+/// them in, then the ones it does not.
+fn arrival_order(snapshot: &Value) -> Vec<usize> {
+    let calls = array(&snapshot["active_tool_calls"]);
+    let rank: HashMap<&str, usize> = array(&snapshot["live_message"]["content"])
+        .iter()
+        .enumerate()
+        .filter_map(|(at, block)| Some((block_call_id(block)?, at)))
+        .collect();
+    let mut order: Vec<usize> = (0..calls.len()).collect();
+    order.sort_by_key(|&at| {
+        call_id(&calls[at])
+            .and_then(|id| rank.get(id).copied())
+            .unwrap_or(usize::MAX)
+    });
+    order
+}
+
+/// Take `over` bytes of payload out of the finished calls, oldest first.
+/// Returns how much of `over` is left.
+fn trim_finished_tool_payloads(
+    snapshot: &mut Value,
+    order: &[usize],
+    mut over: usize,
+    report: &mut Shrink,
+) -> usize {
     let Some(calls) = snapshot
         .get_mut("active_tool_calls")
         .and_then(Value::as_array_mut)
     else {
-        return 0;
+        return over;
     };
-    let mut trimmed = 0;
-    for call in calls.iter_mut() {
-        let Some(map) = call.as_object_mut() else {
-            continue;
-        };
-        let finished = matches!(
-            map.get("status").and_then(Value::as_str),
-            Some("completed" | "failed")
-        );
-        if !finished {
+    for &at in order {
+        if over == 0 {
+            break;
+        }
+        let call = &mut calls[at];
+        if !is_finished(call) {
             continue;
         }
-        let mut any = false;
+        let mut saved = 0;
         for key in ["input", "output", "content", "locations"] {
-            if map.get(key).is_some_and(|v| !v.is_null()) {
-                map.insert(key.to_string(), Value::Null);
-                any = true;
+            if let Some(payload) = call.get_mut(key).filter(|v| !v.is_null()) {
+                saved += size(payload).saturating_sub("null".len());
+                *payload = Value::Null;
             }
         }
-        if any {
-            trimmed += 1;
+        if saved > 0 {
+            report.tool_payloads += 1;
+            over = over.saturating_sub(saved);
         }
     }
-    trimmed
+    over
+}
+
+fn is_finished(call: &Value) -> bool {
+    matches!(call["status"].as_str(), Some("completed" | "failed"))
+}
+
+fn call_id(call: &Value) -> Option<&str> {
+    call["id"].as_str()
+}
+
+/// The call a block of the running reply stands for, if it is one.
+fn block_call_id(block: &Value) -> Option<&str> {
+    (block["kind"] == "tool_call_ref")
+        .then(|| block["tool_call_id"].as_str())
+        .flatten()
+}
+
+fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn take_array(value: Option<&mut Value>) -> Option<Vec<Value>> {
+    value.and_then(Value::as_array_mut).map(std::mem::take)
 }
 
 // ── text ────────────────────────────────────────────────────────────────────
@@ -499,16 +914,34 @@ fn trim_finished_tool_payloads(snapshot: &mut Value) -> usize {
 enum Tier {
     /// Only strings under a tool payload key.
     ToolPayload,
-    /// Every string.
+    /// Every string but those of an open request.
     Any,
+    /// What the user is asked to decide on as well.
+    Asks,
 }
 
 impl Tier {
     fn admits(self, in_tool_payload: bool) -> bool {
         match self {
             Tier::ToolPayload => in_tool_payload,
-            Tier::Any => true,
+            Tier::Any | Tier::Asks => true,
         }
+    }
+
+    /// Whether this tier leaves `map` alone altogether: an event that asks the
+    /// user something.
+    fn spares(self, map: &Map<String, Value>) -> bool {
+        self != Tier::Asks
+            && map
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| ASK_EVENTS.contains(&kind))
+    }
+
+    /// Whether this tier leaves what is under `key` alone: an open request in a
+    /// snapshot.
+    fn spares_key(self, key: &str) -> bool {
+        self != Tier::Asks && ASK_KEYS.contains(&key)
     }
 }
 
@@ -557,10 +990,14 @@ fn collect_leaves(value: &Value, tier: Tier, in_payload: bool, out: &mut Vec<Lea
         Value::Array(items) => items
             .iter()
             .for_each(|item| collect_leaves(item, tier, in_payload, out)),
+        Value::Object(map) if tier.spares(map) => {}
         Value::Object(map) => map.iter().for_each(|(k, item)| {
             let payload = in_payload || tool_payload_child(map, k);
             // An image's placeholder and reference are never text to cut.
             if (k == "data" || k == "data_ref") && map.contains_key("data_ref") {
+                return;
+            }
+            if tier.spares_key(k) {
                 return;
             }
             collect_leaves(item, tier, payload, out)
@@ -646,6 +1083,7 @@ fn cut(
         Value::Array(items) => items
             .iter_mut()
             .for_each(|item| cut(item, tier, in_payload, keep, marker_bytes, fields)),
+        Value::Object(map) if tier.spares(map) => {}
         Value::Object(map) => {
             let is_ref_image = map.contains_key("data_ref");
             let payload_keys: Vec<bool> = map
@@ -653,7 +1091,7 @@ fn cut(
                 .map(|k| in_payload || tool_payload_child(map, k))
                 .collect();
             for ((k, item), payload) in map.iter_mut().zip(payload_keys) {
-                if is_ref_image && (k == "data" || k == "data_ref") {
+                if (is_ref_image && (k == "data" || k == "data_ref")) || tier.spares_key(k) {
                     continue;
                 }
                 cut(item, tier, payload, keep, marker_bytes, fields);
@@ -847,7 +1285,8 @@ mod tests {
         let f = frame(&msg, LEGACY_IOS_FRAME_BYTES);
         assert!(f.text.len() <= LEGACY_IOS_FRAME_BYTES);
         let shrunk = f.shrunk.unwrap();
-        assert_eq!(shrunk.tool_payloads, 30);
+        assert!((10..20).contains(&shrunk.tool_payloads), "{shrunk:?}");
+        assert_eq!(shrunk.steps, 0, "every call is still there");
         assert_eq!(shrunk.fields, 0, "no text needed cutting");
         let sent: Value = serde_json::from_str(&f.text).unwrap();
         assert_eq!(
@@ -857,10 +1296,223 @@ mod tests {
         assert!(sent["snapshot"]["active_tool_calls"][0]["output"].is_null());
         assert_eq!(sent["snapshot"]["active_tool_calls"][0]["label"], "Bash");
         assert_eq!(
+            sent["snapshot"]["active_tool_calls"][29], msg["snapshot"]["active_tool_calls"][29],
+            "the newest results stay: only as much goes as has to"
+        );
+        assert_eq!(
             sent["snapshot"]["active_tool_calls"][30]["output"]["text"],
             "building\n".repeat(100),
             "a running call keeps its output"
         );
+    }
+
+    fn text(text: &str) -> Value {
+        json!({"kind": "text", "text": text})
+    }
+
+    fn sub_text(text: &str) -> Value {
+        json!({"kind": "text", "text": text, "parent_tool_use_id": "launch"})
+    }
+
+    fn reference(id: &str) -> Value {
+        json!({"kind": "tool_call_ref", "tool_call_id": id})
+    }
+
+    fn step(id: &str, status: &str, parent: Option<&str>) -> Value {
+        json!({
+            "id": id, "kind": "execute", "label": "l".repeat(200), "status": status,
+            "input": null, "output": null, "content": null, "locations": null, "images": [],
+            "meta": parent.map(|p| json!({"claudeCode": {"parentToolUseId": p}})),
+        })
+    }
+
+    fn snapshot_frame(content: Vec<Value>, calls: Vec<Value>, rest: Value) -> Value {
+        let mut snapshot = json!({
+            "status": "prompting",
+            "live_message": {"id": "live-1", "content": content},
+            "active_tool_calls": calls,
+        });
+        for (key, value) in rest.as_object().unwrap() {
+            snapshot[key] = value.clone();
+        }
+        json!({
+            "type": "snapshot", "subscription_id": "s", "connection_id": "c", "event_seq": 9,
+            "snapshot": snapshot,
+        })
+    }
+
+    /// Sub-agents' older steps go first, with their place in the reply, and
+    /// only as many as it takes. What the client reads off what is left stays
+    /// right: a text a sub-agent talked into is still one run, and a message
+    /// the user sent still follows the block it followed.
+    #[test]
+    fn a_snapshot_leaves_out_sub_agents_older_steps() {
+        let mut calls = vec![step("launch", "completed", None)];
+        let mut content = vec![
+            text("I start."),
+            reference("launch"),
+            text("The first half of a sen"),
+        ];
+        for i in 0..150 {
+            let id = format!("old-{i:03}");
+            calls.push(step(&id, "completed", Some("launch")));
+            content.extend([reference(&id), sub_text("Looking.")]);
+        }
+        // Still open, however old: one that runs, and one an approval names.
+        calls.push(step("runs", "in_progress", Some("launch")));
+        calls.push(step("asked", "completed", Some("launch")));
+        content.push(text("tence."));
+        calls.push(step("own", "completed", None));
+        content.push(reference("own"));
+        content.extend([reference("runs"), reference("asked")]);
+        let sent_after = content.len();
+        content.push(text("After the message."));
+        for i in 0..150 {
+            let id = format!("new-{i:03}");
+            calls.push(step(&id, "completed", Some("launch")));
+            content.push(reference(&id));
+        }
+        let mut msg = snapshot_frame(
+            content,
+            calls,
+            json!({"pending_permission": {"request_id": "r", "tool_call_id": "asked"}}),
+        );
+        msg["snapshot"]["live_message"]["steers"] = json!([{"id": "n", "after": sent_after}]);
+
+        let cap = 64 * 1024;
+        let f = frame(&msg, cap);
+        assert!(f.text.len() <= cap, "{}", f.text.len());
+        let shrunk = f.shrunk.unwrap();
+        assert_eq!(shrunk.fields, 0, "no text was cut");
+        let sent: Value = serde_json::from_str(&f.text).unwrap();
+        let content = array(&sent["snapshot"]["live_message"]["content"]);
+        let has = |id: &str| {
+            let called = array(&sent["snapshot"]["active_tool_calls"])
+                .iter()
+                .any(|call| call["id"] == id);
+            let placed = content.iter().any(|b| b["tool_call_id"] == id);
+            assert_eq!(called, placed, "{id}: a call and its place go together");
+            called
+        };
+        assert!(!has("old-000") && !has("old-149"));
+        assert!(has("launch") && has("own") && has("runs") && has("asked"));
+        assert!(has("new-149"), "the newest steps stay");
+        assert_eq!(
+            content[..5],
+            [
+                text("I start."),
+                reference("launch"),
+                text("The first half of a sen"),
+                sub_text(""),
+                text("tence."),
+            ],
+            "a blank block of the sub-agent holds the two halves together"
+        );
+        let after = sent["snapshot"]["live_message"]["steers"][0]["after"].as_u64();
+        assert_eq!(content[after.unwrap() as usize], text("After the message."));
+    }
+
+    /// A long turn without sub-agents: the agent's own older calls go, each
+    /// stretch between two texts keeping its last, so the texts stay apart.
+    #[test]
+    fn a_snapshot_then_leaves_out_the_agents_own_older_calls() {
+        let mut calls = Vec::new();
+        let mut content = Vec::new();
+        for round in 0..100 {
+            content.push(text(&format!("Round {round}.")));
+            for i in 0..8 {
+                let id = format!("call-{round:02}-{i}");
+                calls.push(step(&id, "completed", None));
+                content.push(reference(&id));
+            }
+        }
+        calls[3]["meta"] = json!({"codeg.delegation": {"status": "completed"}});
+        let f = frame(&snapshot_frame(content, calls, json!({})), 128 * 1024);
+        assert!(f.text.len() <= 128 * 1024, "{}", f.text.len());
+        assert_eq!(f.shrunk.unwrap().fields, 0);
+        let sent: Value = serde_json::from_str(&f.text).unwrap();
+        let content = array(&sent["snapshot"]["live_message"]["content"]);
+        let texts: Vec<&str> = content.iter().filter_map(|b| b["text"].as_str()).collect();
+        assert_eq!(texts.len(), 100);
+        assert_eq!(texts[41], "Round 41.");
+        assert_eq!(
+            content[1],
+            reference("call-00-3"),
+            "a delegation is no step"
+        );
+        assert_eq!(
+            content[2],
+            reference("call-00-7"),
+            "the stretch's last call"
+        );
+        assert_eq!(content[3], text("Round 1."));
+        let last: Vec<&Value> = content.iter().rev().take(8).rev().collect();
+        assert_eq!(
+            *last[0],
+            reference("call-99-0"),
+            "the newest round is whole"
+        );
+    }
+
+    /// What the user is asked to decide on arrives whole while anything else
+    /// is left to cut, the agent's text included; only a request too large for
+    /// the client by itself is cut, with the marker that says so.
+    #[test]
+    fn an_open_request_is_cut_last() {
+        let cap = 64 * 1024;
+        let command = "deploy --all\n".repeat(1_500); // 19.5 KB
+        let ask = |command: &str| {
+            json!({"request_id": "r", "tool_call_id": "t", "tool_call": {
+                "title": command, "rawInput": {"command": command},
+            }})
+        };
+        let open = |command: &str| {
+            let reply = "x ".repeat(100_000);
+            snapshot_frame(
+                vec![text(&reply)],
+                vec![],
+                json!({"pending_permission": ask(command)}),
+            )
+        };
+        let f = frame(&open(&command), cap);
+        assert!(f.text.len() <= cap, "{}", f.text.len());
+        let sent: Value = serde_json::from_str(&f.text).unwrap();
+        assert_eq!(sent["snapshot"]["pending_permission"], ask(&command));
+
+        let f = frame(&open(&command.repeat(20)), cap);
+        assert!(f.text.len() <= cap, "{}", f.text.len());
+        let sent: Value = serde_json::from_str(&f.text).unwrap();
+        assert!(sent["snapshot"]["pending_permission"]["tool_call"]["title"]
+            .as_str()
+            .unwrap()
+            .ends_with("reload the conversation to see all of it]"));
+
+        // The same among the events of a replay.
+        let mut event = ask(&command);
+        event["type"] = json!("permission_request");
+        let replay = json!({"type": "replay", "events": [
+            {"type": "content_delta", "text": "y ".repeat(100_000)}, event,
+        ]});
+        let f = frame(&replay, cap);
+        assert!(f.text.len() <= cap, "{}", f.text.len());
+        let sent: Value = serde_json::from_str(&f.text).unwrap();
+        assert_eq!(sent["events"][1], event);
+    }
+
+    #[test]
+    fn a_compressed_frame_unpacks_to_its_text_and_to_no_more_than_allowed() {
+        let text = "{\"text\": \"שלום\"} ".repeat(1_000);
+        let packed = deflate(&text).expect("worth compressing");
+        assert!(packed.len() < text.len() / 10);
+        assert_eq!(inflate(&packed, text.len()).unwrap(), text);
+        assert!(inflate(&packed, text.len() - 1).is_err());
+        assert!(inflate(b"not zlib", 100).is_err());
+        assert!(deflate("{\"type\":\"pong\"}").is_none());
+        assert!(takes_deflate(Some(
+            "codeg-events, codeg-token.x, codeg-deflate"
+        )));
+        assert!(!takes_deflate(Some("codeg-events, codeg-token.x")));
+        assert!(!takes_deflate(None));
     }
 
     /// One huge tool output is cut to fit; everything else — the small strings,

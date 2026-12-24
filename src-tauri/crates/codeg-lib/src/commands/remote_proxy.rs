@@ -29,7 +29,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -43,6 +45,7 @@ use hyper_util::rt::TokioIo;
 use sea_orm::DatabaseConnection;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
@@ -54,6 +57,7 @@ use tokio_tungstenite::tungstenite::{
     protocol::WebSocketConfig,
     Error as WsError, Message,
 };
+use tokio_tungstenite::MaybeTlsStream;
 use tokio_util::sync::CancellationToken;
 use tower_service::Service;
 
@@ -76,7 +80,7 @@ use crate::commands::clipboard;
 use crate::db::service::remote_workspace_connection_service;
 use crate::db::AppDatabase;
 use crate::models::{RemoteWorkspaceConnectionInfo, ToHeaderMap};
-use crate::web::ws_frame_cap::MAX_FRAME_PROTOCOL_PREFIX;
+use crate::web::ws_frame_cap::{self, DEFLATE_PROTOCOL, MAX_FRAME_PROTOCOL_PREFIX};
 use crate::workspace_transfer::{
     TransferDirection, TransferState, WorkspaceTransferManager, WorkspaceTransferProgress,
     WORKSPACE_TRANSFER_PROGRESS_EVENT,
@@ -141,7 +145,7 @@ const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// frontend sends a frame. So it would sit in the read loop indefinitely
 /// while the remote server streams a whole turn into the void — the
 /// "stale transcript after wake" bug. The heartbeat pings after
-/// `WS_HEARTBEAT_INTERVAL` of silence (any inbound frame is proof of life,
+/// `WS_HEARTBEAT_INTERVAL` of silence (any inbound byte is proof of life,
 /// so a busy stream never pays for it) and gives the pong an adaptive
 /// deadline whose floor is `WS_PONG_TIMEOUT`; a pong past it costs the
 /// socket only once a health probe also fails (see `Heartbeat`): leave the
@@ -2357,6 +2361,9 @@ struct PendingPing {
 /// - ping after `WS_HEARTBEAT_INTERVAL` of silence (`WS_STREAM_HEARTBEAT_INTERVAL`
 ///   while a turn streams on screen in a subscribed window); any inbound
 ///   frame is proof of life, so a busy stream never pays for it;
+/// - so are the bytes of a frame still on its way (`on_bytes`). No pong gets
+///   past it: on a slow line a large one takes longer than any deadline here,
+///   and each reconnect would only start it over;
 /// - the pong deadline adapts to the measured round trip:
 ///   `clamp(3 × p95, floor, WS_PONG_CEILING)`, the floor being
 ///   `WS_PONG_TIMEOUT` (idle), `WS_STREAM_PONG_TIMEOUT` (streaming) or
@@ -2449,6 +2456,24 @@ impl Heartbeat {
         }
         self.last_inbound = now;
         self.ping = None;
+    }
+
+    /// The socket last received a byte at `at`, whole frame or not. Newer than
+    /// the last sign of life, it is one: an outstanding ping gets its full
+    /// deadline again from there, whatever a health probe over the same line
+    /// would say meanwhile. A socket whose bytes stop is judged from the last
+    /// one, no later than a silent one is from its ping.
+    fn on_bytes(&mut self, at: Instant) {
+        if at <= self.last_inbound {
+            return;
+        }
+        self.last_inbound = at;
+        let deadline = self.pong_deadline(self.deadline_floor());
+        if let Some(ping) = &mut self.ping {
+            ping.due = ping.due.max(at + deadline);
+            ping.probe_started = None;
+            ping.extensions = 0;
+        }
     }
 
     /// The next moment `on_deadline` should be consulted.
@@ -2807,6 +2832,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
         while outbound_rx.try_recv().is_ok() {}
         heartbeat.reset(Instant::now());
         heartbeat.set_streaming(entry.is_streaming());
+        let received = last_received(&socket);
         // The health probe in flight for an overdue pong, if any.
         let mut health_probe: Option<HealthProbe> = None;
 
@@ -2845,9 +2871,9 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                         health_probe = None;
                     }
                     match msg {
-                        Some(Ok(Message::Text(text))) => {
-                            match serde_json::from_str::<Value>(&text) {
-                                Ok(frame) => {
+                        Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                            match json_frame(&message) {
+                                Some(frame) => {
                                     if frame.get("channel").and_then(Value::as_str)
                                         == Some(WS_READY_CHANNEL)
                                     {
@@ -2855,11 +2881,8 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                                     }
                                     emit(frame).await;
                                 }
-                                Err(_) => tracing::warn!("[RemoteProxy] invalid WS JSON frame"),
+                                None => tracing::warn!("[RemoteProxy] invalid WS JSON frame"),
                             }
-                        }
-                        Some(Ok(Message::Binary(_))) => {
-                            // Server only emits text frames today; ignore binary.
                         }
                         Some(Ok(Message::Ping(payload))) => {
                             if !send_ws_message(&mut socket, Message::Pong(payload)).await {
@@ -2893,6 +2916,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                 // The pong is overdue and the health probe answered.
                 outcome = await_health_probe(&mut health_probe) => {
                     health_probe = None;
+                    heartbeat.on_bytes(received.at());
                     match heartbeat.on_probe_result(Instant::now(), outcome.0, outcome.1) {
                         ProbeVerdict::Extend => {
                             tracing::info!(
@@ -2918,6 +2942,7 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                     }
                 }
                 _ = tokio::time::sleep_until(heartbeat.next_deadline()) => {
+                    heartbeat.on_bytes(received.at());
                     match heartbeat.on_deadline(Instant::now()) {
                         HeartbeatAction::Ping => {
                             if let Err(err) = send_heartbeat_ping(&mut socket).await {
@@ -2966,8 +2991,89 @@ async fn run_ws_connection<R, RFut, F, Fut>(
     *entry.ready.write().await = false;
 }
 
-type RemoteWsSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+pub(crate) type RemoteWsSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<MeteredStream>>;
+
+/// When a connection last received a byte. The WebSocket layer only speaks up
+/// once a frame is complete; this is how the heartbeat sees one arriving.
+#[derive(Clone, Debug)]
+struct LastReceived(Arc<std::sync::Mutex<Instant>>);
+
+impl LastReceived {
+    fn now() -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Instant::now())))
+    }
+
+    fn at(&self) -> Instant {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn note(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+}
+
+/// The TCP connection under a [`RemoteWsSocket`], noting when bytes come in.
+#[derive(Debug)]
+pub(crate) struct MeteredStream {
+    tcp: TcpStream,
+    received: LastReceived,
+}
+
+impl AsyncRead for MeteredStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.tcp).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.received.note();
+        }
+        polled
+    }
+}
+
+impl AsyncWrite for MeteredStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
+    }
+}
+
+/// When `socket` last received a byte, kept current as it is read.
+fn last_received(socket: &RemoteWsSocket) -> LastReceived {
+    match socket.get_ref() {
+        MaybeTlsStream::Plain(stream) => stream.received.clone(),
+        MaybeTlsStream::NativeTls(tls) => tls.get_ref().get_ref().get_ref().received.clone(),
+        // No other kind is built in; the heartbeat then goes by whole frames.
+        _ => LastReceived::now(),
+    }
+}
+
+/// The JSON of one message: text as it is, or compressed ([`DEFLATE_PROTOCOL`]).
+fn json_frame(message: &Message) -> Option<Value> {
+    match message {
+        Message::Text(text) => serde_json::from_str(text).ok(),
+        Message::Binary(packed) => {
+            let text = ws_frame_cap::inflate(packed, WS_ACCEPTED_FRAME_BYTES).ok()?;
+            serde_json::from_str(&text).ok()
+        }
+        _ => None,
+    }
+}
 
 /// Write one frame, bounded by `WS_SEND_TIMEOUT`. `false` means the socket
 /// is unusable: the caller leaves the read loop and reconnects.
@@ -3161,10 +3267,10 @@ pub(crate) fn ws_request_with_subprotocol_auth(
 
     let encoded_token = URL_SAFE_NO_PAD.encode(token.trim().as_bytes());
     let mut protocols_value = format!("{protocol}, {WS_TOKEN_PROTOCOL_PREFIX}{encoded_token}");
-    // Only the event socket's frames are budgeted.
+    // Only the event socket's frames are budgeted, and compressed.
     if protocol == WS_EVENT_PROTOCOL {
         protocols_value.push_str(&format!(
-            ", {MAX_FRAME_PROTOCOL_PREFIX}{WS_ANNOUNCED_FRAME_BYTES}"
+            ", {MAX_FRAME_PROTOCOL_PREFIX}{WS_ANNOUNCED_FRAME_BYTES}, {DEFLATE_PROTOCOL}"
         ));
     }
     request.headers_mut().insert(
@@ -3225,11 +3331,14 @@ where
     std::future::poll_fn(|cx| connector.poll_ready(cx))
         .await
         .map_err(dial_error)?;
-    let stream = connector
-        .call(address)
-        .await
-        .map_err(dial_error)?
-        .into_inner();
+    let stream = MeteredStream {
+        tcp: connector
+            .call(address)
+            .await
+            .map_err(dial_error)?
+            .into_inner(),
+        received: LastReceived::now(),
+    };
     let config = WebSocketConfig::default()
         .max_message_size(Some(WS_ACCEPTED_FRAME_BYTES))
         .max_frame_size(Some(WS_ACCEPTED_FRAME_BYTES));
@@ -3327,6 +3436,52 @@ mod tests {
         let sent = t0 + hb.quiet_interval();
         assert_eq!(hb.on_deadline(sent), HeartbeatAction::Ping);
         sent
+    }
+
+    #[test]
+    fn bytes_of_a_frame_on_its_way_keep_the_socket_and_their_end_starts_the_clock() {
+        let t0 = Instant::now();
+        let mut hb = Heartbeat::new(t0);
+        // A large frame has begun: no ping while its bytes keep coming.
+        hb.on_bytes(t0 + secs(14));
+        assert_eq!(
+            hb.on_deadline(t0 + WS_HEARTBEAT_INTERVAL),
+            HeartbeatAction::Wait
+        );
+        assert_eq!(hb.next_deadline(), t0 + secs(14) + WS_HEARTBEAT_INTERVAL);
+
+        // Pinged in a lull; its pong waits behind the rest of the frame.
+        let sent = t0 + secs(29);
+        assert_eq!(hb.on_deadline(sent), HeartbeatAction::Ping);
+        hb.on_bytes(sent + secs(9));
+        let due = sent + secs(9) + WS_PONG_TIMEOUT;
+        assert_eq!(
+            hb.on_deadline(sent + WS_PONG_TIMEOUT),
+            HeartbeatAction::Wait
+        );
+        assert_eq!(hb.next_deadline(), due);
+
+        // Nothing for a whole deadline: the health probe is asked, over the
+        // same full line. What it finds is moot once bytes come in again.
+        assert_eq!(hb.on_deadline(due), HeartbeatAction::Probe);
+        hb.on_bytes(due + secs(2));
+        assert_eq!(
+            hb.on_probe_result(due + secs(8), ProbeOutcome::TimedOut, secs(8)),
+            ProbeVerdict::Ignored
+        );
+
+        // The bytes stop for good. From the last one on it is a silent socket
+        // with a ping out.
+        let last = due + secs(2);
+        assert_eq!(hb.next_deadline(), last + WS_PONG_TIMEOUT);
+        assert_eq!(
+            hb.on_deadline(last + WS_PONG_TIMEOUT),
+            HeartbeatAction::Probe
+        );
+        assert_eq!(
+            hb.on_probe_result(last + secs(11), ProbeOutcome::Unreachable, secs(1)),
+            ProbeVerdict::Dead
+        );
     }
 
     #[test]
@@ -4361,6 +4516,7 @@ mod tests {
         task: tokio::task::JoinHandle<()>,
         shutdown: watch::Sender<bool>,
         outbound: mpsc::Sender<String>,
+        entry: Arc<WsTaskEntry>,
     }
 
     fn test_ws_target(url: String) -> WsTarget {
@@ -4395,11 +4551,12 @@ mod tests {
         let outbound = entry.outbound_tx.clone();
         let (shutdown, mut shutdown_rx) = watch::channel(false);
         let (tx, frames) = mpsc::unbounded_channel();
+        let loop_entry = entry.clone();
         let task = tokio::spawn(async move {
             run_ws_connection(
                 target,
                 refresh_target,
-                &entry,
+                &loop_entry,
                 &reqwest::Client::new(),
                 &mut shutdown_rx,
                 &mut outbound_rx,
@@ -4415,6 +4572,7 @@ mod tests {
             task,
             shutdown,
             outbound,
+            entry,
         }
     }
 
@@ -4592,6 +4750,148 @@ mod tests {
         client.shutdown.send(true).unwrap();
         client.task.await.unwrap();
         server.abort();
+    }
+
+    /// Greets one event socket, then sends the first `sent` bytes of `frame` at
+    /// 100 KB/s. Nothing else is served, so a health probe gets no answer, as
+    /// over a line this full. Resolves with the connection, still open, once
+    /// the bytes are out.
+    async fn serve_slow_frame(
+        listener: tokio::net::TcpListener,
+        frame: String,
+        sent: usize,
+    ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+        use tokio::io::AsyncWriteExt;
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_test_socket(stream).await;
+        socket
+            .send(Message::Text(
+                lifecycle_frame(WS_READY_CHANNEL).to_string().into(),
+            ))
+            .await
+            .unwrap();
+        // One unmasked text frame, written past the WebSocket layer, which
+        // would hand it to the kernel whole.
+        let tcp = socket.get_mut();
+        tcp.write_all(&[0x81, 127]).await.unwrap();
+        tcp.write_all(&(frame.len() as u64).to_be_bytes())
+            .await
+            .unwrap();
+        for chunk in frame.as_bytes()[..sent].chunks(10 * 1024) {
+            tcp.write_all(chunk).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        socket
+    }
+
+    fn padded_frame(bytes: usize) -> String {
+        serde_json::json!({"type": "snapshot", "pad": "x".repeat(bytes)}).to_string()
+    }
+
+    /// A session's snapshot of several megabytes takes a slow line longer than
+    /// any heartbeat deadline, and no pong gets past it. The socket used to be
+    /// dropped before it was through, and the reconnect began it anew.
+    #[tokio::test]
+    async fn ws_loop_waits_for_a_large_frame_on_a_slow_line() {
+        for streaming in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let frame = padded_frame(6 * 1024 * 1024);
+            let all = frame.len();
+            let server = tokio::spawn(async move {
+                let mut socket = serve_slow_frame(listener, frame, all).await;
+                // Then the socket goes on as ever.
+                socket
+                    .send(Message::Text(r#"{"type":"pong"}"#.into()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(_)) = socket.next().await {}
+            });
+            let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+            if streaming {
+                client.entry.set_subscription_streaming("window", true);
+            }
+            assert_eq!(
+                next_test_frame(&mut client.frames).await["channel"],
+                WS_READY_CHANNEL
+            );
+            tokio::time::pause();
+            let began = Instant::now();
+            for expected in ["snapshot", "pong"] {
+                let frame = tokio::time::timeout(secs(600), client.frames.recv())
+                    .await
+                    .expect("the frame gets through")
+                    .expect("the loop stays alive");
+                assert_eq!(frame["type"], expected, "after {:?}", began.elapsed());
+            }
+            assert!(began.elapsed() > secs(55), "{:?}", began.elapsed());
+            client.shutdown.send(true).unwrap();
+            client.task.await.unwrap();
+            server.abort();
+            tokio::time::resume();
+        }
+    }
+
+    /// A line that dies in the middle of such a frame is noticed as soon as one
+    /// that dies between frames: a quiet interval, a pong and a health probe
+    /// after the last byte.
+    #[tokio::test]
+    async fn ws_loop_drops_a_socket_whose_frame_stops_arriving() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stopped_tx, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let socket =
+                serve_slow_frame(listener, padded_frame(6 * 1024 * 1024), 1024 * 1024).await;
+            stopped_tx.send(Instant::now()).unwrap();
+            std::future::pending::<()>().await;
+            drop(socket);
+        });
+        let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+        tokio::time::pause();
+        let frame = tokio::time::timeout(secs(600), client.frames.recv())
+            .await
+            .expect("the loop notices")
+            .unwrap();
+        assert_eq!(frame["channel"], WS_DISCONNECTED_CHANNEL);
+        let took = stopped.await.unwrap().elapsed();
+        let silent = WS_HEARTBEAT_INTERVAL
+            + WS_PONG_TIMEOUT
+            + WS_HEALTH_PROBE_TIMEOUT
+            + WS_HEALTH_PROBE_SLACK;
+        assert!(took <= silent + secs(1), "{took:?}");
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.abort();
+    }
+
+    /// A server that heard `codeg-deflate` sends large frames compressed.
+    #[tokio::test]
+    async fn ws_loop_unpacks_compressed_frames() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let frame = padded_frame(100_000);
+        let expected: Value = serde_json::from_str(&frame).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            let packed = crate::web::ws_frame_cap::deflate(&frame).unwrap();
+            assert!(packed.len() < 1_000);
+            // One that is no such thing is skipped, not fatal.
+            for message in [vec![1, 2, 3], packed] {
+                socket.send(Message::Binary(message.into())).await.unwrap();
+            }
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+        assert_eq!(next_test_frame(&mut client.frames).await, expected);
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.await.unwrap();
     }
 
     /// The connection is edited to a new address, token and headers while its
@@ -4958,6 +5258,7 @@ mod tests {
         assert!(limit <= WS_ANNOUNCED_FRAME_BYTES, "{limit}");
         const { assert!(WS_ANNOUNCED_FRAME_BYTES <= WS_ACCEPTED_FRAME_BYTES) };
         assert!(events.starts_with("codeg-events, codeg-token."), "{events}");
+        assert!(crate::web::ws_frame_cap::takes_deflate(Some(&events)));
 
         assert!(!offered(crate::web::browser_tunnel::frame::TUNNEL_PROTOCOL)
             .contains(MAX_FRAME_PROTOCOL_PREFIX));

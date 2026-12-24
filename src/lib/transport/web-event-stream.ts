@@ -23,6 +23,13 @@ type ServerAttachFrame =
       event_seq: number
     }
   | {
+      type: "snapshot_head"
+      subscription_id: string
+      connection_id: string
+      snapshot: LiveSessionSnapshot
+      event_seq: number
+    }
+  | {
       type: "replay"
       subscription_id: string
       connection_id: string
@@ -131,6 +138,13 @@ export class WebEventStream implements EventStream {
           sub.handlers.onSnapshot(frame.snapshot, frame.event_seq)
         )
         break
+      case "snapshot_head":
+        // `lastAppliedSeq` stays: the snapshot this belongs to is still on its
+        // way, and a reconnect before it lands has to ask for it again.
+        safeInvoke("onSnapshotHead", () =>
+          sub.handlers.onSnapshotHead?.(frame.snapshot)
+        )
+        return
       case "replay":
         sub.lastAppliedSeq = frame.high_water_seq
         safeInvoke("onReplay", () =>
@@ -147,10 +161,10 @@ export class WebEventStream implements EventStream {
         // handler observes a clean slate (new subId, no leftover entry).
         this.subs.delete(frame.subscription_id)
         safeInvoke("onDetached", () => sub.handlers.onDetached(frame.reason))
-        break
+        return
     }
     if ((frame as { frame_cut?: unknown }).frame_cut === true) {
-      safeInvoke("onFrameCut", () => sub.handlers.onFrameCut?.())
+      safeInvoke("onFrameCut", () => sub.handlers.onFrameCut?.(frame.type))
     }
   }
 
@@ -185,6 +199,7 @@ export class WebEventStream implements EventStream {
       subscription_id: subscriptionId,
       connection_id: sub.connectionId,
       since_seq: sub.lastAppliedSeq,
+      head_first: true,
     })
   }
 
@@ -200,6 +215,7 @@ function isAttachFrame(frame: unknown): frame is ServerAttachFrame {
   const type = (frame as { type?: unknown }).type
   return (
     type === "snapshot" ||
+    type === "snapshot_head" ||
     type === "replay" ||
     type === "event" ||
     type === "detached" ||

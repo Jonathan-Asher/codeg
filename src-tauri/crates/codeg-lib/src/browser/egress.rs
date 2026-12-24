@@ -429,8 +429,7 @@ impl Session {
     }
 }
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket = crate::commands::remote_proxy::RemoteWsSocket;
 
 async fn run_session(socket: Socket, session: Arc<Session>, mut outgoing: mpsc::Receiver<Frame>) {
     let (mut sink, mut incoming) = socket.split();

@@ -92,6 +92,9 @@ const h = vi.hoisted(() => {
     acpGetSessionSnapshot: vi.fn(),
     acpTouchConnection: vi.fn(),
     acpCancel: vi.fn(),
+    acpRespondPermission: vi.fn(),
+    acpAnswerQuestion: vi.fn(),
+    acpAnswerPlanApproval: vi.fn(),
     buildDelegationSeedEnvelopes: vi.fn(() => []),
     denormalizeSnapshot: vi.fn(),
     // Stable across renders so tests can assert on what the error handler
@@ -187,7 +190,9 @@ vi.mock("@/lib/api", () => ({
   acpSetMode: vi.fn(),
   acpSetConfigOption: vi.fn(),
   acpCancel: h.acpCancel,
-  acpRespondPermission: vi.fn(),
+  acpRespondPermission: h.acpRespondPermission,
+  acpAnswerQuestion: h.acpAnswerQuestion,
+  acpAnswerPlanApproval: h.acpAnswerPlanApproval,
   acpTouchConnection: h.acpTouchConnection,
   openSettingsWindow: h.openSettingsWindow,
   // Imported by the conversation runtime store (a real dependency of the
@@ -12935,5 +12940,189 @@ describe("a tab whose session is connected, brought back to the front", () => {
     })
     expect(h.acpGetAgentStatus).toHaveBeenCalled()
     expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+})
+
+// On a slow line the snapshot of a long turn takes a while; its head comes
+// first, on the same socket and as of the same moment.
+describe("what waits for the user, ahead of a large snapshot", () => {
+  const permission = (requestId: string) => ({
+    request_id: requestId,
+    tool_call: {
+      toolCallId: "call-1",
+      title: "Bash",
+      rawInput: { command: "make release\n".repeat(600) },
+    },
+    options: [{ option_id: "allow", name: "Yes", kind: "allow_once" }],
+    queued: 0,
+  })
+  const question = {
+    question_id: "q1",
+    questions: [],
+    created_at: "2026-12-24T15:00:00Z",
+  }
+  const plan = {
+    approval_id: "p1",
+    tool_call_id: "call-2",
+    plan_markdown: "1. Ship it",
+    created_at: "2026-12-24T15:00:00Z",
+  }
+  const reply = {
+    id: "live-1",
+    role: "assistant",
+    content: [{ type: "text", text: "Working on it." }],
+    startedAt: 1,
+  }
+
+  async function attachTab(): Promise<AttachHandlers> {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    h.acpGetAgentStatus.mockResolvedValue({
+      agent_type: "claude_code",
+      enabled: true,
+      available: true,
+      installed_version: "1.0.0",
+      host_tools_agent_mode: false,
+      is_acp_adapter: true,
+    })
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    return latestAttachHandlers()
+  }
+
+  /** Both frames of one attach describe the same moment: seq 40. */
+  function patch(overrides: Record<string, unknown>) {
+    return {
+      ...snapshotBase(),
+      status: "prompting",
+      sessionId: "sess-1",
+      eventSeq: 40,
+      pendingPlanApproval: null,
+      ...overrides,
+    }
+  }
+  const wire = { event_seq: 40 } as unknown as LiveSessionSnapshot
+
+  function deliverHead(
+    handlers: AttachHandlers,
+    overrides: Record<string, unknown>
+  ) {
+    h.denormalizeSnapshot.mockReturnValue(patch(overrides))
+    act(() => handlers.onSnapshotHead!(wire))
+  }
+  function deliverSnapshot(
+    handlers: AttachHandlers,
+    overrides: Record<string, unknown>
+  ) {
+    h.denormalizeSnapshot.mockReturnValue(
+      patch({ liveMessage: reply, ...overrides })
+    )
+    hydrateSnapshot(handlers, wire)
+  }
+  const conn = () => h.store!.getConnection(TAB)!
+
+  beforeEach(() => {
+    h.acpRespondPermission.mockReset().mockResolvedValue(undefined)
+    h.acpAnswerQuestion.mockReset().mockResolvedValue(undefined)
+    h.acpAnswerPlanApproval.mockReset().mockResolvedValue(undefined)
+  })
+
+  it("shows an approval whole and takes the answer before the snapshot is there, which does not bring it back", async () => {
+    const handlers = await attachTab()
+    const asked = permission("r1")
+    deliverHead(handlers, {
+      pendingPermission: asked,
+      awaitingBackground: true,
+    })
+    expect(conn()).toMatchObject({
+      status: "prompting",
+      awaitingBackground: true,
+      liveMessage: null,
+    })
+    expect(conn().pendingPermission).toEqual(asked)
+
+    await act(async () => {
+      await h.actions!.respondPermission(TAB, "r1", "allow")
+    })
+    expect(h.acpRespondPermission).toHaveBeenCalledWith(
+      "spawned-conn",
+      "r1",
+      "allow"
+    )
+    expect(conn().pendingPermission).toBeNull()
+
+    deliverSnapshot(handlers, { pendingPermission: asked })
+    expect(conn().liveMessage).toEqual(reply)
+    expect(conn().pendingPermission).toBeNull()
+  })
+
+  it("does the same for a question and a plan approval", async () => {
+    const handlers = await attachTab()
+    const waiting = { pendingAskQuestion: question, pendingPlanApproval: plan }
+    deliverHead(handlers, waiting)
+    expect(conn().pendingAskQuestion).toEqual(question)
+    expect(conn().pendingPlanApproval).toEqual(plan)
+    await act(async () => {
+      await h.actions!.answerQuestion(TAB, "q1", { answers: [] } as never)
+      await h.actions!.answerPlanApproval(TAB, "p1", {} as never)
+    })
+    deliverSnapshot(handlers, waiting)
+    expect(conn().pendingAskQuestion).toBeNull()
+    expect(conn().pendingPlanApproval).toBeNull()
+  })
+
+  it("keeps an unanswered approval through the snapshot, and one that arrived after it", async () => {
+    const handlers = await attachTab()
+    deliverHead(handlers, { pendingPermission: permission("r1") })
+    deliverSnapshot(handlers, { pendingPermission: permission("r1") })
+    expect(conn().pendingPermission?.request_id).toBe("r1")
+
+    emitAcpEvent(handlers, {
+      seq: 41,
+      connection_id: "spawned-conn",
+      type: "permission_resolved",
+      request_id: "r1",
+    } as unknown as EventEnvelope)
+    emitAcpEvent(handlers, {
+      seq: 42,
+      connection_id: "spawned-conn",
+      type: "permission_request",
+      ...permission("r2"),
+    } as unknown as EventEnvelope)
+    expect(conn().pendingPermission?.request_id).toBe("r2")
+
+    // A copy of that same moment that took longer: older than what is here.
+    deliverHead(handlers, { pendingPermission: permission("r1") })
+    deliverSnapshot(handlers, { pendingPermission: permission("r1") })
+    expect(conn().pendingPermission?.request_id).toBe("r2")
+  })
+
+  it("leaves the reply on screen alone, and the end of a turn to the snapshot", async () => {
+    const handlers = await attachTab()
+    deliverSnapshot(handlers, {})
+    // Re-attached after a gap too long to replay.
+    deliverHead(handlers, {
+      eventSeq: 90,
+      pendingPermission: permission("r3"),
+    })
+    expect(conn().liveMessage).toEqual(reply)
+    expect(conn().pendingPermission?.request_id).toBe("r3")
+
+    deliverHead(handlers, { eventSeq: 120, status: "connected" })
+    expect(conn().status).toBe("prompting")
+    deliverSnapshot(handlers, {
+      eventSeq: 120,
+      status: "connected",
+      liveMessage: null,
+    })
+    expect(conn().status).toBe("connected")
+    expect(conn().pendingPermission).toBeNull()
+  })
+
+  it("does not open a session at rest on half its state", async () => {
+    const handlers = await attachTab()
+    deliverHead(handlers, { status: "connected" })
+    expect(conn().status).toBe("connecting")
   })
 })

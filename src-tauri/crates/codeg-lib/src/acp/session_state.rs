@@ -3570,6 +3570,19 @@ impl SessionState {
         self.snapshot(false)
     }
 
+    /// What a client needs first, small however long the turn is: the status,
+    /// what waits for the user, the notes. [`Self::to_snapshot_without_live`]
+    /// less the lists that grow with the turn or are long by nature, which only
+    /// the whole snapshot carries.
+    pub fn to_snapshot_head(&self) -> LiveSessionSnapshot {
+        LiveSessionSnapshot {
+            available_commands: Vec::new(),
+            async_tasks: Vec::new(),
+            tool_cards: Vec::new(),
+            ..self.snapshot(false)
+        }
+    }
+
     fn snapshot(&self, with_live: bool) -> LiveSessionSnapshot {
         let (live_message, active_tool_calls) = if with_live {
             (self.live_message.clone(), self.snapshot_tool_calls())

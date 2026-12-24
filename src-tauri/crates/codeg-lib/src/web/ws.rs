@@ -13,8 +13,8 @@ use tokio::task::JoinHandle;
 use super::live_images;
 use super::shutdown::ShutdownSignal;
 use super::ws_attach::{self, ClientMsg, DetachReason, ServerMsg, OUTBOUND_CAPACITY};
-use super::ws_frame_cap::{self, Frame, FrameBudget};
-use super::ws_liveness::{self, send_bounded, PeerLiveness, Tick};
+use super::ws_frame_cap::{self, Frame, FrameBudget, SNAPSHOT_HEAD_BYTES};
+use super::ws_liveness::{self, send_bounded, PeerLiveness, SendFailed, Tick};
 use crate::app_state::AppState;
 use crate::logging::throttle::{LagLogThrottle, LeadingEdgeThrottle, LAG_LOG_WINDOW};
 use crate::presence::{ClientKind, PresenceReport, SocketPresence};
@@ -67,10 +67,25 @@ pub async fn ws_handler(
         .and_then(|v| v.to_str().ok());
     let kind = ClientKind::from_ws_protocols(offered);
     let budget = FrameBudget::for_client(offered);
+    let deflate = ws_frame_cap::takes_deflate(offered);
     ws.protocols([super::auth::WS_EVENT_PROTOCOL])
         .on_upgrade(move |socket| {
-            handle_ws_connection(socket, state, shutdown_signal, kind, budget)
+            handle_ws_connection(socket, state, shutdown_signal, kind, budget, deflate)
         })
+}
+
+/// Send one frame, compressed for a client that takes it (`deflate`).
+async fn send_frame(socket: &mut WebSocket, text: String, deflate: bool) -> Result<(), SendFailed> {
+    let packed = if deflate {
+        ws_frame_cap::deflate(&text)
+    } else {
+        None
+    };
+    let message = match packed {
+        Some(packed) => Message::Binary(packed.into()),
+        None => Message::Text(text.into()),
+    };
+    send_bounded(socket.send(message)).await
 }
 
 /// Log a frame that had to be shrunk to fit this client's budget. Sizes and
@@ -87,13 +102,15 @@ fn log_cut_frame(
     };
     if let Some(summary) = throttle.record(1) {
         tracing::warn!(
-            "[WS] {kind} frame of {} bytes is past this client's {}-byte budget; moved {} \
-             image(s) out by reference, left out {} finished tool payload(s), cut {} string \
-             field(s){}; sent {} bytes ({} oversized frame(s) since the last report)",
+            "[WS] {kind} frame of {} bytes shrunk for this client's {}-byte budget; moved {} \
+             image(s) out by reference, left out {} finished tool payload(s) and {} older \
+             step(s), cut {} string field(s){}; sent {} bytes ({} oversized frame(s) since the \
+             last report)",
             shrunk.original_bytes,
             budget.limit().unwrap_or_default(),
             shrunk.images,
             shrunk.tool_payloads,
+            shrunk.steps,
             shrunk.fields,
             if shrunk.dropped {
                 "; still too large, sent a frame_dropped notice instead"
@@ -112,6 +129,7 @@ async fn handle_ws_connection(
     shutdown_signal: Arc<ShutdownSignal>,
     kind: ClientKind,
     budget: FrameBudget,
+    deflate: bool,
 ) {
     // Late handshake guard: if shutdown already fired before this task
     // even started, exit before subscribing to anything else.
@@ -255,18 +273,32 @@ async fn handle_ws_connection(
             // Outbound queue (per-attach forwarders + main-loop direct sends).
             outgoing = outbound_rx.recv() => {
                 match outgoing {
-                    Some(msg) => {
+                    Some(mut msg) => {
+                        let head = msg.take_head();
                         // Budgeted: snapshots, replays and live events can carry
                         // whole transcript turns, and a client with a message
                         // limit loses its stream on the first frame past it.
                         // A client without one gets every frame as serialized.
-                        match ws_frame_cap::to_frame_text(&msg, budget, live_images::store()) {
+                        match ws_frame_cap::to_attach_text(&msg, budget, live_images::store()) {
                             Ok(frame) => {
                                 log_cut_frame(&frame, "attach", budget, &mut cut_throttle);
-                                if send_bounded(socket.send(Message::Text(frame.text.into())))
-                                    .await
-                                    .is_err()
+                                // What waits for the user must not wait behind
+                                // a snapshot a slow line takes a while for.
+                                if let Some(Ok(head)) = head
+                                    .filter(|_| frame.text.len() > SNAPSHOT_HEAD_BYTES)
+                                    .map(|head| {
+                                        ws_frame_cap::to_attach_text(
+                                            &head,
+                                            budget,
+                                            live_images::store(),
+                                        )
+                                    })
                                 {
+                                    if send_frame(&mut socket, head.text, deflate).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                if send_frame(&mut socket, frame.text, deflate).await.is_err() {
                                     break;
                                 }
                             }
@@ -292,10 +324,7 @@ async fn handle_ws_connection(
                             ws_frame_cap::to_frame_text(&event, budget, live_images::store())
                         {
                             log_cut_frame(&frame, "broadcast", budget, &mut cut_throttle);
-                            if send_bounded(socket.send(Message::Text(frame.text.into())))
-                                .await
-                                .is_err()
-                            {
+                            if send_frame(&mut socket, frame.text, deflate).await.is_err() {
                                 break;
                             }
                         }
@@ -387,6 +416,7 @@ async fn handle_client_msg(
             subscription_id,
             connection_id,
             since_seq,
+            head_first,
         } => {
             // Re-attach with the same subscription_id replaces the prior
             // forwarder. Abort the old one first so its receiver drops
@@ -401,6 +431,7 @@ async fn handle_client_msg(
                 subscription_id.clone(),
                 connection_id,
                 since_seq,
+                head_first,
             )
             .await
             {

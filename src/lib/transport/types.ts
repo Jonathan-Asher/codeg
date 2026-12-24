@@ -65,6 +65,14 @@ export type AttachDetachReason =
  */
 export interface AttachHandlers {
   onSnapshot(snapshot: LiveSessionSnapshot, eventSeq: number): void
+  /**
+   * What waits for the user, ahead of a snapshot large enough to take a slow
+   * line a while: the status, an open approval, question or plan approval.
+   * The rest of the session is not in it (no running reply, no commands, no
+   * tasks), and `onSnapshot` follows with everything, as of the same moment.
+   * A server that predates it sends only the snapshot.
+   */
+  onSnapshotHead?(head: LiveSessionSnapshot): void
   onReplay(events: EventEnvelope[], highWaterSeq: number): void
   onEvent(envelope: EventEnvelope): void
   onDetached(reason: AttachDetachReason): void
@@ -72,9 +80,10 @@ export interface AttachHandlers {
    * The server had to shrink a frame of this subscription to fit the socket's
    * budget (`frame_cut`): what it carried is an incomplete copy — images by
    * reference, long tool output cut — and the conversation's own detail is
-   * the complete one. Called after the frame's own handler.
+   * the complete one. Called after the frame's own handler, with the kind of
+   * frame it was.
    */
-  onFrameCut?(): void
+  onFrameCut?(frame: "snapshot" | "replay" | "event"): void
 }
 
 export interface AttachOptions {

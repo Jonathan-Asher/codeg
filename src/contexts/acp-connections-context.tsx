@@ -522,6 +522,12 @@ export interface ConnectionState {
    *  blocked on). Set from a `plan_approval_request` event or a snapshot's
    *  `pending_plan_approval`; cleared on `plan_approval_resolved` or turn end. */
   pendingPlanApproval: PendingPlanApprovalState | null
+  /** Ids of the approvals, questions and plan approvals settled while this
+   *  client followed the connection, newest last (`settledRequests`). A
+   *  snapshot can be older than the answer to the card it carries: on a slow
+   *  line it is still arriving when the user, who has the card already, has
+   *  answered. Absent until the first. */
+  settledRequestIds?: readonly string[]
   /** What the assistant that dispatched this session answers here for the
    *  owner (personal agent 7.3.1): its questions and plan approvals are not
    *  notified here — one forwarded to the owner (`ask_forwarded`) is the
@@ -876,6 +882,14 @@ type Action =
     }
   | {
       type: "HYDRATE_FROM_SNAPSHOT"
+      contextKey: string
+      patch: import("@/lib/snapshot-denormalize").SnapshotPatch
+    }
+  | {
+      /** What waits for the user, ahead of the snapshot it belongs to (see
+       *  `AttachHandlers.onSnapshotHead`). Only those fields of the patch are
+       *  read. */
+      type: "HYDRATE_HEAD"
       contextKey: string
       patch: import("@/lib/snapshot-denormalize").SnapshotPatch
     }
@@ -2735,6 +2749,43 @@ function foldCancelledTurnReport(
   return { ...turn, message: { ...turn.message, content: next } }
 }
 
+/** Requests remembered as settled, per connection: more than can be answered
+ *  while one snapshot is on its way. */
+const SETTLED_REQUESTS_KEPT = 32
+
+/** `conn.settledRequestIds` with `id` added. */
+function settledRequests(
+  conn: ConnectionState,
+  id: string | null | undefined
+): readonly string[] | undefined {
+  if (!id || conn.settledRequestIds?.includes(id)) return conn.settledRequestIds
+  return [...(conn.settledRequestIds ?? []), id].slice(-SETTLED_REQUESTS_KEPT)
+}
+
+/** The requests a snapshot (or its head) says are open, less the ones already
+ *  settled here. */
+function openRequestsOf(
+  conn: ConnectionState,
+  patch: import("@/lib/snapshot-denormalize").SnapshotPatch
+) {
+  const open = <T,>(request: T | null, id: string | undefined): T | null =>
+    id !== undefined && conn.settledRequestIds?.includes(id) ? null : request
+  return {
+    pendingPermission: open(
+      patch.pendingPermission,
+      patch.pendingPermission?.request_id
+    ),
+    pendingAskQuestion: open(
+      patch.pendingAskQuestion,
+      patch.pendingAskQuestion?.question_id
+    ),
+    pendingPlanApproval: open(
+      patch.pendingPlanApproval,
+      patch.pendingPlanApproval?.approval_id
+    ),
+  }
+}
+
 function connectionsReducer(
   state: ConnectionsMap,
   action: Action
@@ -3051,8 +3102,9 @@ function connectionsReducer(
           ? carryKimiMcpOAuth(current.liveMessage, action.patch.liveMessage)
           : action.patch.liveMessage
       )
+      const openRequests = openRequestsOf(current, action.patch)
       const hydratedPendingPermission = mergePendingPermissionWithLiveMessage(
-        action.patch.pendingPermission,
+        openRequests.pendingPermission,
         hydratedLiveMessage ?? current.liveMessage
       )
       const next = new Map(state)
@@ -3103,8 +3155,8 @@ function connectionsReducer(
         // as strips again.
         steeredMessageIds: steeringIdsOf(hydratedLiveMessage),
         pendingPermission: hydratedPendingPermission,
-        pendingAskQuestion: action.patch.pendingAskQuestion,
-        pendingPlanApproval: action.patch.pendingPlanApproval,
+        pendingAskQuestion: openRequests.pendingAskQuestion,
+        pendingPlanApproval: openRequests.pendingPlanApproval,
         askDelegate: action.patch.askDelegate ?? null,
         pendingUserMessage: action.patch.pendingUserMessage,
         promptCapabilities: mergedPromptCapabilities,
@@ -3162,6 +3214,55 @@ function connectionsReducer(
         // attached after it (the one-shot `turn_complete` won't replay).
         lastStopReason: action.patch.lastStopReason,
         lastAppliedSeq: action.patch.eventSeq,
+      })
+      return next
+    }
+
+    case "HYDRATE_HEAD": {
+      const current = state.get(action.contextKey)
+      const { patch } = action
+      if (!current || current.connectionId !== patch.connectionId) return state
+      // The same guard as the snapshot's: what is in memory is newer.
+      if (patch.eventSeq <= current.lastAppliedSeq) return state
+      // A turn that ended meanwhile is the snapshot's to settle: it brings the
+      // reply that goes with the end.
+      if (current.status === "prompting" && patch.status !== "prompting") {
+        return state
+      }
+      const openRequests = openRequestsOf(current, patch)
+      // Nothing runs and nothing waits: a session at rest opens on its whole
+      // snapshot, all at once.
+      if (
+        patch.status !== "prompting" &&
+        !openRequests.pendingPermission &&
+        !openRequests.pendingAskQuestion &&
+        !openRequests.pendingPlanApproval
+      ) {
+        return state
+      }
+      const attachPhase = patch.attachPhase ?? current.attachPhase
+      const next = new Map(state)
+      // `lastAppliedSeq` stays where it is: the snapshot is as of the same
+      // moment, and has to count as news when it lands.
+      next.set(action.contextKey, {
+        ...current,
+        status: statusWhileAttaching(patch.status, attachPhase),
+        attachPhase,
+        sessionId: patch.sessionId,
+        modes: current.modes ?? patch.modes,
+        configOptions: current.configOptions ?? patch.configOptions,
+        promptCapabilities: patch.promptCapabilities,
+        selectorsReady: patch.selectorsReady || current.selectorsReady,
+        hasPrompted: patch.hasPrompted || current.hasPrompted,
+        awaitingBackground:
+          patch.status === "prompting" && patch.awaitingBackground,
+        nativeSteering: patch.nativeSteering,
+        askDelegate: patch.askDelegate ?? null,
+        ...openRequests,
+        pendingPermission: mergePendingPermissionWithLiveMessage(
+          openRequests.pendingPermission,
+          current.liveMessage
+        ),
       })
       return next
     }
@@ -3799,6 +3900,10 @@ function connectionsReducer(
       next.set(action.contextKey, {
         ...conn,
         pendingPermission: null,
+        settledRequestIds: settledRequests(
+          conn,
+          conn.pendingPermission?.request_id
+        ),
       })
       return next
     }
@@ -3859,6 +3964,10 @@ function connectionsReducer(
       next.set(action.contextKey, {
         ...conn,
         pendingAskQuestion: null,
+        settledRequestIds: settledRequests(
+          conn,
+          conn.pendingAskQuestion?.question_id
+        ),
       })
       return next
     }
@@ -3898,6 +4007,10 @@ function connectionsReducer(
       next.set(action.contextKey, {
         ...conn,
         pendingPlanApproval: null,
+        settledRequestIds: settledRequests(
+          conn,
+          conn.pendingPlanApproval?.approval_id
+        ),
       })
       return next
     }
@@ -8402,6 +8515,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
 
       let activeSub: EventStreamSubscription | null = null
       const handlers: AttachHandlers = {
+        onSnapshotHead: (head) => {
+          // The snapshot itself is still arriving. No flush: this leaves the
+          // live message alone.
+          dispatch({
+            type: "HYDRATE_HEAD",
+            contextKey,
+            patch: denormalizeSnapshot(head),
+          })
+          lastActivityRef.current.set(contextKey, Date.now())
+        },
         onSnapshot: (snapshot) => {
           // Land anything still coalescing BEFORE the snapshot replaces the
           // live message. This handler also runs on an attach-stream
@@ -8467,12 +8590,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         onEvent: (envelope) => {
           applyMappedEnvelope(contextKey, envelope)
         },
-        onFrameCut: () => {
+        onFrameCut: (frame) => {
           // The frame just applied was shrunk to fit this socket: images came
-          // by reference, long output cut. Never leave that copy standing in
-          // for the real one — reload the conversation from its transcript
-          // (keeping the live reply while the turn runs), and once more when
-          // the turn ends.
+          // by reference, older steps were left out, long output cut. Never
+          // leave that copy standing in for the real one — reload the
+          // conversation from its transcript (keeping the live reply while the
+          // turn runs), and once more when the turn ends.
           const conn = storeRef.current.connections.get(contextKey)
           const conversationId = conn?.sessionId
             ? getConversationIdByExternalIdFromStore(conn.sessionId)
@@ -8480,6 +8603,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           if (conversationId == null) return
           const prompting = conn?.status === "prompting"
           if (prompting) frameCutDuringTurn.add(contextKey)
+          // A snapshot of a running turn: the live reply stands in for the
+          // transcript's copy until the turn ends, so a reload now would show
+          // nothing new, and would share a slow line with what follows.
+          if (prompting && frame === "snapshot") return
           const now = Date.now()
           if (
             now - (frameCutResyncAt.get(contextKey) ?? 0) <

@@ -27,6 +27,51 @@ function handlers(order: string[]): AttachHandlers {
   }
 }
 
+describe("WebEventStream snapshot_head", () => {
+  const frame = (type: string, subscriptionId: string) => ({
+    type,
+    subscription_id: subscriptionId,
+    connection_id: "conn-1",
+    snapshot: {} as LiveSessionSnapshot,
+    event_seq: 4,
+    frame_cut: true,
+  })
+
+  it("asks for one with every attach and delivers it as no snapshot", () => {
+    const wire = host()
+    const stream = new WebEventStream(wire)
+    const order: string[] = []
+    const h = {
+      ...handlers(order),
+      onSnapshotHead: vi.fn(() => order.push("head")),
+    }
+    const sub = stream.attach("conn-1", {}, h)
+    expect(wire.sent).toEqual([
+      {
+        action: "attach",
+        subscription_id: sub.subscriptionId,
+        connection_id: "conn-1",
+        since_seq: undefined,
+        head_first: true,
+      },
+    ])
+
+    stream.handleServerFrame(frame("snapshot_head", sub.subscriptionId))
+    expect(order).toEqual(["head"])
+    stream.handleServerFrame(frame("snapshot", sub.subscriptionId))
+    expect(order).toEqual(["head", "snapshot", "cut"])
+    expect(h.onFrameCut).toHaveBeenCalledWith("snapshot")
+  })
+
+  it("is nothing to a surface that does not listen for it", () => {
+    const stream = new WebEventStream(host())
+    const order: string[] = []
+    const sub = stream.attach("conn-1", {}, handlers(order))
+    stream.handleServerFrame(frame("snapshot_head", sub.subscriptionId))
+    expect(order).toEqual([])
+  })
+})
+
 describe("WebEventStream frame_cut", () => {
   it("reports a shrunk frame after applying it", () => {
     const stream = new WebEventStream(host())

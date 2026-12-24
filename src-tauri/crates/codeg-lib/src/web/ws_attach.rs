@@ -46,6 +46,11 @@ pub enum ClientMsg {
         connection_id: String,
         #[serde(default)]
         since_seq: Option<u64>,
+        /// The client knows `snapshot_head`: send one before a snapshot that
+        /// takes a slow line a while. A server that predates it ignores the
+        /// field and sends its one snapshot, as it always did.
+        #[serde(default)]
+        head_first: bool,
     },
     /// Cancel a prior `attach` by `subscription_id`.
     Detach { subscription_id: String },
@@ -79,6 +84,22 @@ pub enum ServerMsg {
     /// `seq > event_seq`. The snapshot is `Box`'d so the enum variant size
     /// doesn't dominate every other (small) variant.
     Snapshot {
+        subscription_id: String,
+        connection_id: String,
+        snapshot: Box<LiveSessionSnapshot>,
+        event_seq: u64,
+        /// What goes before it as a `SnapshotHead`, if the client asked for
+        /// one (`head_first`) and the snapshot turns out large enough.
+        #[serde(skip)]
+        head: Option<Box<LiveSessionSnapshot>>,
+    },
+    /// What waits for the user, ahead of the `Snapshot` it belongs to, which
+    /// follows on the same socket and is as of the same `event_seq`: the
+    /// status, an open approval, question or plan approval, the notes
+    /// (`SessionState::to_snapshot_head`). It holds no part of the running
+    /// reply and says so by nothing: a client applies only the fields above
+    /// and does not take `event_seq` as reached.
+    SnapshotHead {
         subscription_id: String,
         connection_id: String,
         snapshot: Box<LiveSessionSnapshot>,
@@ -122,6 +143,28 @@ pub enum DetachReason {
     ServerShutdown,
 }
 
+impl ServerMsg {
+    /// The head to send before this message, taken out of it.
+    pub fn take_head(&mut self) -> Option<ServerMsg> {
+        let ServerMsg::Snapshot {
+            subscription_id,
+            connection_id,
+            event_seq,
+            head,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(ServerMsg::SnapshotHead {
+            subscription_id: subscription_id.clone(),
+            connection_id: connection_id.clone(),
+            snapshot: head.take()?,
+            event_seq: *event_seq,
+        })
+    }
+}
+
 /// Decision returned by the attach handler describing what frame to send
 /// back to the client and which `broadcast::Receiver` to forward live
 /// events from.
@@ -144,6 +187,7 @@ pub async fn handle_attach(
     subscription_id: String,
     connection_id: String,
     since_seq: Option<u64>,
+    head_first: bool,
 ) -> Result<AttachOutcome, DetachReason> {
     let state_arc = manager
         .get_state(&connection_id)
@@ -165,6 +209,7 @@ pub async fn handle_attach(
         connection_id: connection_id.clone(),
         snapshot: Box::new(s.to_snapshot()),
         event_seq: s.event_seq,
+        head: head_first.then(|| Box::new(s.to_snapshot_head())),
     };
 
     let initial_msg = match since_seq {
