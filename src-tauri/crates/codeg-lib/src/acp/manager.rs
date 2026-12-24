@@ -1200,8 +1200,10 @@ impl ConnectionManager {
             None,
         );
         state.status = ConnectionStatus::Connected;
-        // A synthetic connection stands for one whose session is open.
-        state.attach_phase = AttachPhase::Ready;
+        // A synthetic connection stands for one whose session is open, and says
+        // so to whoever waits for that too: a caller resuming onto it would
+        // otherwise sit out the whole handshake timeout.
+        state.set_attach_phase(AttachPhase::Ready);
         let conn = AgentConnection {
             id: id.to_string(),
             agent_type,
@@ -1246,8 +1248,10 @@ impl ConnectionManager {
             None,
         );
         state.status = ConnectionStatus::Connected;
-        // A synthetic connection stands for one whose session is open.
-        state.attach_phase = AttachPhase::Ready;
+        // A synthetic connection stands for one whose session is open, and says
+        // so to whoever waits for that too: a caller resuming onto it would
+        // otherwise sit out the whole handshake timeout.
+        state.set_attach_phase(AttachPhase::Ready);
         let conn = AgentConnection {
             id: id.to_string(),
             agent_type,
