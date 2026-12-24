@@ -30,7 +30,7 @@ core-foundation = "0.10"
 core-foundation-sys = "0.8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSPasteboardItem"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSObject", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSObject", "NSString"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

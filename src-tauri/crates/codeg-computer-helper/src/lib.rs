@@ -186,14 +186,14 @@ struct Channel {
 /// that passed the check: same pid, same incarnation of it.
 pub struct PeerGuard {
     #[cfg(target_os = "macos")]
-    token: super::codesign::AuditToken,
+    token: codeg_computer_protocol::codesign::AuditToken,
 }
 
 impl PeerGuard {
     fn still_peer(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            super::codesign::peer_audit_token(0).is_ok_and(|now| {
+            codeg_computer_protocol::codesign::peer_audit_token(0).is_ok_and(|now| {
                 now.pid() == self.token.pid() && now.pid_version() == self.token.pid_version()
             })
         }
@@ -702,7 +702,7 @@ impl Delivery {
         if self.stopped.load(Ordering::Acquire) > self.stop {
             return Err(stopped());
         }
-        if super::procinfo::process_start(self.pid) != Some(self.started_at) {
+        if codeg_computer_protocol::procinfo::process_start(self.pid) != Some(self.started_at) {
             return Err(HelperError::new(
                 HelperErrorCode::NoSuchWindow,
                 "the window's process is gone",
@@ -738,14 +738,14 @@ impl Delivery {
     fn content_start(&self, run: ProcessRun) -> Option<u64> {
         #[cfg(windows)]
         {
-            super::procinfo::process_start_while(run.pid, || {
+            codeg_computer_protocol::procinfo::process_start_while(run.pid, || {
                 hwnd::frame_holds(self.window_id, self.pid, run.pid) != Some(false)
             })
         }
         #[cfg(not(windows))]
         {
             let _ = self.window_id;
-            super::procinfo::process_start(run.pid)
+            codeg_computer_protocol::procinfo::process_start(run.pid)
         }
     }
 }
@@ -863,7 +863,9 @@ async fn handle_op(
             let driver = state.driver(stop).await?;
             value(state.list_windows(&driver, pid).await?)
         }
-        HelperOp::ProcessStart { pid } => value(super::procinfo::process_start(pid)),
+        HelperOp::ProcessStart { pid } => {
+            value(codeg_computer_protocol::procinfo::process_start(pid))
+        }
         HelperOp::Capture {
             pid,
             window_id,
