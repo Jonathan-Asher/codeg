@@ -288,6 +288,63 @@ describe("useSessionFeedback", () => {
     expect(result.current.steerAvailable).toBe(true)
   })
 
+  it("offers the insert from the live connection when the snapshot read fails", async () => {
+    // A long turn's live state is tens of megabytes; on a slow line every read
+    // of it times out while the connection itself is fine.
+    mockSnapshot.mockRejectedValue(new Error("timed out"))
+    const { result } = renderHook(() =>
+      useSessionFeedback({ ...baseProps, liveNativeSteering: true })
+    )
+
+    await waitFor(() => expect(result.current.steerAvailable).toBe(true))
+    expect(result.current.channel).toBe("native")
+    expect(result.current.canSubmit).toBe(true)
+    // Only the note hydration reads the snapshot, never the capability check.
+    expect(mockSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it("follows the live connection across a connection change", async () => {
+    mockSnapshot.mockRejectedValue(new Error("timed out"))
+    const { result, rerender } = renderHook(
+      (props: UseSessionFeedbackArgs) => useSessionFeedback(props),
+      { initialProps: { ...baseProps, liveNativeSteering: true } }
+    )
+    await waitFor(() => expect(result.current.steerAvailable).toBe(true))
+
+    rerender({ ...baseProps, connectionId: "c2", liveNativeSteering: true })
+    await waitFor(() => expect(result.current.steerAvailable).toBe(true))
+
+    rerender({ ...baseProps, connectionId: "c3", liveNativeSteering: false })
+    await waitFor(() => expect(result.current.steerAvailable).toBe(false))
+  })
+
+  it("does not let the live connection undo a proven downgrade", async () => {
+    mockSnapshot.mockResolvedValue(
+      snapshot({
+        feedback_tool_available: true,
+        native_steering_available: true,
+      })
+    )
+    mockSubmit.mockResolvedValue(note("n1", "hi", "pending"))
+    const { result, rerender } = renderHook(
+      (props: UseSessionFeedbackArgs) => useSessionFeedback(props),
+      { initialProps: { ...baseProps, liveNativeSteering: true } }
+    )
+    await waitFor(() => expect(result.current.channel).toBe("native"))
+    await act(async () => {
+      await result.current.submit("hi")
+    })
+    expect(result.current.channel).toBe("pull")
+
+    rerender({ ...baseProps, liveNativeSteering: false })
+    rerender({ ...baseProps, liveNativeSteering: true })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(result.current.channel).toBe("pull")
+    expect(result.current.steerAvailable).toBe(true)
+  })
+
   it("stays on the pull channel when only the tool is available", async () => {
     mockSnapshot.mockResolvedValue(
       snapshot({

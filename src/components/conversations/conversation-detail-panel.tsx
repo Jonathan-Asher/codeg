@@ -4479,6 +4479,7 @@ const ConversationTabView = memo(function ConversationTabView({
     // Notes the transcript adopted as mid-turn user turns show as messages,
     // not as strips above the composer.
     steeredMessageIds: conn.steeredMessageIds,
+    liveNativeSteering: conn.nativeSteering,
     onResendAsPrompt: resendFeedbackAsPrompt,
     onSteerSending: useCallback(
       (note: {

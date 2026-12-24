@@ -77,6 +77,15 @@ export interface UseSessionFeedbackArgs {
    * leave a message showing in neither place.
    */
   steeredMessageIds?: readonly string[]
+  /**
+   * What the live connection itself says about the native push channel
+   * (`ConnectionState.nativeSteering`, from the attach snapshot). It arrives
+   * with the session, however large; the snapshot reads below fetch the whole
+   * live state again over HTTP, and a long turn's can be tens of megabytes. On
+   * a slow line those time out, and going by them alone left a working session
+   * with no way to insert a message.
+   */
+  liveNativeSteering?: boolean
   /** Reroute a note as an ordinary prompt when the turn ended before it could be
    *  submitted (turn-end race). */
   onResendAsPrompt?: (text: string) => void
@@ -164,6 +173,7 @@ export function useSessionFeedback({
   connStatus,
   enabled,
   steeredMessageIds,
+  liveNativeSteering = false,
   onResendAsPrompt,
   onSteerSending,
   onSteerFailed,
@@ -290,6 +300,17 @@ export function useSessionFeedback({
     }
   }, [connectionId, enabled])
 
+  // The live connection already said this session takes messages mid-turn: no
+  // need to wait for a read that may never finish. Declared after the reset
+  // above, so on a connection change the reset runs first. Upgrade only, and
+  // never past a downgrade the submit result proved.
+  useEffect(() => {
+    if (!enabled || !connectionId || !liveNativeSteering) return
+    if (steeringDowngradedRef.current) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNativeSteering(true)
+  }, [enabled, connectionId, liveNativeSteering])
+
   // Self-heal capability flags. The hydrate above is keyed on `connectionId`,
   // which appears the moment a NEW conversation's connection is created — while
   // it's still "connecting", BEFORE the backend sets `feedback_tool_available`
@@ -299,6 +320,8 @@ export function useSessionFeedback({
   // a `false` no-ops so this can't loop, and it stops once both are known).
   useEffect(() => {
     if (!enabled || !connectionId || (toolAvailable && nativeSteering)) return
+    // Known from the connection: do not download the live state again for it.
+    if (liveNativeSteering && !steeringDowngradedRef.current) return
     if (connStatus !== "connected" && connStatus !== "prompting") return
     let cancelled = false
     void acpGetSessionSnapshot(connectionId)
@@ -314,7 +337,14 @@ export function useSessionFeedback({
     return () => {
       cancelled = true
     }
-  }, [enabled, connectionId, connStatus, toolAvailable, nativeSteering])
+  }, [
+    enabled,
+    connectionId,
+    connStatus,
+    toolAvailable,
+    nativeSteering,
+    liveNativeSteering,
+  ])
 
   // Build the note list from the live event stream, scoped to this connection.
   useAcpEvent(
