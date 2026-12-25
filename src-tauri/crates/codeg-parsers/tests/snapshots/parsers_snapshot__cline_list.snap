@@ -1,14 +1,14 @@
 ---
-source: crates/codeg-lib/tests/parsers_snapshot.rs
-expression: conversations
+source: crates/codeg-parsers/tests/parsers_snapshot.rs
+expression: summaries
 ---
 [
   {
-    "id": "oc-sess-001",
-    "agent_type": "open_code",
+    "id": "1740825600000",
+    "agent_type": "cline",
     "folder_path": "/tmp/demo",
     "folder_name": "demo",
-    "title": "OpenCode demo session",
+    "title": "ping",
     "started_at": "[ts]",
     "ended_at": "[ts]",
     "message_count": 2,

@@ -1,18 +1,18 @@
 ---
-source: crates/codeg-lib/tests/parsers_snapshot.rs
+source: crates/codeg-parsers/tests/parsers_snapshot.rs
 expression: summaries
 ---
 [
   {
-    "id": "codex-sess-001",
-    "agent_type": "codex",
+    "id": "claude-sess-001",
+    "agent_type": "claude_code",
     "folder_path": "/tmp/demo",
     "folder_name": "demo",
-    "title": "ping",
+    "title": "hello",
     "started_at": "[ts]",
     "ended_at": "[ts]",
     "message_count": 2,
-    "model": "gpt-5.1-codex",
+    "model": "claude-sonnet-4-6",
     "git_branch": "main"
   }
 ]

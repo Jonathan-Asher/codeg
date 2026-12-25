@@ -10133,7 +10133,7 @@ mod tests {
 
         let fixture = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/claude/mid_turn_insert.jsonl"),
+                .join("../codeg-parsers/tests/fixtures/claude/mid_turn_insert.jsonl"),
         )
         .expect("mid_turn_insert fixture");
         let session = "55361c2c-d146-48e2-8b54-fb516c5979b1";

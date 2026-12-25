@@ -13,8 +13,8 @@
 use std::fs;
 use std::path::Path;
 
-use codeg_lib::models::{ContentBlock, TurnRole};
-use codeg_lib::parsers::{
+use codeg_parsers::models::{ContentBlock, TurnRole};
+use codeg_parsers::parsers::{
     claude::ClaudeParser, cline::ClineParser, codex::CodexParser, gemini::GeminiParser,
     hermes::HermesParser, kimi_code::KimiCodeParser, kiro::KiroParser, openclaw::OpenClawParser,
     opencode::OpenCodeParser, pi::PiParser, AgentParser,
@@ -122,7 +122,7 @@ fn claude_mid_turn_insert_snapshot() {
 /// a client gets it, through the frame pass (`sanitize_detail`).
 #[test]
 fn claude_talk_mode_snapshot() {
-    use codeg_lib::acp::talk_frame::{render, TalkFrameMode};
+    use codeg_parsers::acp::talk_frame::{render, TalkFrameMode};
 
     let temp = tempfile::tempdir().expect("create tempdir");
     let base = temp.path().to_path_buf();
@@ -203,7 +203,7 @@ fn claude_talk_mode_snapshot() {
 
     let parser = ClaudeParser::with_base_dir(base);
     let mut detail = parser.get_conversation(session_id).expect("detail claude");
-    codeg_lib::parsers::sanitize_detail(&mut detail);
+    codeg_parsers::parsers::sanitize_detail(&mut detail);
 
     let users: Vec<_> = detail
         .turns

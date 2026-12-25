@@ -1,18 +1,18 @@
 ---
-source: crates/codeg-lib/tests/parsers_snapshot.rs
+source: crates/codeg-parsers/tests/parsers_snapshot.rs
 expression: summaries
 ---
 [
   {
-    "id": "1740825600000",
-    "agent_type": "cline",
+    "id": "test-agent/openclaw-sess-001/a1",
+    "agent_type": "open_claw",
     "folder_path": "/tmp/demo",
     "folder_name": "demo",
-    "title": "ping",
+    "title": "Hello",
     "started_at": "[ts]",
     "ended_at": "[ts]",
     "message_count": 2,
-    "model": "claude-sonnet-4-6",
+    "model": null,
     "git_branch": null
   }
 ]

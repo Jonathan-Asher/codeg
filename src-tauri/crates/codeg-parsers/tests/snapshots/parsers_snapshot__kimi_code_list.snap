@@ -1,18 +1,18 @@
 ---
-source: crates/codeg-lib/tests/parsers_snapshot.rs
+source: crates/codeg-parsers/tests/parsers_snapshot.rs
 expression: summaries
 ---
 [
   {
-    "id": "test-agent/openclaw-sess-001/a1",
-    "agent_type": "open_claw",
+    "id": "session_kimi_001",
+    "agent_type": "kimi_code",
     "folder_path": "/tmp/demo",
     "folder_name": "demo",
-    "title": "Hello",
+    "title": "build the app",
     "started_at": "[ts]",
     "ended_at": "[ts]",
     "message_count": 2,
-    "model": null,
+    "model": "kimi-k2.7-code",
     "git_branch": null
   }
 ]

@@ -1,5 +1,5 @@
 ---
-source: crates/codeg-lib/tests/parsers_snapshot.rs
+source: crates/codeg-parsers/tests/parsers_snapshot.rs
 expression: conversations
 ---
 [
