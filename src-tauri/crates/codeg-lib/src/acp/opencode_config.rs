@@ -21,6 +21,9 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use crate::parsers::AgentEnv;
 
     #[test]
     fn the_dir_follows_opencode_config_dir_then_xdg() {
