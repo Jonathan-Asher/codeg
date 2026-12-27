@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -341,7 +341,10 @@ describe("AskQuestionCard", () => {
     expect(onAnswer).toHaveBeenCalledTimes(1)
     expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Skip" })).toBeDisabled()
-    expect(screen.getByRole("radio", { name: /Incremental/ })).toBeDisabled()
+    expect(screen.getByRole("radio", { name: /Incremental/ })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
     expect(container.querySelector(".animate-spin")).not.toBeNull()
     d.resolve()
   })
@@ -591,6 +594,110 @@ describe("AskQuestionCard", () => {
     // Submit would post an empty affirmative answer instead of a decline.
     const { container } = renderWith({ ...single, questions: [] }, vi.fn())
     expect(container).toBeEmptyDOMElement()
+  })
+})
+
+describe("AskQuestionCard text selection", () => {
+  afterEach(() => window.getSelection()?.removeAllRanges())
+
+  const selectText = (el: Node) => window.getSelection()?.selectAllChildren(el)
+
+  /** Press on `row`, move by `dx` (selecting `picked` on the way, as the
+   *  browser does) and let go on it. */
+  const drag = (row: HTMLElement, dx: number, picked?: Node) => {
+    fireEvent.mouseDown(row, { detail: 1, clientX: 50, clientY: 10 })
+    if (picked) selectText(picked)
+    fireEvent.mouseUp(row, { detail: 1, clientX: 50 + dx, clientY: 10 })
+    fireEvent.click(row, { detail: 1, clientX: 50 + dx, clientY: 10 })
+  }
+
+  const press = (row: HTMLElement, detail: number) => {
+    fireEvent.mouseDown(row, { detail })
+    fireEvent.mouseUp(row, { detail })
+    fireEvent.click(row, { detail })
+  }
+
+  it("leaves the text of an option to the mouse", () => {
+    renderCard(single)
+    const row = screen.getByRole("radio", { name: /Incremental/ })
+    // WebKit selects nothing inside a button, whatever its styles say.
+    expect(row.closest("button")).toBeNull()
+    expect(row.closest(".select-none")).toBeNull()
+    expect(fireEvent.mouseDown(row)).toBe(true)
+    // The key hint is not part of the answer.
+    expect(row.querySelector("kbd")).toHaveClass("select-none")
+  })
+
+  it("picks nothing when a drag selected text, and picks on a plain click", () => {
+    renderCard(single)
+    const row = screen.getByRole("radio", { name: /Incremental/ })
+    drag(row, 80, screen.getByText("smaller diffs"))
+    expect(row).not.toBeChecked()
+    expect(window.getSelection()?.toString()).toBe("smaller diffs")
+    // The text is still selected when the click on top of it lands.
+    drag(row, 0)
+    expect(row).toBeChecked()
+  })
+
+  it("takes an unsteady click, or a drag over no text, for a click", () => {
+    renderCard(multi)
+    const auth = screen.getByRole("checkbox", { name: "auth" })
+    drag(auth, 2, screen.getByText("auth"))
+    expect(auth).toBeChecked()
+    expect(window.getSelection()?.toString()).toBe("")
+    const ui = screen.getByRole("checkbox", { name: "ui" })
+    drag(ui, 80)
+    expect(ui).toBeChecked()
+  })
+
+  it("leaves the answers as they were after a double or triple click", () => {
+    const onAnswer = renderCard(multi)
+    const auth = screen.getByRole("checkbox", { name: "auth" })
+    const billing = screen.getByRole("checkbox", { name: "billing" })
+    press(billing, 1)
+    for (const row of [auth, billing]) {
+      const before = row.getAttribute("aria-checked")
+      press(row, 1)
+      press(row, 2)
+      expect(row).toHaveAttribute("aria-checked", before)
+      press(row, 3)
+      expect(row).toHaveAttribute("aria-checked", before)
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }))
+    expect(onAnswer).toHaveBeenCalledWith("q-2", {
+      answers: [{ questionId: "qb", labels: ["billing"] }],
+      declined: false,
+    })
+  })
+
+  it("never answers the next question with a double click on this one", () => {
+    renderCard(twoSingle)
+    press(screen.getByRole("radio", { name: "X" }), 1)
+    press(screen.getByRole("radio", { name: "P" }), 2)
+    expect(screen.getByRole("radio", { name: "P" })).not.toBeChecked()
+    expect(screen.getByText("1/2")).toBeInTheDocument()
+  })
+
+  it("hands the keys back after a drag over the question", () => {
+    renderCard(single)
+    const list = screen.getByRole("radiogroup")
+    const line = screen.getByText("Which approach?")
+    expect(list).toHaveFocus()
+    // The browser takes focus off the list as the drag starts.
+    fireEvent.mouseDown(line)
+    act(() => list.blur())
+    selectText(line)
+    fireEvent.mouseUp(document.body)
+    expect(list).toHaveFocus()
+    expect(window.getSelection()?.toString()).toBe("Which approach?")
+  })
+
+  it("leaves the keyboard elsewhere when the list did not have it", () => {
+    renderCard(single)
+    act(() => screen.getByRole("radiogroup").blur())
+    fireEvent.mouseDown(screen.getByText("Which approach?"))
+    fireEvent.mouseUp(document.body)
+    expect(document.body).toHaveFocus()
   })
 })
 

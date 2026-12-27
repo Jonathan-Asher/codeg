@@ -9,6 +9,7 @@ import {
   type ChangeEvent as ReactChangeEvent,
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type UIEvent,
 } from "react"
@@ -241,6 +242,56 @@ function ChoiceMark({ multi, checked }: { multi: boolean; checked: boolean }) {
   )
 }
 
+/** A press that moves further than this is a drag, not an unsteady click. */
+const DRAG_SLOP_PX = 4
+
+/** Did the mouse select text on its way from `press` to this release? One that
+ *  selected nothing, or never really moved, is a click like any other. */
+function draggedOverText(
+  press: { x: number; y: number },
+  release: { clientX: number; clientY: number }
+): boolean {
+  return (
+    Math.hypot(release.clientX - press.x, release.clientY - press.y) >
+      DRAG_SLOP_PX && Boolean(window.getSelection()?.toString().trim())
+  )
+}
+
+/**
+ * A press on a question's text takes the keyboard from its option list. When
+ * the button is up again the list gets it back, so the next key still works
+ * the options, and so does the selection: WebKit clears one outside the
+ * element that takes focus.
+ */
+function handKeysBack(list: HTMLElement | null) {
+  if (!list || list !== document.activeElement) return
+  window.addEventListener(
+    "mouseup",
+    () => {
+      // Taken meanwhile by something else (a field), it stays there.
+      const active = document.activeElement
+      if (active !== document.body && !active?.contains(list)) return
+      const selection = window.getSelection()
+      const range = selection && {
+        from: selection.anchorNode,
+        fromOffset: selection.anchorOffset,
+        to: selection.focusNode,
+        toOffset: selection.focusOffset,
+      }
+      list.focus({ preventScroll: true })
+      if (range?.from && range.to) {
+        selection?.setBaseAndExtent(
+          range.from,
+          range.fromOffset,
+          range.to,
+          range.toOffset
+        )
+      }
+    },
+    { once: true }
+  )
+}
+
 /**
  * A typed answer: one line at rest, growing with what is typed up to its
  * `max-height`, then scrolling inside. Where the engine cannot size a field to
@@ -306,6 +357,10 @@ export function AskQuestionCard({
   const [activeId, setActiveId] = useState(() => questions[0]?.id ?? "")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(false)
+  // The mouse on a row: where it went down, and the answer before the first
+  // click of a double click (see `rowMouse`).
+  const press = useRef({ x: 0, y: 0 })
+  const firstClick = useRef<{ row: string; before: QState } | null>(null)
   // Synchronous guard against a double-submit before `submitting` re-renders.
   const inFlight = useRef(false)
   // Tracks which question set the above state belongs to. If the card is reused
@@ -641,7 +696,6 @@ export function AskQuestionCard({
   // to the next tab, re-clicking the choice clears it) and brings the keyboard
   // along, so the next key works where the click was.
   const onRowClick = (q: QuestionSpec, index: number, row: number) => {
-    if (locked) return
     moveHighlight(q, row)
     const s = stateOf(q)
     if (row === q.options.length) {
@@ -661,6 +715,27 @@ export function AskQuestionCard({
     }
     requestFocus({ index, part: "entry" })
   }
+
+  // The mouse on a row, whose text can be selected. A drag over text picks
+  // nothing. A double click selects a word: its second press takes back what
+  // the first click answered (a double click always came out even: picked,
+  // then cleared), or answers nothing when that click moved on and the press
+  // is already on the next question.
+  const rowMouse = (q: QuestionSpec, index: number, row: number) => ({
+    onMouseDown: (e: ReactMouseEvent) => {
+      press.current = { x: e.clientX, y: e.clientY }
+      const first = firstClick.current
+      if (locked || e.detail !== 2 || first?.row !== rowId(index, row)) return
+      commit(q, first.before)
+    },
+    onClick: (e: ReactMouseEvent) => {
+      if (locked || e.detail > 1 || draggedOverText(press.current, e)) return
+      // An unsteady click can catch a letter.
+      window.getSelection()?.removeAllRanges()
+      firstClick.current = { row: rowId(index, row), before: stateOf(q) }
+      onRowClick(q, index, row)
+    },
+  })
 
   // Enter, Space or a digit on a row. Single-select picks it and continues.
   // Multi-select toggles it (Space, digit) or continues (Enter — ticking the
@@ -860,7 +935,7 @@ export function AskQuestionCard({
   // keeps a few pixels clear, so its ring shows whole.
   const cardClass = (selected: boolean, highlighted: boolean) =>
     cn(
-      "flex w-full scroll-my-1 select-none items-start gap-2.5 rounded-lg border p-2.5 text-start font-normal outline-none transition-colors",
+      "flex w-full scroll-my-1 items-start gap-2.5 rounded-lg border p-2.5 text-start font-normal outline-none transition-colors",
       selected ? "border-primary bg-primary/10" : "border-border/60",
       highlighted && "ring-2 ring-ring/50",
       highlighted && !selected && "bg-muted/40",
@@ -884,7 +959,7 @@ export function AskQuestionCard({
         {recommended && (
           <Badge
             variant="secondary"
-            className={cn("text-3xs", CHAT_TEXT_BADGE_CLASS)}
+            className={cn("text-3xs select-none", CHAT_TEXT_BADGE_CLASS)}
           >
             {t("recommended")}
           </Badge>
@@ -951,17 +1026,15 @@ export function AskQuestionCard({
     const hl = highlightOf(q)
     const ringed = focusedList === q.id && !locked
     const row = (i: number, selected: boolean, content: ReactNode) => (
-      <button
+      // Not a button: WebKit selects no text inside one. Nor focusable, so a
+      // press on it gives DOM focus to the list, which owns the keys.
+      <div
         key={i}
-        type="button"
         id={rowId(index, i)}
         role={q.multi_select ? "checkbox" : "radio"}
         aria-checked={selected}
-        tabIndex={-1}
-        disabled={locked}
-        // The list keeps DOM focus (it owns the keys); the click hands it there.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => onRowClick(q, index, i)}
+        aria-disabled={locked || undefined}
+        {...rowMouse(q, index, i)}
         className={cardClass(selected, ringed && i === hl)}
       >
         <ChoiceMark multi={q.multi_select} checked={selected} />
@@ -972,7 +1045,7 @@ export function AskQuestionCard({
         {!readOnly && i < 9 && (
           <Keycap className="ms-auto mt-[0.2em]">{i + 1}</Keycap>
         )}
-      </button>
+      </div>
     )
 
     return (
@@ -1030,13 +1103,14 @@ export function AskQuestionCard({
     >
       <Badge
         variant="outline"
-        className={cn("shrink-0 text-3xs", CHAT_TEXT_BADGE_CLASS)}
+        className={cn("shrink-0 text-3xs select-none", CHAT_TEXT_BADGE_CLASS)}
       >
         {q.multi_select ? t("multiSelect") : t("singleSelect")}
       </Badge>
       <p
         id={labelId(index)}
         dir={detectTextDirection(q.question)}
+        onMouseDown={() => handKeysBack(document.getElementById(listId(index)))}
         className="text-sm text-foreground/90"
       >
         {q.question}

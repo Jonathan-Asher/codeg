@@ -78,7 +78,7 @@ describe("AskQuestionResultCard", () => {
     expect(screen.getByText("Which approach?")).toBeInTheDocument()
     const chosen = screen.getByRole("radio", { name: /Incremental/ })
     expect(chosen).toBeChecked()
-    expect(chosen).toBeDisabled()
+    expect(chosen).toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("radio", { name: /Rewrite/ })).not.toBeChecked()
     // "(Recommended)" is split off into a badge; the chosen description shows.
     expect(screen.getByText("Recommended")).toBeInTheDocument()
@@ -385,7 +385,7 @@ describe("AskQuestionResultCard", () => {
     expand()
     const chosen = screen.getByRole("radio", { name: "AI 编程 Agent 日常主力" })
     expect(chosen).toBeChecked()
-    expect(chosen).toBeDisabled()
+    expect(chosen).toHaveAttribute("aria-disabled", "true")
     expect(
       screen.getByRole("radio", { name: "偶尔写写脚本" })
     ).not.toBeChecked()
@@ -502,7 +502,7 @@ describe("AskQuestionResultCard", () => {
     expand()
     const chosen = screen.getByRole("radio", { name: "随便看看" })
     expect(chosen).toBeChecked()
-    expect(chosen).toBeDisabled()
+    expect(chosen).toHaveAttribute("aria-disabled", "true")
   })
 
   it("shows DSH's typed Other answer instead of the no-selection fallback", () => {
@@ -634,7 +634,7 @@ describe("AskQuestionResultCard", () => {
     expand()
     const chosen = screen.getByRole("radio", { name: picked })
     expect(chosen).toBeChecked()
-    expect(chosen).toBeDisabled()
+    expect(chosen).toHaveAttribute("aria-disabled", "true")
   })
 
   it("echoes opencode's answer, which arrives only as the result text", () => {
@@ -676,7 +676,7 @@ describe("AskQuestionResultCard", () => {
     const chosen = screen.getByRole("radio", { name: "选项 A a" })
     expect(chosen).toBeChecked()
     expect(screen.getByRole("radio", { name: "选项 B b" })).not.toBeChecked()
-    expect(chosen).toBeDisabled()
+    expect(chosen).toHaveAttribute("aria-disabled", "true")
   })
 
   it("echoes kimi's answers keyed by bare question text", () => {
@@ -719,7 +719,7 @@ describe("AskQuestionResultCard", () => {
     expand()
     const chosen = screen.getByRole("radio", { name: /Rust/ })
     expect(chosen).toBeChecked()
-    expect(chosen).toBeDisabled()
+    expect(chosen).toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("radio", { name: /Python/ })).not.toBeChecked()
   })
 
@@ -761,7 +761,7 @@ describe("AskQuestionResultCard", () => {
     expand()
     const chosen = screen.getByRole("radio", { name: /咖啡/ })
     expect(chosen).toBeChecked()
-    expect(chosen).toBeDisabled()
+    expect(chosen).toHaveAttribute("aria-disabled", "true")
     expect(screen.getByRole("radio", { name: /茶/ })).not.toBeChecked()
   })
 
