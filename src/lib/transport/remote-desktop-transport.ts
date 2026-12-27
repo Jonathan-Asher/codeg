@@ -255,7 +255,8 @@ export class RemoteDesktopTransport
       // `AppErrorCode::AuthenticationFailed`. Surface the connection-expired
       // UI in just the calling window (the rest stay live until they
       // themselves hit a 401 — per design we don't broadcast).
-      if (isAuthenticationFailed(err)) {
+      // Not for a translation: the key it says was rejected is the provider's.
+      if (isAuthenticationFailed(err) && command !== "refine_dictation") {
         this.markUnauthorized()
       } else {
         if (isRemoteUnreachable(err)) {

@@ -115,6 +115,24 @@ describe("RemoteDesktopTransport connection health", () => {
     expect(transport.getConnectionSnapshot()).toBe("unauthorized")
   })
 
+  it("keeps the window when it is the translation provider's key that was rejected", async () => {
+    const onUnauthorized = vi.fn()
+    const transport = makeTransport(onUnauthorized)
+    await startLink(transport)
+    frame("__ready__")
+    const rejected = {
+      code: "authentication_failed",
+      message: "Groq: the API key was rejected",
+    }
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === "remote_http_call") throw rejected
+    })
+
+    await expect(transport.call("refine_dictation")).rejects.toBe(rejected)
+    expect(onUnauthorized).not.toHaveBeenCalled()
+    expect(transport.getConnectionSnapshot()).toBe("connected")
+  })
+
   it("asks the proxy to retry now on Reconnect once the link has started", async () => {
     const transport = makeTransport()
     await startLink(transport)
