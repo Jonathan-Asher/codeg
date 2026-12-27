@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import {
   ASSISTANT_SHORTCUT_IDS,
@@ -9,12 +9,14 @@ import {
   SHORTCUT_DEFINITIONS,
   assistantShortcutFromEvent,
   canShareShortcut,
+  defaultShortcutsFor,
   formatShortcutLabel,
   matchShortcutEvent,
   normalizeShortcut,
   readShortcutSettings,
   resolveChatTextZoomAction,
   resolveWindowZoomAction,
+  setShortcutPlatformForTests,
   numberedTabIndexFromEvent,
   pickNumberedTabId,
   shortcutFromKeyboardEvent,
@@ -1345,6 +1347,31 @@ describe("save to Prompts", () => {
     expect(settings.newline_in_message).toBe("alt+enter")
     expect(settings.save_to_prompts).toBe("")
     localStorage.removeItem(SHORTCUTS_STORAGE_KEY)
+  })
+})
+
+describe("translate and send", () => {
+  afterEach(() => setShortcutPlatformForTests(null))
+
+  it("is ⌃Enter on macOS, where ⌘Enter stays Continue", () => {
+    setShortcutPlatformForTests(true)
+    const defaults = defaultShortcutsFor(true)
+    const chord = defaults.translate_and_send
+    expect(chord).toBe("ctrl+enter")
+    expect(formatShortcutLabel(chord, true)).toBe("⌃Enter")
+    const ctrlEnter = keyEvent("Enter", { ctrlKey: true })
+    const cmdEnter = keyEvent("Enter", { metaKey: true })
+    expect(matchShortcutEvent(ctrlEnter, chord)).toBe(true)
+    expect(matchShortcutEvent(cmdEnter, chord)).toBe(false)
+    expect(matchShortcutEvent(ctrlEnter, "mod+enter")).toBe(false)
+    expect(matchShortcutEvent(cmdEnter, "mod+enter")).toBe(true)
+    expect(
+      analyzeShortcutAssignment("translate_and_send", chord, defaults).clashes
+    ).toEqual([])
+  })
+
+  it("ships unassigned elsewhere, where Ctrl+Enter has a meaning already", () => {
+    expect(defaultShortcutsFor(false).translate_and_send).toBe("")
   })
 })
 

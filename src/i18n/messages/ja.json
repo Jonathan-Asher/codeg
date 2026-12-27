@@ -735,6 +735,10 @@
         "title": "プロンプトに保存",
         "description": "入力中のメッセージをセッションのプロンプトタブに保存し、入力欄を空にする"
       },
+      "translate_and_send": {
+        "title": "翻訳して送信",
+        "description": "一般設定で選んだプロバイダーでメッセージを翻訳してから送信する"
+      },
       "toggle_custom_style": {
         "title": "カスタムスタイルの停止/再開",
         "description": "緊急脱出用: カスタム配色と CSS をすべてオフにし、再度押すと元に戻します"
@@ -4601,6 +4605,14 @@
         "savedToPrompts": "プロンプトに保存しました",
         "savedToPromptsKept": "{count, plural, other {添付ファイル # 件はメッセージ欄に残っています}}",
         "saveToPromptsFailed": "プロンプトに保存できませんでした",
+        "translating": "翻訳中…",
+        "translateFailed": "メッセージを翻訳できなかったため、何も送信していません",
+        "translateUnusable": "翻訳サービスから使える翻訳が返されませんでした。",
+        "translateEdited": "翻訳中にメッセージが変更されたため、何も送信していません。",
+        "sendAsWritten": "そのまま送信",
+        "translateSettings": "設定",
+        "translatedMessage": "メッセージを翻訳しました",
+        "copyOriginal": "原文をコピー",
         "mentionGroupAssistant": "アシスタント",
         "draftSync": {
           "changedOn": "{device} で下書きが変更されました",

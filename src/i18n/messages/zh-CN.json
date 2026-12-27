@@ -735,6 +735,10 @@
         "title": "保存到提示词",
         "description": "将正在编写的消息保存到会话的提示词标签页，并清空输入框"
       },
+      "translate_and_send": {
+        "title": "翻译并发送",
+        "description": "使用常规设置中选定的服务商翻译消息，然后发送"
+      },
       "toggle_custom_style": {
         "title": "停用/恢复自定义样式",
         "description": "逃生舱：一键关闭全部自定义配色与 CSS，再按一次恢复"
@@ -4601,6 +4605,14 @@
         "savedToPrompts": "已保存到提示词",
         "savedToPromptsKept": "{count, plural, other {# 个附件仍留在消息框中}}",
         "saveToPromptsFailed": "无法保存到提示词",
+        "translating": "正在翻译…",
+        "translateFailed": "无法翻译消息，因此未发送任何内容",
+        "translateUnusable": "翻译服务没有返回可用的译文。",
+        "translateEdited": "翻译期间消息已被修改，因此未发送任何内容。",
+        "sendAsWritten": "按原文发送",
+        "translateSettings": "设置",
+        "translatedMessage": "消息已翻译",
+        "copyOriginal": "复制原文",
         "mentionGroupAssistant": "助手",
         "draftSync": {
           "changedOn": "草稿已在 {device} 上更改",

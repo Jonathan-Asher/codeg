@@ -735,6 +735,10 @@
         "title": "In Prompts speichern",
         "description": "Die begonnene Nachricht im Prompts-Tab der Sitzung speichern und das Eingabefeld leeren"
       },
+      "translate_and_send": {
+        "title": "Übersetzen und senden",
+        "description": "Die Nachricht mit dem in den allgemeinen Einstellungen gewählten Anbieter übersetzen und dann senden"
+      },
       "toggle_custom_style": {
         "title": "Eigenen Stil aussetzen/fortsetzen",
         "description": "Notausstieg: schaltet alle eigenen Farben und CSS aus und wieder ein"
@@ -4601,6 +4605,14 @@
         "savedToPrompts": "In Prompts gespeichert",
         "savedToPromptsKept": "{count, plural, one {# Anhang bleibt} other {# Anhänge bleiben}} im Nachrichtenfeld",
         "saveToPromptsFailed": "Konnte nicht in Prompts gespeichert werden",
+        "translating": "Wird übersetzt…",
+        "translateFailed": "Die Nachricht konnte nicht übersetzt werden, es wurde nichts gesendet",
+        "translateUnusable": "Der Übersetzungsdienst hat keine brauchbare Übersetzung geliefert.",
+        "translateEdited": "Die Nachricht wurde während der Übersetzung geändert, es wurde nichts gesendet.",
+        "sendAsWritten": "Wie geschrieben senden",
+        "translateSettings": "Einstellungen",
+        "translatedMessage": "Nachricht übersetzt",
+        "copyOriginal": "Original kopieren",
         "mentionGroupAssistant": "Assistenten",
         "draftSync": {
           "changedOn": "Entwurf auf {device} geändert",

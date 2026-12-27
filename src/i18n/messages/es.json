@@ -735,6 +735,10 @@
         "title": "Guardar en Instrucciones",
         "description": "Guardar el mensaje que se está escribiendo en la pestaña Instrucciones de la sesión y vaciar el cuadro de entrada"
       },
+      "translate_and_send": {
+        "title": "Traducir y enviar",
+        "description": "Traducir el mensaje con el proveedor elegido en los ajustes generales y enviarlo"
+      },
       "toggle_custom_style": {
         "title": "Suspender/reanudar estilo personalizado",
         "description": "Vía de escape: desactiva todos los colores y el CSS personalizados, y los vuelve a activar"
@@ -4601,6 +4605,14 @@
         "savedToPrompts": "Guardado en Instrucciones",
         "savedToPromptsKept": "{count, plural, one {# adjunto se queda} other {# adjuntos se quedan}} en el cuadro de mensaje",
         "saveToPromptsFailed": "No se pudo guardar en Instrucciones",
+        "translating": "Traduciendo…",
+        "translateFailed": "No se pudo traducir el mensaje, así que no se envió nada",
+        "translateUnusable": "El servicio de traducción no devolvió una traducción utilizable.",
+        "translateEdited": "Cambiaste el mensaje mientras se traducía, así que no se envió nada.",
+        "sendAsWritten": "Enviar tal cual",
+        "translateSettings": "Ajustes",
+        "translatedMessage": "Mensaje traducido",
+        "copyOriginal": "Copiar original",
         "mentionGroupAssistant": "Asistentes",
         "draftSync": {
           "changedOn": "Borrador cambiado en {device}",

@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+
+import { setShortcutPlatformForTests } from "@/lib/keyboard-shortcuts"
 
 import {
   decideComposerKey,
@@ -172,6 +174,53 @@ describe("decideComposerKey", () => {
         newline: "enter",
       })
     ).toBe("submit")
+  })
+
+  describe("translate and send (ctrl+enter)", () => {
+    beforeEach(() => setShortcutPlatformForTests(true))
+    afterEach(() => setShortcutPlatformForTests(null))
+    const WITH_TRANSLATE: ComposerKeyBindings = {
+      ...DEFAULT,
+      save: "alt+enter",
+      translate: "ctrl+enter",
+    }
+    const ctrlEnter = { ...plainEnter, ctrlKey: true }
+
+    it("takes ⌃Enter, and leaves ⌘Enter and Enter alone", () => {
+      expect(decideComposerKey(ctrlEnter, topLevel, WITH_TRANSLATE)).toBe(
+        "translate"
+      )
+      expect(
+        decideComposerKey(
+          { ...plainEnter, metaKey: true },
+          topLevel,
+          WITH_TRANSLATE
+        )
+      ).toBeNull()
+      expect(decideComposerKey(plainEnter, topLevel, WITH_TRANSLATE)).toBe(
+        "submit"
+      )
+    })
+
+    it("does nothing without a binding, or mid-composition", () => {
+      expect(decideComposerKey(ctrlEnter, topLevel, DEFAULT)).toBeNull()
+      expect(
+        decideComposerKey(
+          { ...ctrlEnter, isComposing: true },
+          topLevel,
+          WITH_TRANSLATE
+        )
+      ).toBeNull()
+    })
+
+    it("yields to a send binding moved onto the same chord", () => {
+      expect(
+        decideComposerKey(ctrlEnter, topLevel, {
+          ...WITH_TRANSLATE,
+          submit: "ctrl+enter",
+        })
+      ).toBe("submit")
+    })
   })
 
   describe("save to Prompts (alt+enter)", () => {

@@ -359,6 +359,32 @@ describe("RichComposer save shortcut", () => {
   })
 })
 
+describe("RichComposer translate shortcut", () => {
+  it("asks the host once for a key held down, and always spends it", async () => {
+    const onTranslateShortcut = vi.fn(() => true)
+    const onContinueShortcut = vi.fn(() => true)
+    const { ref } = await mount({
+      translateShortcut: "ctrl+enter",
+      onTranslateShortcut,
+      onContinueShortcut,
+    })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    const first = pressKey(dom, { key: "Enter", ctrlKey: true })
+    const held = pressKey(dom, { key: "Enter", ctrlKey: true, repeat: true })
+    expect(onTranslateShortcut).toHaveBeenCalledTimes(1)
+    expect(onContinueShortcut).not.toHaveBeenCalled()
+    expect(first.defaultPrevented).toBe(true)
+    expect(held.defaultPrevented).toBe(true)
+  })
+
+  it("leaves the chord alone without a handler (task composers)", async () => {
+    const { ref } = await mount({ translateShortcut: "alt+enter" })
+    const dom = ref.current?.getEditor()?.view.dom as HTMLElement
+    const event = pressKey(dom, { key: "Enter", altKey: true })
+    expect(event.defaultPrevented).toBe(false)
+  })
+})
+
 /**
  * Dispatch a keydown and return the event so the caller can inspect
  * `defaultPrevented` — i.e. whether the composer consumed the key. (Returning

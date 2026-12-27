@@ -9072,6 +9072,9 @@ export interface RefineDictationResult {
   provider: string
   model: string
   elapsedMs: number
+  /** The answer could not replace the text (a refusal, a reply, cut off), so
+   *  `text` is the text as it came. Absent from an older server. */
+  keptOriginal?: boolean
 }
 
 // --- Pending items (what waits on the user) ---

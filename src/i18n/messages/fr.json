@@ -735,6 +735,10 @@
         "title": "Enregistrer dans Instructions",
         "description": "Enregistrer le message en cours de rédaction dans l’onglet Instructions de la session et vider la zone de saisie"
       },
+      "translate_and_send": {
+        "title": "Traduire et envoyer",
+        "description": "Traduire le message avec le fournisseur choisi dans les réglages généraux, puis l’envoyer"
+      },
       "toggle_custom_style": {
         "title": "Suspendre/réactiver le style personnalisé",
         "description": "Issue de secours : désactive toutes les couleurs et le CSS personnalisés, puis les réactive"
@@ -4601,6 +4605,14 @@
         "savedToPrompts": "Enregistré dans Instructions",
         "savedToPromptsKept": "{count, plural, one {# pièce jointe reste} other {# pièces jointes restent}} dans la zone de message",
         "saveToPromptsFailed": "Impossible d’enregistrer dans Instructions",
+        "translating": "Traduction…",
+        "translateFailed": "Impossible de traduire le message, rien n’a été envoyé",
+        "translateUnusable": "Le service de traduction n’a pas fourni de traduction exploitable.",
+        "translateEdited": "Vous avez modifié le message pendant sa traduction, rien n’a été envoyé.",
+        "sendAsWritten": "Envoyer tel quel",
+        "translateSettings": "Réglages",
+        "translatedMessage": "Message traduit",
+        "copyOriginal": "Copier l’original",
         "mentionGroupAssistant": "Assistants",
         "draftSync": {
           "changedOn": "Brouillon modifié sur {device}",

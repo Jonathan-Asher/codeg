@@ -735,6 +735,10 @@
         "title": "Salvar em Instruções",
         "description": "Salvar a mensagem em edição na aba Instruções da sessão e limpar a caixa de entrada"
       },
+      "translate_and_send": {
+        "title": "Traduzir e enviar",
+        "description": "Traduzir a mensagem com o provedor escolhido nas configurações gerais e enviá-la"
+      },
       "toggle_custom_style": {
         "title": "Suspender/retomar estilo personalizado",
         "description": "Saída de emergência: desliga todas as cores e o CSS personalizados e volta a ligá-los"
@@ -4601,6 +4605,14 @@
         "savedToPrompts": "Salvo em Instruções",
         "savedToPromptsKept": "{count, plural, one {# anexo continua} other {# anexos continuam}} na caixa de mensagem",
         "saveToPromptsFailed": "Não foi possível salvar em Instruções",
+        "translating": "Traduzindo…",
+        "translateFailed": "Não foi possível traduzir a mensagem, então nada foi enviado",
+        "translateUnusable": "O serviço de tradução não devolveu uma tradução utilizável.",
+        "translateEdited": "Você alterou a mensagem durante a tradução, então nada foi enviado.",
+        "sendAsWritten": "Enviar como está",
+        "translateSettings": "Configurações",
+        "translatedMessage": "Mensagem traduzida",
+        "copyOriginal": "Copiar original",
         "mentionGroupAssistant": "Assistentes",
         "draftSync": {
           "changedOn": "Rascunho alterado em {device}",

@@ -213,6 +213,14 @@ export interface RichComposerProps {
    */
   onSaveShortcut?: () => boolean
   /**
+   * Key binding that translates the message and sends it (the chat composer's
+   * `translate_and_send`). Acts only with {@link onTranslateShortcut}.
+   */
+  translateShortcut?: string
+  /** The {@link translateShortcut} was pressed. Same contract as
+   *  {@link onSaveShortcut}; a held key asks once. */
+  onTranslateShortcut?: () => boolean
+  /**
    * When true, an external (parent-driven) menu — e.g. the `/` runtime command
    * list — owns navigation/confirm keys, so the composer never submits or breaks
    * while it is open. The internal `@` panel does not need this flag.
@@ -331,6 +339,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       newlineShortcut,
       saveShortcut,
       onSaveShortcut,
+      translateShortcut,
+      onTranslateShortcut,
       isExternalMenuOpen,
       onExternalMenuKeyDown,
       onHistoryKeyDown,
@@ -364,6 +374,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
     const newlineShortcutRef = useRef(newlineShortcut)
     const saveShortcutRef = useRef(saveShortcut)
     const onSaveShortcutRef = useRef(onSaveShortcut)
+    const translateShortcutRef = useRef(translateShortcut)
+    const onTranslateShortcutRef = useRef(onTranslateShortcut)
     const isExternalMenuOpenRef = useRef(isExternalMenuOpen)
     const onExternalMenuKeyDownRef = useRef(onExternalMenuKeyDown)
     const onHistoryKeyDownRef = useRef(onHistoryKeyDown)
@@ -390,6 +402,8 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       newlineShortcutRef.current = newlineShortcut
       saveShortcutRef.current = saveShortcut
       onSaveShortcutRef.current = onSaveShortcut
+      translateShortcutRef.current = translateShortcut
+      onTranslateShortcutRef.current = onTranslateShortcut
       isExternalMenuOpenRef.current = isExternalMenuOpen
       onExternalMenuKeyDownRef.current = onExternalMenuKeyDown
       onHistoryKeyDownRef.current = onHistoryKeyDown
@@ -592,6 +606,9 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             save: onSaveShortcutRef.current
               ? saveShortcutRef.current
               : undefined,
+            translate: onTranslateShortcutRef.current
+              ? translateShortcutRef.current
+              : undefined,
           }
           const action = decideComposerKey(
             keyEvent,
@@ -611,9 +628,15 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             ed.commands.setHardBreak()
             return true
           }
-          if (action === "save") {
-            if (onSaveShortcutRef.current?.() === true) return true
-            // Nothing was saved. A save binding moved onto the Continue chord
+          if (action === "save" || action === "translate") {
+            const run =
+              action === "save"
+                ? onSaveShortcutRef.current
+                : onTranslateShortcutRef.current
+            // Held down, the key would find the box its first press emptied.
+            if (action === "translate" && event.repeat) return true
+            if (run?.() === true) return true
+            // Nothing to save or send. A binding moved onto the Continue chord
             // still continues from the empty box; otherwise the key is spent
             // here, so it never falls through to the editor's own Enter.
             if (

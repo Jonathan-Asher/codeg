@@ -735,6 +735,10 @@
         "title": "儲存到提示詞",
         "description": "將正在撰寫的訊息儲存到對話的提示詞分頁，並清空輸入框"
       },
+      "translate_and_send": {
+        "title": "翻譯並傳送",
+        "description": "使用一般設定中選定的服務商翻譯訊息，然後傳送"
+      },
       "toggle_custom_style": {
         "title": "停用/恢復自訂樣式",
         "description": "逃生艙：一鍵關閉全部自訂配色與 CSS，再按一次恢復"
@@ -4601,6 +4605,14 @@
         "savedToPrompts": "已儲存到提示詞",
         "savedToPromptsKept": "{count, plural, other {# 個附件仍留在訊息框中}}",
         "saveToPromptsFailed": "無法儲存到提示詞",
+        "translating": "正在翻譯…",
+        "translateFailed": "無法翻譯訊息，因此未傳送任何內容",
+        "translateUnusable": "翻譯服務沒有傳回可用的譯文。",
+        "translateEdited": "翻譯期間訊息已被修改，因此未傳送任何內容。",
+        "sendAsWritten": "按原文傳送",
+        "translateSettings": "設定",
+        "translatedMessage": "訊息已翻譯",
+        "copyOriginal": "複製原文",
         "mentionGroupAssistant": "助手",
         "draftSync": {
           "changedOn": "草稿已在 {device} 上變更",

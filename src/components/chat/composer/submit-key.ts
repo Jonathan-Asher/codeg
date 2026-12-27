@@ -64,24 +64,36 @@ export interface ComposerKeyBindings {
    * where the composer has no Prompts tab to save to.
    */
   save?: string
+  /**
+   * Binding that translates the message and sends it (`translate_and_send`,
+   * default `"ctrl+enter"` on macOS). Absent or empty where the composer
+   * cannot translate.
+   */
+  translate?: string
 }
 
 /** What a keydown should do in the composer, or `null` to keep the editor default. */
-export type ComposerKeyAction = "submit" | "newline" | "save" | null
+export type ComposerKeyAction =
+  | "submit"
+  | "newline"
+  | "save"
+  | "translate"
+  | null
 
 /**
  * Generalizes {@link shouldSubmitOnEnter} to the user-configurable submit /
- * newline / save bindings (`send_message` / `newline_in_message` /
- * `save_to_prompts`). Pure, so the precedence is unit-testable without a live
- * view.
+ * newline / save / translate bindings (`send_message` / `newline_in_message` /
+ * `save_to_prompts` / `translate_and_send`). Pure, so the precedence is
+ * unit-testable without a live view.
  *
  * Precedence:
  * 1. Never act mid-IME-composition (the CJK candidate-confirming Enter).
  * 2. A *bare* Enter inside a code block or list keeps ProseMirror's structural
  *    default (newline / list split) — it is never hijacked into submit or a
  *    forced break, regardless of the bindings.
- * 3. The submit binding wins over the newline binding, and both over the
- *    save binding, when more than one matches.
+ * 3. The submit binding wins over the newline binding, both over the save
+ *    binding, and all of them over the translate binding, when more than one
+ *    matches.
  *
  * The newline binding is resolved explicitly (rather than deferring to the
  * editor keymap) because bindings are free-form and may not correspond to a key
@@ -104,5 +116,8 @@ export function decideComposerKey(
   if (matchShortcutEvent(event, bindings.submit)) return "submit"
   if (matchShortcutEvent(event, bindings.newline)) return "newline"
   if (bindings.save && matchShortcutEvent(event, bindings.save)) return "save"
+  if (bindings.translate && matchShortcutEvent(event, bindings.translate)) {
+    return "translate"
+  }
   return null
 }

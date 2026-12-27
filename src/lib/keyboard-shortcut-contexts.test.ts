@@ -38,6 +38,7 @@ describe("shortcut contexts", () => {
       "send_message",
       "newline_in_message",
       "save_to_prompts",
+      "translate_and_send",
     ])
     expect(byContext.settings).toEqual(["search_settings"])
     expect(byContext.global).toEqual([

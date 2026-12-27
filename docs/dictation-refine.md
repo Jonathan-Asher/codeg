@@ -7,6 +7,12 @@ the text. The provider keys live in codeg. The phone never sees them.
 
 If the call fails, the client sends the original transcript as is.
 
+The desktop and web composers use the same call for a typed message ("Translate
+and send", ⌃↵ on macOS; `src/components/chat/composer/use-translate-send.ts`),
+with `translate: true` and `refine: false`. Badges, code, links and paths go out
+as numbered marks (`⟦1⟧`) and a long message in several parts. If a call fails,
+or `keptOriginal` is true, nothing is sent and the draft stays.
+
 Code: `src-tauri/crates/codeg-lib/src/dictation_refine/` (logic, prompts, providers),
 `src-tauri/crates/codeg-lib/src/commands/dictation_refine.rs` (the `_core` functions and the
 desktop commands), `src-tauri/crates/codeg-lib/src/web/handlers/dictation_refine.rs` (HTTP).

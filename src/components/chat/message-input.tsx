@@ -190,6 +190,7 @@ import { ComposerImageThumbnails } from "@/components/chat/composer/composer-ima
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
 import { useSaveToPrompts } from "@/components/chat/composer/use-save-to-prompts"
+import { useTranslateSend } from "@/components/chat/composer/use-translate-send"
 import { Keycap } from "@/components/chat/keycap"
 
 /**
@@ -621,6 +622,9 @@ export function MessageInput({
   const effectiveDraftStorageKey = draftStorageKey ?? null
   const resolvedPlaceholder = placeholder ?? t("askAnything")
   const editorRef = useRef<RichComposerHandle>(null)
+  // The message is being translated, to be sent then (see `useTranslateSend`):
+  // no other way to send it goes meanwhile.
+  const translatingRef = useRef(false)
   // Prompt-history navigation. `historyRef` is seeded from `getSentHistory`
   // lazily, the first time the user steps into history, so a session that never
   // uses it pays nothing.
@@ -2137,6 +2141,7 @@ export function MessageInput({
   })
 
   const handleSend = useCallback(() => {
+    if (translatingRef.current) return
     // Before every gate below: a side question goes while the agent works,
     // and while the session is still opening.
     if (takeSideQuestion()) return
@@ -2229,7 +2234,7 @@ export function MessageInput({
   // sending now: the message waits for the whole turn, background work
   // included, instead of being delivered while the agent is idle.
   const handleQueueUntilTurnEnd = useCallback(() => {
-    if (takeSideQuestion()) return
+    if (translatingRef.current || takeSideQuestion()) return
     if (!onEnqueue) return
     if (hasUploadingImage) {
       toast.error(tAttach("attachUploadInProgress"))
@@ -2269,7 +2274,7 @@ export function MessageInput({
   // hydrate from yet), since the enqueue fallback below bypasses its gate.
   const [steering, setSteering] = useState(false)
   const handleSteerClick = useCallback(async () => {
-    if (takeSideQuestion()) return
+    if (translatingRef.current || takeSideQuestion()) return
     if (!onSteer || steering) return
     if (hasUploadingImage) {
       toast.error(tAttach("attachUploadInProgress"))
@@ -2424,6 +2429,24 @@ export function MessageInput({
     (plainSendRoute === "deliver" && delivering)
       ? null
       : plainSendRoute
+  // Translate and send (`translate_and_send`, ⌃↵ on macOS): `handleSend`, once
+  // the text is in the language of Settings › General.
+  const translateSend = useTranslateSend({
+    editorRef,
+    message: `${effectiveDraftStorageKey ?? ""}|${editingItemId ?? ""}`,
+    busyRef: translatingRef,
+    sendRefused: () => {
+      const editor = editorRef.current?.getEditor()
+      const sideQuestion =
+        editor &&
+        parseSideQuestionCommand(serializeDocToDisplayText(editor.state.doc))
+      if (sideQuestion) return isEditingQueueItem || !onSideQuestion
+      return (
+        hasUploadingImage || (!isEditingQueueItem && outsideSendRoute == null)
+      )
+    },
+    send: handleSend,
+  })
   const outsideSendRef = useRef<(text: string) => ComposerSendRoute | null>(
     () => null
   )
@@ -2486,7 +2509,10 @@ export function MessageInput({
   // text to save, on the user's own binding, and never on a touch screen.
   const saveShortcut = shortcuts.save_to_prompts ?? ""
   const showSaveHint =
-    saveToPrompts.available && Boolean(saveShortcut) && !composerEmpty
+    saveToPrompts.available &&
+    Boolean(saveShortcut) &&
+    !composerEmpty &&
+    !translateSend.translating
   const continueShortcutBound =
     !shortcutsConflict(shortcuts.send_message, CONTINUE_SHORTCUT) &&
     !shortcutsConflict(shortcuts.newline_in_message, CONTINUE_SHORTCUT)
@@ -2559,9 +2585,14 @@ export function MessageInput({
   // Escape cancels a queue edit. ProseMirror doesn't consume Escape, so it
   // bubbles up to this container handler. Skipped while the slash menu is open
   // (the editor handles that Escape to close the menu first).
+  const cancelTranslation = translateSend.cancel
   const handleContainerKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (isImeCompositionKey(e)) return
+      if (e.key === "Escape" && cancelTranslation()) {
+        e.preventDefault()
+        return
+      }
       if (
         isEditingQueueItem &&
         e.key === "Escape" &&
@@ -2586,6 +2617,7 @@ export function MessageInput({
       }
     },
     [
+      cancelTranslation,
       isEditingQueueItem,
       slashMenuVisible,
       onCancelQueueEdit,
@@ -3009,6 +3041,8 @@ export function MessageInput({
                 newlineShortcut={shortcuts.newline_in_message}
                 saveShortcut={shortcuts.save_to_prompts}
                 onSaveShortcut={saveToPrompts.save}
+                translateShortcut={shortcuts.translate_and_send}
+                onTranslateShortcut={translateSend.start}
                 isExternalMenuOpen={slashMenuVisible}
                 onExternalMenuKeyDown={handleExternalMenuKeyDown}
                 onHistoryKeyDown={handleHistoryKeyDown}
@@ -3071,6 +3105,19 @@ export function MessageInput({
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                  {translateSend.translating && (
+                    <span
+                      role="status"
+                      data-testid="composer-translating"
+                      className="me-1 inline-flex items-center gap-1 whitespace-nowrap text-2xs text-muted-foreground"
+                    >
+                      <Loader2 aria-hidden className="size-3 animate-spin" />
+                      {t("translating")}
+                      <Keycap className="hidden opacity-100 @[30rem]:inline-flex">
+                        Esc
+                      </Keycap>
+                    </span>
+                  )}
                   {showSaveHint && (
                     // Decorative, like the ghost text's Tab key: the chord is
                     // listed in Settings → Shortcuts. Only where the row has

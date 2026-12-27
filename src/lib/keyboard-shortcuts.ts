@@ -92,6 +92,7 @@ export type ShortcutActionId =
   | "send_message"
   | "newline_in_message"
   | "save_to_prompts"
+  | "translate_and_send"
   | "toggle_custom_style"
   | "zoom_in"
   | "zoom_out"
@@ -238,6 +239,9 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     id: "save_to_prompts",
   },
   {
+    id: "translate_and_send",
+  },
+  {
     id: "toggle_custom_style",
   },
   {
@@ -328,6 +332,7 @@ export const SHORTCUT_CONTEXTS: Record<ShortcutActionId, ShortcutContext> = {
   send_message: "composer",
   newline_in_message: "composer",
   save_to_prompts: "composer",
+  translate_and_send: "composer",
   toggle_custom_style: "global",
   zoom_in: "global",
   zoom_out: "global",
@@ -586,7 +591,7 @@ type TabHistoryActionId = "tab_history_back" | "tab_history_forward"
  *  the platform. */
 type SharedDefaults = Omit<
   ShortcutSettings,
-  NumberedSpaceActionId | TabHistoryActionId
+  NumberedSpaceActionId | TabHistoryActionId | "translate_and_send"
 >
 
 const SHARED_DEFAULT_SHORTCUTS: SharedDefaults = {
@@ -736,12 +741,18 @@ function tabHistoryDefaultShortcuts(
 
 const MAC_DEFAULT_SHORTCUTS: ShortcutSettings = {
   ...SHARED_DEFAULT_SHORTCUTS,
+  // Translate the message box, then send. ⌃ is a key of its own here, so ⌘↵
+  // stays Continue.
+  translate_and_send: "ctrl+enter",
   ...spaceDefaultShortcuts(true),
   ...tabHistoryDefaultShortcuts(true),
 }
 
 const OTHER_DEFAULT_SHORTCUTS: ShortcutSettings = {
   ...SHARED_DEFAULT_SHORTCUTS,
+  // Unassigned: Ctrl+Enter is Continue in an empty message box here, and a
+  // line break in one with text.
+  translate_and_send: "",
   ...spaceDefaultShortcuts(false),
   ...tabHistoryDefaultShortcuts(false),
 }
