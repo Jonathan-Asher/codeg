@@ -9,6 +9,7 @@ import {
   useState,
   type RefObject,
 } from "react"
+import { flushSync } from "react-dom"
 
 /**
  * Draws a long list of steps a stretch at a time: the rows near the view, and
@@ -21,15 +22,19 @@ import {
  * The transcript's virtual list draws the reply as one of its rows; this goes
  * on inside that row, against the same scroll port.
  *
- * Heights: a row's is measured once it has been drawn (a `ResizeObserver`) and
- * kept by its key, so a stretch scrolled away and back, or a reply the
- * transcript drew again, comes back at the height it had; a row never drawn
- * stands in at an estimate. Two things keep the view still where those
- * disagree: a stretch drawn above the view moves the view by what it came out
- * taller or shorter than estimated (the anchor), and a drawn row above the view
- * that changes height moves it by as much — as the transcript's virtual list
- * does for its own rows — except at the bottom, which the transcript keeps in
- * view itself.
+ * Heights: a row's is measured in the commit that draws it, again as it
+ * changes (a `ResizeObserver`), and kept by its key, so a stretch scrolled away
+ * and back, or a reply the transcript drew again, comes back at the height it
+ * had; a row never drawn stands in at an estimate.
+ *
+ * Where those disagree the spacer above gives way, not the view: it takes up
+ * what a stretch drawn above the view came out taller or shorter than
+ * estimated, and what a drawn row up there grows or shrinks by, so the steps in
+ * view stay where they are in the list and nothing scrolls. Scrolling to make
+ * up for it instead reads as the reader turning around — to this hook, which
+ * dropped the stretch it had just drawn, to virtua and to the bottom lock. Only
+ * where the spacer has no room left, near the list's own top, is the view
+ * moved.
  */
 
 /** Past this many rows a list is drawn a stretch at a time: an agent loop of
@@ -125,6 +130,30 @@ function rememberHeight(key: string, height: number) {
   if (measuredHeights.size > MEASURED_HEIGHTS_MAX) {
     measuredHeights.delete(measuredHeights.keys().next().value!)
   }
+}
+
+/** How tall a list last was, and with how many rows, by its first row (keyed
+ *  as `measuredHeights`). Drawn again it comes back at that height, whatever
+ *  has been learned of its rows since: the transcript's virtual list placed
+ *  the ones around it by it, and scrolls to make up for any other. */
+const listHeights = new Map<string, { rows: number; height: number }>()
+const LIST_HEIGHTS_MAX = 500
+
+function rememberListHeight(key: string, rows: number, height: number) {
+  listHeights.delete(key)
+  listHeights.set(key, { rows, height })
+  if (listHeights.size > LIST_HEIGHTS_MAX) {
+    listHeights.delete(listHeights.keys().next().value!)
+  }
+}
+
+/**
+ * Moves the view by `px`. As a move, not to a position: a trackpad's momentum
+ * scrolls WebKit's view off the main thread, and a position worked out from
+ * the last one known here takes back what it has scrolled since.
+ */
+function moveView(port: HTMLElement, px: number) {
+  port.scrollBy({ top: px, behavior: "instant" })
 }
 
 function sameMetrics(a: ListMetrics, b: ListMetrics) {
@@ -228,6 +257,46 @@ function rowElements<T extends WindowRow>(
   return out
 }
 
+/** A step in view, by the key it is drawn with, and where its top stands in
+ *  the list: px from the list's own, which scrolling leaves as it is. */
+interface StepInView {
+  key: string
+  at: number
+}
+
+/** What was in view at the last look (`look`), to keep it there. */
+interface View {
+  steps: StepInView[]
+  /** Where the first of them was on screen. */
+  top: number
+  /** What stood above the first of them (`standingAbove`). */
+  above: string
+  /** The spacer has given way for it: once is enough. */
+  held: boolean
+}
+
+/** What the list draws above its child `until`: its steps by key, a spacer by
+ *  its height. Read off the attributes, so asking costs no layout. */
+function standingAbove(list: HTMLElement, until: Element | null): string {
+  const above: string[] = []
+  for (const child of list.children) {
+    if (child === until) break
+    if (!(child instanceof HTMLElement)) continue
+    above.push(child.dataset.stepKey ?? child.style.height)
+  }
+  return above.join("\n")
+}
+
+/** The list's own child drawn as the step `key`. */
+function drawnStep(list: HTMLElement, key: string): HTMLElement | null {
+  for (const child of list.children) {
+    if (child instanceof HTMLElement && child.dataset.stepKey === key) {
+      return child
+    }
+  }
+  return null
+}
+
 /** A row's height as drawn: its first element's top to its last's bottom. */
 function extentOf(elements: HTMLElement[]): number {
   const first = elements[0]!.getBoundingClientRect()
@@ -267,7 +336,9 @@ function observeRows(
   if (!list) return
   for (const child of list.children) {
     if (isDrawnRow(child, list) && !sizes.has(child)) {
-      sizes.set(child, undefined)
+      // From its height now, not at the observer's first report: it can have
+      // settled at another by then. (0: not laid out, no height to go by.)
+      sizes.set(child, child.getBoundingClientRect().height || undefined)
       observer.observe(child)
     }
   }
@@ -280,32 +351,78 @@ const WINDOWED = "data-windowed"
 const THREAD_ROW = "data-thread-row"
 
 /**
- * Whether something holding the list may keep the view still for it, so that
- * moving it here too could move it twice:
- *
- * - the row of an outer windowed list it sits in, entirely above the view —
- *   that list's observer moves the view by however much the row changed;
- * - the transcript's row ending above the view's bottom. virtua moves the view
- *   for a row entirely above it, and while the view scrolls down for one that
- *   starts above it and ends inside it. Only a row reaching past both edges is
- *   never moved for: a long reply read in its middle.
+ * Whether the list sits in a row entirely above the view, of an outer windowed
+ * list or of the transcript's: that list keeps the view still for it, by
+ * however much the row changed, and doing it here too would do it twice.
  */
-function heldAbove(
-  list: Element,
-  view: { top: number; bottom: number }
-): boolean {
+function heldAbove(list: Element, view: { top: number }): boolean {
   for (let node = list.parentElement; node; node = node.parentElement) {
-    if (node.hasAttribute(THREAD_ROW)) {
-      return node.getBoundingClientRect().bottom <= view.bottom
-    }
+    const threadRow = node.hasAttribute(THREAD_ROW)
     if (
-      node.parentElement?.hasAttribute(WINDOWED) &&
+      (threadRow || node.parentElement?.hasAttribute(WINDOWED)) &&
       node.getBoundingClientRect().bottom <= view.top
     ) {
       return true
     }
+    if (threadRow) return false
   }
   return false
+}
+
+/**
+ * Where a list's first row would stand (px from the list's top, past its
+ * padding) were every row above the ones drawn drawn too: 0, but for what the
+ * spacer above has given way by.
+ */
+function headOf<T extends WindowRow>({
+  rows,
+  start,
+  before,
+  heightOf,
+  metrics,
+}: {
+  rows: readonly T[] | null
+  start: number
+  before: number
+  heightOf: (row: T) => number
+  metrics: ListMetrics
+}): number {
+  if (!rows || start === 0) return 0
+  let head = before + metrics.gap
+  for (let i = 0; i < start; i++) head -= heightOf(rows[i]!) + metrics.gap
+  return head
+}
+
+/** Where a list's window was put (`useTimelineWindow`). */
+interface Range {
+  start: number
+  end: number
+  /** The rows there were then: a range reaching their end takes the rows that
+   *  join after them. */
+  total: number
+  /** The spacer above (px): a figure of its own, not the sum of the rows it
+   *  stands for, whose heights are partly guesses (see the top of the file). */
+  before: number
+  /** The keys of the rows drawn, to go on from the same ones once rows above
+   *  them have come or gone. */
+  keys: readonly string[]
+}
+
+/** The range with its spacer above shorter by `px`. */
+function giveWay(range: Range, px: number): Range {
+  return { ...range, before: Math.max(0, range.before - px) }
+}
+
+/** How far the rows a range drew have moved in the list since it was placed:
+ *  a reattach can leave older steps out, or bring them back. */
+function shiftOf(rows: readonly WindowRow[], range: Range): number {
+  if (rows[range.start]?.key === range.keys[0]) return 0
+  const indexes = new Map(rows.map((row, index) => [row.key, index]))
+  for (let i = 0; i < range.keys.length; i++) {
+    const index = indexes.get(range.keys[i]!)
+    if (index !== undefined) return index - (range.start + i)
+  }
+  return 0
 }
 
 export function useTimelineWindow<T extends WindowRow>({
@@ -333,13 +450,7 @@ export function useTimelineWindow<T extends WindowRow>({
    *  something inside it scrolls to — scroll it into the middle of the view. */
   reveal: (index: number, scroll?: boolean) => void
 } {
-  const [range, setRange] = useState<{
-    start: number
-    end: number
-    /** The rows there were when it was placed: a range reaching their end
-     *  takes the rows that join after them. */
-    total: number
-  } | null>(null)
+  const [range, setRange] = useState<Range | null>(null)
   const [metrics, setMetrics] = useState<ListMetrics>(DEFAULT_METRICS)
   // Drawn whole again, the list forgets where its window was.
   if (rows === null && range !== null) setRange(null)
@@ -352,8 +463,10 @@ export function useTimelineWindow<T extends WindowRow>({
       if (follow) start = Math.max(0, count - INITIAL_ROWS)
       else end = Math.min(count, INITIAL_ROWS)
     } else {
-      end = range.end >= range.total ? count : Math.min(range.end, count)
-      start = Math.min(range.start, Math.max(0, end - 1))
+      const shift = shiftOf(rows, range)
+      end =
+        range.end >= range.total ? count : Math.min(range.end + shift, count)
+      start = Math.min(Math.max(0, range.start + shift), Math.max(0, end - 1))
     }
   }
 
@@ -363,33 +476,100 @@ export function useTimelineWindow<T extends WindowRow>({
     [scope, estimate, metrics]
   )
 
+  // Whether there is a spacer above that can give way (`Range.before`).
+  const gives = range !== null && range.start > 0 && start > 0
+
   let span: TimelineWindow | null = null
   if (rows) {
     let before = 0
-    for (let i = 0; i < start; i++) before += heightOf(rows[i]!)
-    if (start > 0) before += (start - 1) * metrics.gap
+    if (gives) {
+      before = range.before
+    } else {
+      for (let i = 0; i < start; i++) before += heightOf(rows[i]!)
+      if (start > 0) before += (start - 1) * metrics.gap
+    }
     let after = 0
     for (let i = end; i < count; i++) after += heightOf(rows[i]!)
     if (end < count) after += (count - end - 1) * metrics.gap
     span = { start, end, before, after }
   }
 
+  const before = span?.before ?? 0
+  const placed = range !== null
+
   // The latest of what the listeners below read, mirrored after each commit:
   // they run on scroll and resize, outside render.
-  const latest = useRef({ rows, start, end, heightOf, metrics })
+  const now = { rows, start, end, before, placed, gives, heightOf, metrics }
+  const latest = useRef(now)
   useLayoutEffect(() => {
-    latest.current = { rows, start, end, heightOf, metrics }
+    latest.current = now
   })
 
-  /** A drawn row in view as the window moves up, and where it was: the view
-   *  goes back to where it was against it once the move is drawn. */
-  const anchor = useRef<{ key: string; top: number } | null>(null)
+  // The height of each row a commit draws, taken in that commit. Left to the
+  // observer, a row drawn and dropped again before its first report — virtua
+  // commits what is pending from an observer of its own, ahead of this one —
+  // was never measured: it stood in at its estimate again, however often.
+  const measured = useRef(new WeakSet<Element>())
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list || !rows) return
+    const drawn = [...list.children].filter((child) => isDrawnRow(child, list))
+    if (drawn.every((child) => measured.current.has(child))) return
+    // Not laid out (a tab kept alive out of sight): no heights to take.
+    if (list.getBoundingClientRect().height === 0) return
+    for (const child of drawn) measured.current.add(child)
+    for (const [key, elements] of rowElements(list, rows, start, end)) {
+      const height = extentOf(elements)
+      if (height > 0) rememberHeight(`${scope}\u0000${key}`, height)
+    }
+  })
+
+  /** What is in view, and where it stands in the list. */
+  const inView = useRef<View | null>(null)
   /** A row `reveal` asked for, to scroll into view once it is drawn. */
   const revealing = useRef<string | null>(null)
+  /** Placed for the first time since it mounted, and not drawn there yet. */
+  const mounting = useRef(false)
+  /** Each drawn row's height as last seen, and the observer that reports it. */
+  const observer = useRef<RowObservation | null>(null)
+
+  const look = useCallback(() => {
+    inView.current = null
+    const list = listRef.current
+    if (!list) return
+    const listRect = list.getBoundingClientRect()
+    if (listRect.height === 0) return
+    const { rows } = latest.current
+    if (rows && rows.length > 0 && !mounting.current) {
+      const key = `${scope}\u0000${rows[0]!.key}`
+      rememberListHeight(key, rows.length, listRect.height)
+    }
+    const view = viewOf(scrollPortOf(list))
+    const steps: StepInView[] = []
+    let first: Element | null = null
+    let top = 0
+    for (const child of list.children) {
+      if (!isDrawnRow(child, list)) continue
+      const rect = child.getBoundingClientRect()
+      if (rect.top >= view.bottom) break
+      if (rect.bottom <= view.top) continue
+      if (!first) {
+        first = child
+        top = rect.top
+      }
+      steps.push({
+        key: (child as HTMLElement).dataset.stepKey!,
+        at: rect.top - listRect.top,
+      })
+    }
+    if (!first) return
+    const above = standingAbove(list, first)
+    inView.current = { steps, top, above, held: false }
+  }, [listRef, scope])
 
   const update = useCallback(() => {
     const list = listRef.current
-    const { rows, start, end, heightOf, metrics } = latest.current
+    const { rows, start, end, placed, heightOf, metrics } = latest.current
     if (!list || !rows || rows.length === 0) return
     const listRect = list.getBoundingClientRect()
     // Not laid out (a tab kept alive out of sight): nothing to place it by.
@@ -400,68 +580,104 @@ export function useTimelineWindow<T extends WindowRow>({
     const from = view.top - listTop - overscan
     const to = view.bottom - listTop + overscan
     const total = rows.length
+    // Rows are counted from the ones drawn, where they stand, up and down. The
+    // first of the list then stands at its top only as far as the heights of
+    // the rows above are known.
+    const head = headOf(latest.current)
     let first = -1
+    let firstTop = 0
     let last = total
-    let offset = 0
+    let offset = head
     for (let i = 0; i < total; i++) {
       const height = heightOf(rows[i]!)
-      if (first < 0 && offset + height >= from) first = i
+      if (first < 0 && (offset + height >= from || i === total - 1)) {
+        first = i
+        firstTop = offset
+      }
       if (offset > to) {
         last = i
         break
       }
       offset += height + metrics.gap
     }
-    if (first < 0) first = total - 1
     if (last <= first) last = first + 1
-    if (first === start && last === end) return
-    if (first < start) {
-      // Rows come in above what is drawn — the view moving up — at their own
-      // height, which may not be what the spacer stood for: hold on to the
-      // first drawn row in view, to keep it where it is once they have.
-      // (Moving down, rows go above at the height they were drawn at, and
-      // virtua may be moving the view for the reply itself.)
-      const drawn = rowElements(list, rows, start, end)
-      for (let i = start; i < end; i++) {
-        const elements = drawn.get(rows[i]!.key)
-        if (!elements) continue
-        const rect = elements[0]!.getBoundingClientRect()
-        if (rect.bottom > view.top) {
-          anchor.current = { key: rows[i]!.key, top: rect.top }
-          break
-        }
-      }
-    }
-    setRange({ start: first, end: last, total })
-  }, [listRef])
+    if (!placed) mounting.current = true
+    look()
+    if (placed && first === start && last === end) return
+    let spacer = first > 0 ? firstTop - metrics.gap : 0
+    // No room left for the rows above: they are put where their heights say,
+    // and the view goes with them (below).
+    if (spacer < 0) spacer = firstTop - head - metrics.gap
+    setRange({
+      start: first,
+      end: last,
+      total,
+      before: spacer,
+      keys: rows.slice(first, last).map((row) => row.key),
+    })
+  }, [listRef, look])
 
-  // Once a move is drawn: the view back against its anchor, or onto the row
-  // `reveal` asked for.
+  // Once drawn: the row `reveal` asked for brought into view, or — when what
+  // stands above the steps in view is not what it was — those steps kept where
+  // they stood in the list.
   useLayoutEffect(() => {
     const list = listRef.current
-    if (!list || !rows) {
-      anchor.current = null
+    if (!list) {
+      inView.current = null
       revealing.current = null
       return
     }
-    const port = scrollPortOf(list)
     const target = revealing.current
-    if (target !== null) {
+    if (target !== null && rows) {
       revealing.current = null
-      anchor.current = null
+      inView.current = null
       rowElements(list, rows, start, end)
         .get(target)?.[0]
         ?.scrollIntoView({ block: "center" })
       return
     }
-    const held = anchor.current
-    if (!held) return
-    anchor.current = null
-    const elements = rowElements(list, rows, start, end).get(held.key)
-    if (!elements || !port || !holdsViewIn(port)) return
-    const moved = elements[0]!.getBoundingClientRect().top - held.top
-    if (Math.abs(moved) >= 0.5) port.scrollTop += moved
-  }, [listRef, rows, start, end])
+    if (mounting.current && placed && rows && rows.length > 0) {
+      mounting.current = false
+      const last = listHeights.get(`${scope}\u0000${rows[0]!.key}`)
+      const height = list.getBoundingClientRect().height
+      const short = last?.rows === rows.length ? last.height - height : 0
+      if (gives && Math.abs(short) >= 0.5 && before + short >= 0) {
+        inView.current = null
+        setRange((range) => range && giveWay(range, -short))
+        return
+      }
+    }
+    const was = inView.current
+    if (!was) return
+    const first = drawnStep(list, was.steps[0]!.key)
+    if (first && standingAbove(list, first) === was.above) return
+    for (const { key, at } of was.steps) {
+      const step = drawnStep(list, key)
+      if (!step) continue
+      const listRect = list.getBoundingClientRect()
+      const port = scrollPortOf(list)
+      if (listRect.height === 0 || !port || !holdsViewIn(port)) break
+      const moved = step.getBoundingClientRect().top - listRect.top - at
+      if (Math.abs(moved) < 0.5 || was.held) break
+      // Taken in here, whatever part of it was a row growing.
+      const sizes = observer.current?.sizes
+      for (const element of sizes?.keys() ?? []) {
+        if (isDrawnRow(element, list)) {
+          sizes!.set(element, element.getBoundingClientRect().height)
+        }
+      }
+      if (gives && before - moved >= 0) {
+        was.held = true
+        setRange((range) => range && giveWay(range, moved))
+        return
+      }
+      moveView(port, moved)
+      break
+    }
+    // Drawn whole from now on, the list has no window to keep in place.
+    if (rows) look()
+    else inView.current = null
+  }, [listRef, scope, rows, start, end, before, placed, gives, look])
 
   // What the list is laid out with, once it is drawn and as it changes.
   const measureList = useCallback(() => {
@@ -540,16 +756,15 @@ export function useTimelineWindow<T extends WindowRow>({
     }
   }, [windowed, listRef, update, measureList])
 
-  // Each drawn row's height, kept by its key; a drawn row above the view that
-  // changes height moves the view by as much. Set up as the list is laid out,
-  // so the rows it mounts with are observed without waiting for a commit.
-  const observer = useRef<RowObservation | null>(null)
+  // Each drawn row's height, kept by its key; what a drawn row above the view
+  // grows or shrinks by, the spacer gives or takes. Set up as the list is laid
+  // out, so the rows it mounts with are observed without waiting for a commit.
   useLayoutEffect(() => {
     if (!windowed || typeof ResizeObserver === "undefined") return
     const sizes: RowObservation["sizes"] = new Map()
     const ro = new ResizeObserver((entries) => {
       const list = listRef.current
-      const { rows, start, end } = latest.current
+      const { rows, start, end, before, gives } = latest.current
       if (!list || !rows) return
       // Out of sight (a tab kept alive hidden): nothing is laid out, and
       // nothing is to be measured or moved. Shown again, its rows report
@@ -578,7 +793,7 @@ export function useTimelineWindow<T extends WindowRow>({
         sizes.set(element, rect.height)
       }
       // Each row placed where it was before the batch — its top less what the
-      // rows above it in the batch grew by — and moved for if its bottom was
+      // rows above it in the batch grew by — and made up for if its bottom was
       // above the view then: a row that grows down across the view's top
       // pushes what was in view down all the same, and one that a shrinking
       // row above has pulled up was not above the view for that.
@@ -594,9 +809,25 @@ export function useTimelineWindow<T extends WindowRow>({
       for (const [key, elements] of rowElements(list, rows, start, end)) {
         rememberHeight(`${scope}\u0000${key}`, extentOf(elements))
       }
-      if (port && Math.abs(moved) >= 0.5 && holdsViewIn(port)) {
-        port.scrollTop += moved
+      // virtua has moved the view for the reply already, if it ends in view
+      // and the view scrolls down: what is in view is then where it was.
+      const seen = inView.current
+      const step = seen && drawnStep(list, seen.steps[0]!.key)
+      const off = step ? step.getBoundingClientRect().top - seen.top : moved
+      if (
+        port &&
+        Math.abs(moved) >= 0.5 &&
+        Math.abs(off) >= Math.abs(moved) / 2 &&
+        holdsViewIn(port)
+      ) {
+        if (gives && before - moved >= 0) {
+          // At once, before the frame is painted.
+          flushSync(() => setRange((range) => range && giveWay(range, moved)))
+        } else {
+          moveView(port, moved)
+        }
       }
+      look()
     })
     observer.current = { observer: ro, sizes }
     observeRows(listRef.current, observer.current)
@@ -605,20 +836,27 @@ export function useTimelineWindow<T extends WindowRow>({
       sizes.clear()
       observer.current = null
     }
-  }, [windowed, listRef, scope])
+  }, [windowed, listRef, scope, look])
   // Observe what each commit drew.
   useLayoutEffect(() => {
     observeRows(listRef.current, observer.current)
   })
 
   const reveal = useCallback((index: number, scroll = true) => {
-    const { rows } = latest.current
+    const { rows, heightOf, metrics } = latest.current
     if (!rows || index < 0 || index >= rows.length) return
     revealing.current = scroll ? rows[index]!.key : null
+    inView.current = null
+    const start = Math.max(0, index - REVEAL_ROWS)
+    const end = Math.min(rows.length, index + REVEAL_ROWS + 1)
+    let before = headOf(latest.current) - metrics.gap
+    for (let i = 0; i < start; i++) before += heightOf(rows[i]!) + metrics.gap
     setRange({
-      start: Math.max(0, index - REVEAL_ROWS),
-      end: Math.min(rows.length, index + REVEAL_ROWS + 1),
+      start,
+      end,
       total: rows.length,
+      before: start > 0 ? Math.max(0, before) : 0,
+      keys: rows.slice(start, end).map((row) => row.key),
     })
   }, [])
 

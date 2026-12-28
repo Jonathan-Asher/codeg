@@ -1,6 +1,6 @@
 import { useRef } from "react"
-import { act, render, waitFor } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { act, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useTimelineWindow, type WindowRow } from "./use-timeline-window"
 
@@ -16,17 +16,20 @@ function List({
   scope,
   rows,
   follow = false,
+  whole = false,
 }: {
   testId: string
   scope: string
   rows: WindowRow[]
   follow?: boolean
+  /** Short enough to be drawn whole. */
+  whole?: boolean
 }) {
   const listRef = useRef<HTMLUListElement>(null)
   const { span } = useTimelineWindow({
     listRef,
     scope,
-    rows,
+    rows: whole ? null : rows,
     estimate: () => ROW_PX,
     follow,
   })
@@ -34,7 +37,7 @@ function List({
   const end = span?.end ?? rows.length
   return (
     <ul ref={listRef} data-testid={testId}>
-      {span && span.before > 0 ? (
+      {span && span.start > 0 ? (
         <li
           data-marker="spacer"
           data-side="before"
@@ -46,8 +49,12 @@ function List({
           {row.key}
         </li>
       ))}
-      {span && span.after > 0 ? (
-        <li data-marker="spacer" data-side="after" />
+      {span && span.end < rows.length ? (
+        <li
+          data-marker="spacer"
+          data-side="after"
+          style={{ height: span.after }}
+        />
       ) : null}
     </ul>
   )
@@ -214,130 +221,308 @@ describe("useTimelineWindow", () => {
     )
   })
 
-  it("keeps the view still when a row above it grows down across its top", () => {
-    const callbacks: ResizeObserverCallback[] = []
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(callback: ResizeObserverCallback) {
-          callbacks.push(callback)
-        }
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      }
-    )
-    let rowHeight = 28
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: HTMLElement) {
-        if (this.dataset.testid === "port") return rect(0, 500)
-        if (this.dataset.testid === "list") return rect(-700, 150 * ROW_PX)
-        // Wholly above the view (bottom at -46), until it grows past its top.
-        if (this.dataset.stepKey === "grow-5") {
-          const port = document.querySelector<HTMLElement>(
-            '[data-testid="port"]'
-          )!
-          return rect(-74 - (port.scrollTop - 700), rowHeight)
-        }
-        if (this.dataset.stepKey !== undefined) return rect(0, ROW_PX)
-        return rect(0, 0)
-      }
-    )
-    const view = render(
-      <div data-testid="port" style={{ overflowY: "auto" }}>
-        <List testId="list" scope="item" rows={rowsOf("grow-", 150)} />
-      </div>
-    )
-    const port = view.getByTestId("port")
-    // Read mid-way: not resting at the bottom.
-    Object.defineProperty(port, "scrollHeight", { value: 10_000 })
-    Object.defineProperty(port, "clientHeight", { value: 500 })
-    port.scrollTop = 700
-    const row = view.getByText("grow-5")
-    const report = () => {
-      act(() => {
-        for (const callback of callbacks) {
-          callback(
-            [{ target: row } as unknown as ResizeObserverEntry],
-            {} as ResizeObserver
-          )
-        }
-      })
-    }
-    report() // first sight: a size, nothing moved
-    expect(port.scrollTop).toBe(700)
-    rowHeight = 228
-    report()
-    expect(port.scrollTop).toBe(900)
-    rowHeight = 28
-    report()
-    expect(port.scrollTop).toBe(700)
-  })
+  describe("keeps what is read where it is", () => {
+    const PORT_PX = 500
+    const TALL_PX = 90
+    /** What the rows really come out at; `ROW_PX` is the estimate. */
+    let heights: (key: string) => number
+    /** What has been drawn above the list, in the page. */
+    let above: number
+    let frames: FrameRequestCallback[]
+    let reports: { report: ResizeObserverCallback; on: Set<Element> }[]
+    let views: ReturnType<typeof render>[]
 
-  it("does not move for a row straddling the view's top that a row above pulled up", () => {
-    const callbacks: ResizeObserverCallback[] = []
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(callback: ResizeObserverCallback) {
-          callbacks.push(callback)
-        }
-        observe() {}
-        unobserve() {}
-        disconnect() {}
+    const port = () => screen.getByTestId("port")
+    const list = () => screen.getByTestId("list")
+    const heightOf = (child: Element) => {
+      const { stepKey } = (child as HTMLElement).dataset
+      return stepKey === undefined
+        ? Number.parseFloat((child as HTMLElement).style.height)
+        : heights(stepKey)
+    }
+    /** Lays the list out as the page would: its children one under another. */
+    const place = (element: Element): DOMRect => {
+      const top = above - port().scrollTop
+      let y = top
+      for (const child of list().children) {
+        if (child !== list().firstElementChild) y += GAP_PX
+        if (child === element) return rect(y, heightOf(child))
+        y += heightOf(child)
       }
-    )
-    // Row 3 wholly above the view; row 5 across its top (-20 to +8).
-    let above = 228
-    let across = 28
-    const scrolled = () =>
-      document.querySelector<HTMLElement>('[data-testid="port"]')!.scrollTop -
-      700
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: HTMLElement) {
-        if (this.dataset.testid === "port") return rect(0, 500)
-        // Drawn from its head, rows 3 and 5 among them; only their own
-        // rects matter to what moves.
-        if (this.dataset.testid === "list") return rect(0, 150 * ROW_PX)
-        if (this.dataset.stepKey === "mix-3") {
-          return rect(-400 - scrolled(), above)
+      return rect(top, y - top)
+    }
+
+    beforeEach(() => {
+      heights = () => ROW_PX
+      above = 0
+      frames = []
+      reports = []
+      views = []
+      vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) =>
+        frames.push(run)
+      )
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+        frames[id - 1] = () => {}
+      })
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          on = new Set<Element>()
+          constructor(report: ResizeObserverCallback) {
+            reports.push({ report, on: this.on })
+          }
+          observe(element: Element) {
+            this.on.add(element)
+          }
+          unobserve(element: Element) {
+            this.on.delete(element)
+          }
+          disconnect() {
+            this.on.clear()
+          }
         }
-        if (this.dataset.stepKey === "mix-5") {
-          return rect(-20 - scrolled() + (above - 228), across)
-        }
-        if (this.dataset.stepKey !== undefined) return rect(0, ROW_PX)
+      )
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect"
+      ).mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.testid === "port") return rect(0, PORT_PX)
+        if (this.dataset.threadRow !== undefined) return place(list())
+        if (this === list() || this.parentElement === list()) return place(this)
         return rect(0, 0)
-      }
-    )
-    const view = render(
+      })
+      HTMLElement.prototype.scrollBy = function (
+        this: HTMLElement,
+        by?: ScrollToOptions | number
+      ) {
+        this.scrollTop += (by as ScrollToOptions).top ?? 0
+      } as HTMLElement["scrollBy"]
+    })
+    afterEach(() => {
+      for (const view of views) view.unmount()
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollBy")
+    })
+
+    const show = (props: { rows: WindowRow[]; whole?: boolean }) => (
       <div data-testid="port" style={{ overflowY: "auto" }}>
-        <List testId="list" scope="item" rows={rowsOf("mix-", 150)} />
+        <div data-thread-row="">
+          <List testId="list" scope="item" {...props} />
+        </div>
       </div>
     )
-    const port = view.getByTestId("port")
-    Object.defineProperty(port, "scrollHeight", { value: 10_000 })
-    Object.defineProperty(port, "clientHeight", { value: 500 })
-    port.scrollTop = 700
-    const rows = [view.getByText("mix-5"), view.getByText("mix-3")]
-    const report = () => {
+    const draw = (props: { rows: WindowRow[]; whole?: boolean }) => {
+      const view = render(show(props))
+      views.push(view)
+      Object.defineProperty(port(), "clientHeight", { value: PORT_PX })
+      Object.defineProperty(port(), "scrollHeight", {
+        configurable: true,
+        get: () => above + place(list()).height + 2_000,
+      })
+      return view
+    }
+    /** Runs the frames asked for, and the scroll each one's changes make,
+     *  until nothing moves. No observer reports unless a test says so. */
+    const settle = () => {
+      let at = NaN
+      for (let turn = 0; turn < 20; turn++) {
+        if (port().scrollTop !== at) {
+          at = port().scrollTop
+          port().dispatchEvent(new Event("scroll"))
+        }
+        const due = frames
+        if (due.length === 0) return
+        frames = []
+        act(() => due.forEach((run) => run(0)))
+      }
+    }
+    const scrollTo = (top: number) => {
+      port().scrollTop = top
+      settle()
+    }
+    /** The rows' observer reporting what it watches of `keys`. */
+    const resized = (...keys: string[]) =>
       act(() => {
-        for (const callback of callbacks) {
-          callback(
-            rows.map(
-              (target) => ({ target }) as unknown as ResizeObserverEntry
-            ),
+        for (const { report, on } of [...reports]) {
+          const entries = [...on].filter((element) =>
+            keys.includes((element as HTMLElement).dataset.stepKey ?? "")
+          )
+          if (entries.length === 0) continue
+          report(
+            entries.map((target) => ({ target }) as ResizeObserverEntry),
             {} as ResizeObserver
           )
         }
       })
+    const onScreen = (key: string) => place(screen.getByText(key)).top
+    /** The first row whose top is in view. */
+    const reading = () => {
+      const row = [...list().children].find(
+        (child) =>
+          (child as HTMLElement).dataset.stepKey !== undefined &&
+          place(child).top >= 0
+      )
+      return (row as HTMLElement).dataset.stepKey!
     }
-    report()
-    expect(port.scrollTop).toBe(700)
-    // One batch: the row above shrinks by 200, the one across the top grows
-    // by 200. Only the shrink above the view moves what is in view.
-    above = 28
-    across = 228
-    report()
-    expect(port.scrollTop).toBe(500)
+
+    // The reported wall: the correction for a taller row dropped the row it
+    // was for before any observer had reported it, so it was never measured,
+    // and every scroll up ran into it again.
+    it("goes on up past rows taller than thought, each step as asked", () => {
+      heights = () => TALL_PX
+      draw({ rows: rowsOf("wall-", 300) })
+      scrollTo(150 * (ROW_PX + GAP_PX))
+      for (let step = 0; step < 120; step++) {
+        const key = reading()
+        const was = onScreen(key)
+        scrollTo(port().scrollTop - 24)
+        expect(onScreen(key) - was).toBe(24)
+      }
+    })
+
+    it("holds in place without scrolling, which would read as a turn", () => {
+      heights = () => TALL_PX
+      draw({ rows: rowsOf("quiet-", 300) })
+      scrollTo(150 * (ROW_PX + GAP_PX))
+      const scrollBy = vi.spyOn(port(), "scrollBy")
+      for (let step = 1; step <= 40; step++) {
+        const asked = port().scrollTop - 24
+        scrollTo(asked)
+        expect(port().scrollTop).toBe(asked)
+      }
+      expect(scrollBy).not.toHaveBeenCalled()
+    })
+
+    it("leaves a scroll made while a stretch is being drawn alone", () => {
+      heights = () => TALL_PX
+      draw({ rows: rowsOf("between-", 300) })
+      scrollTo(150 * (ROW_PX + GAP_PX))
+      const key = reading()
+      const was = onScreen(key)
+      port().scrollTop -= 60
+      port().dispatchEvent(new Event("scroll"))
+      const due = frames
+      frames = []
+      act(() => {
+        // The frame places the window; the reader scrolls on before it is
+        // drawn.
+        due.forEach((run) => run(0))
+        port().scrollTop -= 45
+      })
+      expect(onScreen(key) - was).toBe(105)
+    })
+
+    it("comes out at the top of the list where the rows were taller", () => {
+      heights = () => TALL_PX
+      draw({ rows: rowsOf("top-", 200) })
+      scrollTo(60 * (ROW_PX + GAP_PX))
+      for (let step = 0; step < 400 && port().scrollTop > 0; step++) {
+        const key = reading()
+        const was = onScreen(key)
+        const up = Math.min(24, port().scrollTop)
+        scrollTo(port().scrollTop - up)
+        expect(onScreen(key) - was).toBe(up)
+      }
+      expect(onScreen("top-0")).toBe(0)
+    })
+
+    it("stands still as a row above the view grows down across its top", () => {
+      let grown = 28
+      heights = (key) => (key === "grow-95" ? grown : ROW_PX)
+      draw({ rows: rowsOf("grow-", 150) })
+      scrollTo(100 * (ROW_PX + GAP_PX))
+      const key = reading()
+      const was = onScreen(key)
+      const at = port().scrollTop
+      grown = 428
+      resized("grow-95")
+      expect(onScreen(key)).toBe(was)
+      grown = 28
+      resized("grow-95")
+      expect(onScreen(key)).toBe(was)
+      expect(port().scrollTop).toBe(at)
+    })
+
+    it("scrolls for it where no row above is left out", () => {
+      let grown = 28
+      heights = (key) => (key === "first-2" ? grown : ROW_PX)
+      draw({ rows: rowsOf("first-", 150) })
+      scrollTo(5 * (ROW_PX + GAP_PX))
+      const key = reading()
+      const was = onScreen(key)
+      const at = port().scrollTop
+      grown = 128
+      resized("first-2")
+      expect(onScreen(key)).toBe(was)
+      expect(port().scrollTop).toBe(at + 100)
+    })
+
+    it("does not move for a row across the view's top that one above pulled up", () => {
+      // Row 95 wholly above the view, row 99 across its top.
+      let up = 250
+      let across = 100
+      heights = (key) =>
+        key === "mix-95" ? up : key === "mix-99" ? across : ROW_PX
+      draw({ rows: rowsOf("mix-", 150) })
+      scrollTo(100 * (ROW_PX + GAP_PX))
+      port().scrollTop += onScreen("mix-99") + 20
+      settle()
+      expect(onScreen("mix-99")).toBe(-20)
+      // One batch: the one above shrinks by 200, the one across grows by it.
+      up = 50
+      across = 300
+      resized("mix-95", "mix-99")
+      expect(onScreen("mix-99")).toBe(-20)
+    })
+
+    it("stands still for a reply that ends in view too, once", () => {
+      let grown = 28
+      heights = (key) => (key === "end-140" ? grown : ROW_PX)
+      draw({ rows: rowsOf("end-", 150) })
+      // The list's last rows in view, and what follows the reply.
+      scrollTo(145 * (ROW_PX + GAP_PX))
+      const key = reading()
+      const was = onScreen(key)
+      grown = 128
+      resized("end-140")
+      expect(onScreen(key)).toBe(was)
+      // Scrolling down, the virtual list has moved the view for it already.
+      grown = 228
+      port().scrollTop += 100
+      resized("end-140")
+      expect(onScreen(key)).toBe(was)
+    })
+
+    it("stands still as a reconnect leaves out steps above, or brings them back", () => {
+      const rows = rowsOf("steps-", 400)
+      const view = draw({ rows })
+      scrollTo(300 * (ROW_PX + GAP_PX))
+      const key = reading()
+      const was = onScreen(key)
+      view.rerender(show({ rows: rows.slice(200) }))
+      settle()
+      expect(onScreen(key)).toBe(was)
+      view.rerender(show({ rows }))
+      settle()
+      expect(onScreen(key)).toBe(was)
+      // So few left that they are all drawn.
+      view.rerender(show({ rows: rows.slice(250, 340), whole: true }))
+      settle()
+      expect(onScreen(key)).toBe(was)
+    })
+
+    it("mounts again at the height it had, whatever it has learned since", () => {
+      heights = () => TALL_PX
+      const rows = rowsOf("again-", 300)
+      const first = draw({ rows })
+      // Seen from its top, then left: the virtual list keeps this height.
+      settle()
+      const height = place(list()).height
+      first.unmount()
+      // Mounted above the view, on the way up to its end.
+      above = -height
+      draw({ rows })
+      expect(place(list()).height).toBe(height)
+      above = 0
+    })
   })
 })
