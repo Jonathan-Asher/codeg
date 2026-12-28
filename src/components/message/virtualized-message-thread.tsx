@@ -13,6 +13,7 @@ import {
   MessageThreadContent,
   type MessageThreadContentProps,
 } from "@/components/ai-elements/message-thread"
+import { handBackBottomLock } from "@/lib/bottom-lock"
 import { CHAT_TEXT_SCALE_WILL_CHANGE_EVENT } from "@/lib/chat-text-scale"
 import { cn } from "@/lib/utils"
 import {
@@ -311,11 +312,14 @@ function VirtualizedMessageThreadImpl<T>({
       // changes — the navigator paging history in, a reply streaming — was
       // dragged straight back to the bottom. A jump that can't move up (to
       // the message the view already rests on) keeps the lock, so a reply
-      // still streaming in stays followed.
-      if (handle.getItemOffset(target) < handle.scrollOffset) stopScroll()
+      // still streaming in stays followed. One down is the way back: landing
+      // near the bottom, the thread follows again.
+      const top = handle.getItemOffset(target)
+      if (top < handle.scrollOffset) stopScroll()
+      else if (top > handle.scrollOffset) handBackBottomLock(stickState)
       handle.scrollToIndex(target, opts)
     },
-    [stopScroll]
+    [stopScroll, stickState]
   )
   // Up to a part of a row that is above the view — the header of a reply
   // folding from the foot of its steps — with a little room above it. Like
@@ -346,6 +350,7 @@ function VirtualizedMessageThreadImpl<T>({
     (px) => {
       if (px === 0) return
       if (px < 0) stopScroll()
+      else handBackBottomLock(stickState)
       const handle = virtualizerHandleRef.current
       if (handle) {
         handle.scrollBy(px)
@@ -353,7 +358,7 @@ function VirtualizedMessageThreadImpl<T>({
         scrollRef.current.scrollTop += px
       }
     },
-    [scrollRef, stopScroll]
+    [scrollRef, stopScroll, stickState]
   )
   const centerRect = useCallback<MessageScrollContextValue["centerRect"]>(
     (rect, { ifHidden = false, topRoom = 0 } = {}) => {

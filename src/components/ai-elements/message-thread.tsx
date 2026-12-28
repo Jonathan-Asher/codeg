@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
 import { useWindowIdle } from "@/hooks/use-window-idle"
+import { handBackBottomLock } from "@/lib/bottom-lock"
 import { CHAT_TEXT_SCOPE_CLASS } from "@/lib/chat-text-scale"
 import { cn } from "@/lib/utils"
 import { ArrowDownIcon, DownloadIcon } from "lucide-react"
@@ -90,15 +91,18 @@ const StickThroughViewportResize = () => {
 
 /** Keys that scroll a focused viewport towards the top of the transcript. */
 const SCROLL_UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"])
+/** And towards its bottom. */
+const SCROLL_DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End"])
 
-/** A finger has to travel this far down before the drag counts as intent. */
+/** A finger has to travel this far before the drag counts as intent. */
 const TOUCH_ESCAPE_SLOP_PX = 6
 
 /**
  * Whether something between `target` and the viewport scrolls vertically and
- * can still move up, so it — not the transcript — takes the upward gesture.
+ * can still move that way, so it — not the transcript — takes the gesture.
  */
-const nestedScrollerTakesUpward = (
+const nestedScrollerTakes = (
+  way: "up" | "down",
   target: EventTarget | null,
   viewport: HTMLElement
 ): boolean => {
@@ -106,8 +110,10 @@ const nestedScrollerTakesUpward = (
   while (element && element !== viewport) {
     if (
       element instanceof HTMLElement &&
-      element.scrollTop > 0 &&
-      element.scrollHeight > element.clientHeight
+      element.scrollHeight > element.clientHeight &&
+      (way === "up"
+        ? element.scrollTop > 0
+        : element.scrollTop + element.clientHeight < element.scrollHeight - 1)
     ) {
       const { overflowY } = getComputedStyle(element)
       if (overflowY === "auto" || overflowY === "scroll") return true
@@ -142,44 +148,75 @@ const isEditableTarget = (target: EventTarget | null): boolean =>
  * content growth (a streamed token, a freshly measured row) or viewport resize
  * scrolls them back to the bottom. This reads the user's intent from the input
  * itself, which no resize can disguise, and escapes on it.
+ *
+ * Let go of like that (`released`, see patches/README.md), the lock stays off
+ * whatever the transcript does: a status line that comes and goes near the
+ * bottom, or a row measured above the view, no longer takes it back. The user
+ * does, by scrolling down again — read from the input for the same reason — or
+ * by asking for the bottom.
  */
 const EscapeLockOnUserScroll = () => {
-  const { scrollRef, stopScroll, state } = useStickToBottomContext()
+  const { scrollRef, scrollToBottom, stopScroll, state } =
+    useStickToBottomContext()
 
   useEffect(() => {
     const viewport = scrollRef.current
     if (!viewport) return
 
     const escape = () => {
-      if (state.escapedFromLock && !state.isAtBottom) return
+      if (state.released && !state.isAtBottom) return
       // A deliberate `ignoreEscapes` scroll keeps its lock, as in the library.
       if (state.animation?.ignoreEscapes) return
       if (viewport.scrollHeight <= viewport.clientHeight) return
       stopScroll()
     }
+    // Scrolling down again: near the bottom the thread may follow once more.
+    const handBack = (target: EventTarget | null) => {
+      if (!state.released) return
+      if (nestedScrollerTakes("down", target, viewport)) return
+      handBackBottomLock(state)
+      // At the very end already (the library rests a pixel off it): nothing
+      // may scroll, and then no scroll event says so.
+      const { scrollHeight, scrollTop, clientHeight } = viewport
+      if (scrollHeight - scrollTop - clientHeight < 2) scrollToBottom("instant")
+    }
 
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY >= 0 || event.ctrlKey) return
+      if (event.deltaY === 0 || event.ctrlKey) return
       // A mostly sideways wheel (a trackpad swipe along a wide code block or
       // table) drifts a little up or down, but it is not a scroll towards older
       // messages: when a horizontal scroller takes it the transcript never
       // moves, so it must not release the lock either.
       if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
-      if (nestedScrollerTakesUpward(event.target, viewport)) return
+      if (event.deltaY > 0) {
+        handBack(event.target)
+        return
+      }
+      if (nestedScrollerTakes("up", event.target, viewport)) return
       escape()
     }
 
     // Where the finger was at the top of its travel so far, so an up-then-down
     // drag is measured from where it turned.
     let touchFrom: { x: number; y: number } | null = null
+    // The lowest it has been, for the way back up (scrolling down).
+    let touchLowest: number | null = null
     const onTouchStart = (event: TouchEvent) => {
       const touch = event.touches.length === 1 ? event.touches[0] : null
       touchFrom = touch ? { x: touch.clientX, y: touch.clientY } : null
+      touchLowest = touch ? touch.clientY : null
     }
     const onTouchMove = (event: TouchEvent) => {
-      if (touchFrom === null || event.touches.length !== 1) return
-      // Finger moving down drags the content down: scrolling towards the top.
+      if (event.touches.length !== 1) return
       const { clientX: x, clientY: y } = event.touches[0]
+      if (touchLowest !== null) {
+        if (touchLowest - y >= TOUCH_ESCAPE_SLOP_PX) handBack(event.target)
+        if (y > touchLowest || touchLowest - y >= TOUCH_ESCAPE_SLOP_PX) {
+          touchLowest = y
+        }
+      }
+      if (touchFrom === null) return
+      // Finger moving down drags the content down: scrolling towards the top.
       if (y < touchFrom.y) {
         touchFrom = { x, y }
         return
@@ -192,25 +229,38 @@ const EscapeLockOnUserScroll = () => {
       const sideways = Math.abs(x - touchFrom.x) > travel
       touchFrom = null
       if (sideways) return
-      if (nestedScrollerTakesUpward(event.target, viewport)) return
+      if (nestedScrollerTakes("up", event.target, viewport)) return
       escape()
     }
     const onTouchEnd = () => {
       touchFrom = null
+      touchLowest = null
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey) return
-      if (event.metaKey && event.key !== "ArrowUp") return
-      const upward =
-        SCROLL_UP_KEYS.has(event.key) || (event.key === " " && event.shiftKey)
-      if (!upward || isEditableTarget(event.target)) return
-      if (nestedScrollerTakesUpward(event.target, viewport)) return
+      if (
+        event.metaKey &&
+        event.key !== "ArrowUp" &&
+        event.key !== "ArrowDown"
+      ) {
+        return
+      }
+      const space = event.key === " "
+      const upward = SCROLL_UP_KEYS.has(event.key) || (space && event.shiftKey)
+      const downward =
+        SCROLL_DOWN_KEYS.has(event.key) || (space && !event.shiftKey)
+      if ((!upward && !downward) || isEditableTarget(event.target)) return
+      if (downward) {
+        handBack(event.target)
+        return
+      }
+      if (nestedScrollerTakes("up", event.target, viewport)) return
       escape()
     }
 
     // Dragging the native scrollbar: a primary press on the viewport element
-    // itself, then any upward scroll until the press ends. A press on the
+    // itself, then any scroll until the press ends. A press on the
     // transcript targets the content inside the viewport, so a press whose
     // target is the viewport landed on its scrollbar or gutter. That is checked
     // by target rather than position because an overlay scrollbar (the macOS
@@ -226,7 +276,10 @@ const EscapeLockOnUserScroll = () => {
     }
     const onScroll = () => {
       const { scrollTop } = viewport
-      if (draggingScrollbar && scrollTop < lastScrollTop) escape()
+      if (draggingScrollbar) {
+        if (scrollTop < lastScrollTop) escape()
+        else if (scrollTop > lastScrollTop) handBack(viewport)
+      }
       lastScrollTop = scrollTop
     }
 
@@ -252,7 +305,7 @@ const EscapeLockOnUserScroll = () => {
       window.removeEventListener("pointerup", onPointerEnd)
       window.removeEventListener("pointercancel", onPointerEnd)
     }
-  }, [scrollRef, stopScroll, state])
+  }, [scrollRef, scrollToBottom, stopScroll, state])
 
   return null
 }

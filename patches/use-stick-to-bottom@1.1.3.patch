@@ -1,0 +1,87 @@
+diff --git a/dist/useStickToBottom.d.ts b/dist/useStickToBottom.d.ts
+index d30cdd9dd9657ba149d79d4ff7322ac76d9961ef..a8220074e457d2472719d0f1704f02462b159e4a 100644
+--- a/dist/useStickToBottom.d.ts
++++ b/dist/useStickToBottom.d.ts
+@@ -19,6 +19,13 @@ export interface StickToBottomState {
+     velocity: number;
+     accumulated: number;
+     escapedFromLock: boolean;
++    /**
++     * The lock was let go on purpose: by `stopScroll()`, or a wheel up. It is
++     * then not taken back because the content shrank or moved the view down,
++     * only by `scrollToBottom()`, by reaching the very bottom, or once the
++     * caller clears this (the user scrolling down again).
++     */
++    released: boolean;
+     isAtBottom: boolean;
+     isNearBottom: boolean;
+     resizeObserver?: ResizeObserver;
+diff --git a/dist/useStickToBottom.js b/dist/useStickToBottom.js
+index 1a7671496f181e92462cad65a7a90966a409e3b3..139bc1c0d704cf456fb5a680960c7e5ad49d7ca0 100644
+--- a/dist/useStickToBottom.js
++++ b/dist/useStickToBottom.js
+@@ -70,6 +70,7 @@ export const useStickToBottom = (options = {}) => {
+         return {
+             escapedFromLock,
+             isAtBottom,
++            released: false,
+             resizeDifference: 0,
+             accumulated: 0,
+             velocity: 0,
+@@ -123,6 +124,7 @@ export const useStickToBottom = (options = {}) => {
+             scrollOptions = { animation: scrollOptions };
+         }
+         if (!scrollOptions.preserveScrollPosition) {
++            state.released = false;
+             setIsAtBottom(true);
+         }
+         const waitElapsed = Date.now() + (Number(scrollOptions.wait) || 0);
+@@ -213,9 +215,10 @@ export const useStickToBottom = (options = {}) => {
+         return next();
+     }, [setIsAtBottom, isSelecting, state]);
+     const stopScroll = useCallback(() => {
++        state.released = true;
+         setEscapedFromLock(true);
+         setIsAtBottom(false);
+-    }, [setEscapedFromLock, setIsAtBottom]);
++    }, [setEscapedFromLock, setIsAtBottom, state]);
+     const handleScroll = useCallback(({ target }) => {
+         if (target !== scrollRef.current) {
+             return;
+@@ -262,7 +265,14 @@ export const useStickToBottom = (options = {}) => {
+                 setEscapedFromLock(true);
+                 setIsAtBottom(false);
+             }
+-            if (isScrollingDown) {
++            /**
++             * Released, only a scroll that gets to the very bottom takes the
++             * lock back by itself: any other scroll down may be the content
++             * keeping its place as it changes size.
++             */
++            if (isScrollingDown &&
++                (!state.released || state.scrollDifference <= 1)) {
++                state.released = false;
+                 setEscapedFromLock(false);
+             }
+             if (!state.escapedFromLock && state.isNearBottom) {
+@@ -287,6 +297,7 @@ export const useStickToBottom = (options = {}) => {
+             deltaY < 0 &&
+             scrollRef.current.scrollHeight > scrollRef.current.clientHeight &&
+             !state.animation?.ignoreEscapes) {
++            state.released = true;
+             setEscapedFromLock(true);
+             setIsAtBottom(false);
+         }
+@@ -335,8 +346,11 @@ export const useStickToBottom = (options = {}) => {
+                  * Else if it's a negative resize, check if we're near the bottom
+                  * if we are want to un-escape from the lock, because the resize
+                  * could have caused the container to be at the bottom.
++                 * Not once released, unless there is nothing left to scroll.
+                  */
+-                if (state.isNearBottom) {
++                if (state.isNearBottom &&
++                    (!state.released || state.targetScrollTop <= 0)) {
++                    state.released = false;
+                     setEscapedFromLock(false);
+                     setIsAtBottom(true);
+                 }

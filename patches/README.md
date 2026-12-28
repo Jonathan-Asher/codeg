@@ -138,3 +138,25 @@ retained bytes in WKWebView.
 
 Remove this patch when upgrading to Motion 14.10.0 or later, which contains both
 commits.
+
+## use-stick-to-bottom 1.1.3
+
+The library takes the bottom lock back by itself after the user has scrolled up:
+whenever the content shrinks while the view is within 70 px of the bottom, and on
+any scroll event that moves the view down, whoever scrolled. In a running
+conversation both happen all the time without the user: a status line comes and
+goes, steps fold, a reconnect leaves older steps out, the virtual list moves the
+view as it measures rows above it. The next growth then scrolled the reader back
+to the bottom.
+
+The patch adds `state.released`, set by `stopScroll()` and by an upward wheel.
+While it is set, neither of the two takes the lock back, except for a scroll that
+reaches the very bottom, or content too short to scroll. `scrollToBottom()`
+clears it, and so does the caller once the user scrolls down again
+(`EscapeLockOnUserScroll` in `components/ai-elements/message-thread.tsx`, which
+reads that from the input). A lock lost only to a scroll event is taken back as
+before.
+
+`src/components/ai-elements/message-thread-lock.test.tsx` runs against the
+installed package and fails without the patch. Revisit it on upgrades, or once
+the library tells a user's scroll from the content's.

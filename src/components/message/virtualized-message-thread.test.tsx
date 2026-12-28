@@ -6,6 +6,8 @@ import type { MessageScrollContextValue } from "@/components/message/message-scr
 const testState = vi.hoisted(() => ({
   scrollRef: { current: null as HTMLDivElement | null },
   stopScroll: vi.fn(),
+  // The bottom lock, let go of by the reader.
+  lock: { isAtBottom: false, released: true },
   virtuaScrollToIndex: vi.fn(),
   virtuaScrollBy: vi.fn(),
   // The virtua handle's geometry: where the view is, where each row starts.
@@ -24,6 +26,7 @@ vi.mock("use-stick-to-bottom", () => ({
   useStickToBottomContext: () => ({
     scrollRef: testState.scrollRef,
     stopScroll: testState.stopScroll,
+    state: testState.lock,
   }),
 }))
 
@@ -125,6 +128,7 @@ function keyDown(
 beforeEach(() => {
   testState.scrollRef.current = null
   testState.stopScroll.mockReset()
+  testState.lock.released = true
   testState.virtuaScrollToIndex.mockReset()
   testState.virtuaScrollBy.mockReset()
   testState.scrollOffset = 0
@@ -189,6 +193,23 @@ describe("VirtualizedMessageThread scroll API", () => {
       })
     }
   )
+
+  // The way back down: landing near the bottom, the thread follows again.
+  it("hands the lock back for a jump down, not for one up", () => {
+    const scrollApiRef = renderWithScrollApi()
+    testState.scrollOffset = 300
+    scrollApiRef.current?.scrollToIndex(1)
+    scrollApiRef.current?.scrollBy(-20)
+    expect(testState.lock.released).toBe(true)
+
+    testState.scrollOffset = 100
+    scrollApiRef.current?.scrollToIndex(1)
+    expect(testState.lock.released).toBe(false)
+
+    testState.lock.released = true
+    scrollApiRef.current?.scrollBy(20)
+    expect(testState.lock.released).toBe(false)
+  })
 })
 
 describe("VirtualizedMessageThread revealFromAbove", () => {

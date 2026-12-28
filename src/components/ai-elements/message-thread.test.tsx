@@ -12,6 +12,7 @@ const testState = vi.hoisted(() => ({
   state: {
     isAtBottom: true,
     escapedFromLock: false,
+    released: false,
     resizeDifference: 0,
     animation: undefined as { ignoreEscapes: boolean } | undefined,
   },
@@ -73,6 +74,7 @@ beforeEach(() => {
   testState.stopScroll.mockReset()
   testState.state.isAtBottom = true
   testState.state.escapedFromLock = false
+  testState.state.released = false
   testState.state.resizeDifference = 0
   testState.state.animation = undefined
   vi.stubGlobal(
@@ -419,10 +421,129 @@ describe("MessageThread escape on user scroll", () => {
     const row = mountScrollable()
     testState.state.isAtBottom = false
     testState.state.escapedFromLock = true
+    testState.state.released = true
 
     wheel(row, -40)
 
     expect(testState.stopScroll).not.toHaveBeenCalled()
+  })
+
+  // Off through a scroll the library took for the user's, it is not let go
+  // of for good until the user does scroll up.
+  it("lets go of a lock that is only off for now", () => {
+    const row = mountScrollable()
+    testState.state.isAtBottom = false
+    testState.state.escapedFromLock = true
+
+    wheel(row, -40)
+
+    expect(testState.stopScroll).toHaveBeenCalledTimes(1)
+  })
+
+  describe("hands the lock back as the user scrolls down", () => {
+    const mountReleased = () => {
+      const row = mountScrollable()
+      viewport().scrollTop = 1500
+      testState.state.isAtBottom = false
+      testState.state.escapedFromLock = true
+      testState.state.released = true
+      return row
+    }
+    const key = (target: Element, key: string, shiftKey = false) =>
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", { key, shiftKey, bubbles: true })
+      )
+
+    it("by the wheel, but not one drifting sideways or up", () => {
+      const row = mountReleased()
+
+      wheel(row, 4, 40)
+      wheel(row, -40)
+      expect(testState.state.released).toBe(true)
+
+      wheel(row, 40)
+      expect(testState.state.released).toBe(false)
+      expect(testState.scrollToBottom).not.toHaveBeenCalled()
+    })
+
+    it("not while something inside takes the wheel", () => {
+      mountReleased()
+      const box = document.createElement("div")
+      box.style.overflowY = "auto"
+      viewport().appendChild(box)
+      makeScrollable(box, {
+        scrollHeight: 500,
+        clientHeight: 100,
+        scrollTop: 0,
+      })
+
+      wheel(box, 40)
+      expect(testState.state.released).toBe(true)
+
+      box.scrollTop = 400
+      wheel(box, 40)
+      expect(testState.state.released).toBe(false)
+    })
+
+    it("by a finger, also one that turned back", () => {
+      const row = mountReleased()
+
+      touch(row, "touchstart", 200)
+      touch(row, "touchmove", 240)
+      touch(row, "touchmove", 237)
+      expect(testState.state.released).toBe(true)
+
+      touch(row, "touchmove", 230)
+      expect(testState.state.released).toBe(false)
+    })
+
+    it.each([["ArrowDown"], ["PageDown"], ["End"], [" "]])(
+      "by the keyboard (%s)",
+      (name) => {
+        const row = mountReleased()
+
+        key(row, name)
+
+        expect(testState.state.released).toBe(false)
+      }
+    )
+
+    it("not by a key that scrolls up, nor one typed in a field", () => {
+      const row = mountReleased()
+      const input = document.createElement("textarea")
+      viewport().appendChild(input)
+
+      key(row, " ", true)
+      key(input, "ArrowDown")
+
+      expect(testState.state.released).toBe(true)
+    })
+
+    it("by the scrollbar", () => {
+      mountReleased()
+
+      press(viewport(), SCROLLBAR_X)
+      scrollViewportTo(1550)
+
+      expect(testState.state.released).toBe(false)
+    })
+
+    it("and not by a scroll that is not the user's", () => {
+      mountReleased()
+
+      scrollViewportTo(1550)
+
+      expect(testState.state.released).toBe(true)
+    })
+
+    it("following at once from the very end, where nothing can scroll", () => {
+      const row = mountReleased()
+      viewport().scrollTop = 1600
+
+      wheel(row, 40)
+
+      expect(testState.scrollToBottom).toHaveBeenCalledWith("instant")
+    })
   })
 
   it("keeps the lock during an ignoreEscapes scroll", () => {
