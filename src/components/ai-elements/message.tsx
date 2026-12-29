@@ -44,6 +44,7 @@ import { remarkRestoreWindowsPaths } from "./remark-windows-paths"
 import { remarkLocalImages } from "./remark-local-images"
 import { markdownLocalImageComponents } from "./markdown-local-image"
 import { markdownImageComponents } from "./markdown-image-zoom"
+import { markdownCodePathComponents } from "./markdown-code-path"
 import { rehypeLinkedImages } from "./rehype-linked-images"
 import { MATH_FENCE_PAD, useStreamdownPlugins } from "./streamdown-plugins"
 
@@ -633,6 +634,8 @@ function MessageResponseImpl({
         ...markdownLocalImageComponents,
         // A remote image opens at full size when clicked, as a local one does.
         ...markdownImageComponents,
+        // Inline code that names a file of the session opens it.
+        ...markdownCodePathComponents,
         ...props.components,
         ...markdownLinkComponents,
         ...messageBlockComponents,
