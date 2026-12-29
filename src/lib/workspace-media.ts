@@ -12,10 +12,12 @@
  *   saved connection, forwards every Range request to the remote server's
  *   byte endpoint. The webview can't load the remote origin itself (an
  *   `http://` remote is mixed content in the desktop webview, and custom
- *   connection headers can't ride on a `<video src>`).
+ *   connection headers can't ride on a `<video src>`). With the file's version
+ *   in the query the bytes are also kept on this machine, and a `kept/…` path
+ *   reads that copy alone, with no server behind it.
  *
- * MUST match `MEDIA_URI_SCHEME` / `parse_media_scheme_path` in
- * `src-tauri/src/workspace_media.rs`.
+ * MUST match `MEDIA_URI_SCHEME` / `parse_media_scheme_path` /
+ * `parse_kept_query` in `src-tauri/crates/codeg-lib/src/workspace_media.rs`.
  */
 
 export const MEDIA_URI_SCHEME = "codeg-media"
@@ -40,6 +42,36 @@ export function mediaSchemePath(
   return remoteConnectionId === null
     ? `local/${capability.token}/${name}`
     : `remote/${remoteConnectionId}/${capability.token}/${name}`
+}
+
+/** Which version of which remote file: what a kept copy goes by. */
+export interface KeptVersion {
+  /** Absolute, on the remote. */
+  path: string
+  size: number
+  modifiedMs: number
+}
+
+function keptQuery({ path, size, modifiedMs }: KeptVersion): string {
+  return `path=${encodeURIComponent(path)}&size=${size}&modified=${modifiedMs}`
+}
+
+/** `src` with the version its bytes are of, so they are kept as they come. */
+export function keepingSrc(src: string, version: KeptVersion): string {
+  return `${src}?${keptQuery(version)}`
+}
+
+/** The `src` that plays a kept copy alone (desktop only). */
+export function keptMediaSrc(
+  version: KeptVersion,
+  remoteConnectionId: number,
+  convertFileSrc: (path: string, protocol: string) => string
+): string {
+  const name = version.path.slice(version.path.lastIndexOf("/") + 1)
+  return keepingSrc(
+    convertFileSrc(`kept/${remoteConnectionId}/${name}`, MEDIA_URI_SCHEME),
+    version
+  )
 }
 
 /** The `src` for a `<video>` element in the current runtime. */

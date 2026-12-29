@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 
 import {
   MEDIA_URI_SCHEME,
+  keepingSrc,
+  keptMediaSrc,
   mediaSchemePath,
   resolveMediaSrc,
   type WorkspaceMediaCapability,
@@ -77,5 +79,27 @@ describe("resolveMediaSrc", () => {
     )
     // The URL still ends in the real extension (players sniff it).
     expect(src.endsWith(".mp4")).toBe(true)
+  })
+})
+
+describe("kept copies", () => {
+  const version = {
+    path: "/w/my clip&1.mp4",
+    size: 12,
+    modifiedMs: 1700000000123,
+  }
+  // What `parse_kept_query` reads back, its own test says the same.
+  const query = "path=%2Fw%2Fmy%20clip%261.mp4&size=12&modified=1700000000123"
+
+  it("name the version a stream's bytes are kept as", () => {
+    expect(keepingSrc("codeg-media://localhost/remote%2F7", version)).toBe(
+      `codeg-media://localhost/remote%2F7?${query}`
+    )
+  })
+
+  it("are addressed without a server's capability", () => {
+    expect(keptMediaSrc(version, 7, convertFileSrc)).toBe(
+      `codeg-media://localhost/${encodeURIComponent("kept/7/my clip&1.mp4")}?${query}`
+    )
   })
 })
