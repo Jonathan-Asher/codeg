@@ -20753,15 +20753,27 @@ async fn a_plan_hands_each_step_out_once_the_steps_it_waits_for_are_done_and_end
     }
     let p = plan_row(&primary, id).await;
     assert_eq!(p.state, PlanState::Done);
-    // The assistant is woken to write the summary, with what each came to.
-    let done = svc::pending_events(&primary.db.conn, primary.bot().await)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|e| {
-            e.kind == super::plans::PLAN_EVENT && e.source_key.ends_with(&format!("plan:{id}:done"))
-        })
-        .expect("the summary is asked for");
+    // The assistant is woken to write the summary, with what each came to:
+    // a moment after the plan's state, as its card is.
+    let mut asked = None;
+    for _ in 0..200 {
+        asked = svc::pending_events(&primary.db.conn, primary.bot().await)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| {
+                e.kind == super::plans::PLAN_EVENT
+                    && e.source_key.ends_with(&format!("plan:{id}:done"))
+            });
+        let (card, _) = plan_card(&primary, id).await;
+        if asked.is_some()
+            && card.state == crate::db::entities::personal_agent_notice::NoticeState::Acted
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let done = asked.expect("the summary is asked for");
     assert!(done.wake);
     assert!(
         done.summary.contains("summary card") && done.summary.contains("Looks right."),

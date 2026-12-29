@@ -4221,6 +4221,8 @@ mod tests {
         answer: Arc<SetterAnswer>,
         /// Held by `spawn` until released, to stop a launch mid-way.
         gate: Option<Arc<tokio::sync::Semaphore>>,
+        /// Told when a `spawn` stands at the gate.
+        at_gate: Notify,
         /// The session never comes up: the connection fails instead.
         dead_on_arrival: bool,
         /// Whether the agent "was given" `submit_result` when its run has an
@@ -4452,6 +4454,7 @@ mod tests {
             seed: RootSeed,
         ) -> Result<String, CliError> {
             if let Some(gate) = &self.gate {
+                self.at_gate.notify_one();
                 let _ = gate.acquire().await.expect("gate").forget();
             }
             let id = format!("conn-{}", self.spawned.lock().unwrap().len() + 1);
@@ -4533,6 +4536,7 @@ mod tests {
                     .answer
                     .unwrap_or_else(|| Arc::new(|_| Err("unscripted".into()))),
                 gate: script.gate,
+                at_gate: Notify::new(),
                 dead_on_arrival: script.dead_on_arrival,
                 result_tool: script.result_tool,
                 db: AppDatabase {
@@ -5833,8 +5837,10 @@ mod tests {
         let svc = Arc::clone(&h.svc);
         let req = h.request(&run_id, PermissionPolicy::Deny);
         let start = tokio::spawn(async move { svc.start(req).await });
-        // The launch is inside spawn; stop it there.
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Once the launch is inside spawn, stop it there.
+        tokio::time::timeout(Duration::from_secs(30), h.launcher.at_gate.notified())
+            .await
+            .expect("the launch gets to the agent");
         let svc = Arc::clone(&h.svc);
         let rid = run_id.clone();
         let stop = tokio::spawn(async move { svc.cancel(&rid, CancelReason::Interrupt).await });
