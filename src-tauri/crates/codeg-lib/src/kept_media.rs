@@ -377,19 +377,19 @@ fn disk_bytes(meta: &fs::Metadata) -> u64 {
 /// most `max_bytes`. `spare` is the copy the room is for. Best effort: what
 /// can't be read or removed is left. Returns how many copies went.
 fn prune(root: &Path, max_bytes: u64, spare: Option<&KeptFile>) -> usize {
-    struct Copy {
+    struct Stored {
         files: Vec<PathBuf>,
         bytes: u64,
         opened: SystemTime,
     }
-    let mut copies: Vec<Copy> = Vec::new();
+    let mut copies: Vec<Stored> = Vec::new();
     for dir in fs::read_dir(root).into_iter().flatten().flatten() {
         let dir = dir.path();
         // Never through a link: only what this module made is its to remove.
         if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
             continue;
         }
-        let mut versions: std::collections::BTreeMap<String, Copy> = Default::default();
+        let mut versions: std::collections::BTreeMap<String, Stored> = Default::default();
         for file in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = file.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -400,7 +400,7 @@ fn prune(root: &Path, max_bytes: u64, spare: Option<&KeptFile>) -> usize {
             if spare.is_some_and(|spare| spare.dir == dir && spare.name == version) {
                 continue;
             }
-            let copy = versions.entry(version).or_insert(Copy {
+            let copy = versions.entry(version).or_insert(Stored {
                 files: Vec::new(),
                 bytes: 0,
                 opened: SystemTime::UNIX_EPOCH,

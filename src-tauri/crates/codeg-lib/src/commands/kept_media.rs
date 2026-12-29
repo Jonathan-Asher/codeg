@@ -233,12 +233,19 @@ pub async fn kept_media_fill(
     }
     let conn = connection(&db, file.connection_id).await?;
     let kept = kept_file(&app, &conn, &file.path, file.size, file.modified_ms)?;
+    let mut filled_to = None;
     loop {
         let next = kept.clone();
         let Some((start, _)) = blocking(move || Ok(next.gap_from(0))).await? else {
             let done = kept.clone();
             return blocking(move || Ok(done.is_whole())).await;
         };
+        // The last slice did not stay (a full disk, the store cleared): asking
+        // for it again and again would only load the line.
+        if filled_to.is_some_and(|before| start <= before) {
+            return Ok(false);
+        }
+        filled_to = Some(start);
         fetch_missing_span(&proxy, &conn, &token, &kept, start).await?;
     }
 }

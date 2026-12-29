@@ -2831,6 +2831,7 @@ mod tauri_app {
                 remote_proxy_commands::remote_ws_set_streaming,
                 crate::commands::workspace_media::workspace_media_capability,
                 crate::commands::workspace_media::workspace_media_revoke,
+                crate::commands::workspace_media::picture_sizes,
                 crate::commands::kept_media::kept_media_state,
                 crate::commands::kept_media::kept_media_load,
                 crate::commands::kept_media::kept_media_fill,

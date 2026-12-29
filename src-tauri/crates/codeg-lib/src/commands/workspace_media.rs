@@ -87,6 +87,35 @@ pub async fn workspace_media_revoke(
     Ok(transfers.revoke_media_capability(&token).await)
 }
 
+/// The most pictures measured in one call: a batch of `stat_paths`.
+const PICTURE_SIZES_MAX: usize = 200;
+
+/// Width and height of pictures on this machine, read from their headers, so a
+/// chat can lay them out before it loads them. One answer per path, in order;
+/// `null` for anything that is not a picture this can read.
+#[tauri::command]
+pub async fn picture_sizes(paths: Vec<String>) -> Result<Vec<Option<(u32, u32)>>, AppCommandError> {
+    if paths.len() > PICTURE_SIZES_MAX {
+        return Err(AppCommandError::invalid_input(format!(
+            "At most {PICTURE_SIZES_MAX} paths per request"
+        )));
+    }
+    blocking(move || Ok(paths.iter().map(|path| picture_size(path)).collect())).await
+}
+
+fn picture_size(path: &str) -> Option<(u32, u32)> {
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
 /// Entry point registered with `register_asynchronous_uri_scheme_protocol`.
 pub fn handle_media_request<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
@@ -418,6 +447,19 @@ mod tests {
         let answer = kept_slice(&file, CLIP, Some("bytes=10-")).await.unwrap();
         assert_eq!(answer.status(), StatusCode::RANGE_NOT_SATISFIABLE);
         assert_eq!(header_of(&answer, header::CONTENT_RANGE), "bytes */10");
+    }
+
+    #[test]
+    fn a_picture_is_measured_by_its_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        image::RgbaImage::new(40, 25).save(&path).unwrap();
+        assert_eq!(picture_size(path.to_str().unwrap()), Some((40, 25)));
+        let other = dir.path().join("notes.png");
+        std::fs::write(&other, b"not a picture").unwrap();
+        assert_eq!(picture_size(other.to_str().unwrap()), None);
+        assert_eq!(picture_size("shot.png"), None);
+        assert_eq!(picture_size(dir.path().to_str().unwrap()), None);
     }
 
     #[test]
