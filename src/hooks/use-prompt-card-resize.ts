@@ -12,6 +12,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react"
+import { flushSync } from "react-dom"
 
 /**
  * A user-chosen height for the cards the agent waits on (question, plan,
@@ -324,18 +325,23 @@ export function usePromptCardResize({
     // Measured before paint, so a remembered height that no longer fits never
     // shows at its old size first.
     measure()
+    // From then on each card takes its new height before the next one is
+    // measured. Two of them waiting (a request over a question) would
+    // otherwise both take all of the same room, both give it back, and go on
+    // like that; and the page would show one frame at the old height.
+    const remeasure = () => flushSync(measure)
     const room = dock.roomRef.current
     const card = cardRef.current
     const observer =
       typeof ResizeObserver === "undefined"
         ? null
-        : new ResizeObserver(() => measure())
+        : new ResizeObserver(remeasure)
     if (room) observer?.observe(room)
     if (card) observer?.observe(card)
-    window.addEventListener("resize", measure)
+    window.addEventListener("resize", remeasure)
     return () => {
       observer?.disconnect()
-      window.removeEventListener("resize", measure)
+      window.removeEventListener("resize", remeasure)
     }
   }, [active, cardRef, dock])
 
