@@ -24,11 +24,11 @@ import {
 } from "@/lib/workspace-media"
 import { mediaDirectory, mediaFormat, mediaName } from "./formats"
 import {
+  canKeepCopies,
   fillKept,
   findDelivered,
   keepable,
   KEEP_WHOLE_MAX_BYTES,
-  keepsCopies,
   keptState,
   loadKept,
   saveKept,
@@ -73,7 +73,7 @@ async function versionToOpen(
   path: string,
   version: MediaVersion | null
 ): Promise<KeptVersion | null> {
-  if (!keepsCopies()) return null
+  if (!(await canKeepCopies())) return null
   const known = version && keepable(path, version.size, version.modifiedMs)
   if (known) return known
   const fact = await filePresence.refresh(path)
@@ -368,7 +368,7 @@ export async function lookForDelivered(
   path: string,
   version: MediaVersion | null
 ): Promise<boolean> {
-  if (!keepsCopies() || !version) return false
+  if (!version || !(await canKeepCopies())) return false
   const wanted = keepable(path, version.size, version.modifiedMs)
   return wanted ? findDelivered(wanted) : false
 }
@@ -381,7 +381,7 @@ export async function downloadMedia(
 ): Promise<WorkspaceDownloadResult> {
   const name = mediaName(path)
   const kept =
-    keepsCopies() && version
+    version && (await canKeepCopies())
       ? keepable(path, version.size, version.modifiedMs)
       : null
   if (kept && (await keptState(kept).catch(() => null))?.whole) {

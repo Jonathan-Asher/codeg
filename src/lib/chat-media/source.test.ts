@@ -35,6 +35,7 @@ import {
   revokeWorkspaceMediaStream,
   statPaths,
 } from "@/lib/api"
+import { keepsCopies, resetKeptSupportForTests } from "./kept"
 import { resetKnownFilesForTests } from "./known"
 import {
   downloadMedia,
@@ -61,6 +62,7 @@ const calls = (command: string) =>
 beforeEach(() => {
   vi.clearAllMocks()
   resetKnownFilesForTests()
+  resetKeptSupportForTests()
   connection.id = 7
   state = { whole: false, heldBytes: 0 }
   commands = {
@@ -343,4 +345,49 @@ describe("saving and finding a remote file", () => {
     await expect(lookForDelivered("/w/a.png", version)).resolves.toBe(false)
     expect(calls("kept_media_find_delivered")).toHaveLength(1)
   })
+})
+
+describe("an app older than its interface, without the store", () => {
+  beforeEach(() => {
+    invoke.mockImplementation(async (name: string) => {
+      throw `Command ${name} not found`
+    })
+  })
+
+  it("plays a remote video from the server, and keeps nothing", async () => {
+    vi.mocked(openWorkspaceMediaStream).mockResolvedValue({
+      token,
+      src: "codeg-media://localhost/remote",
+      size: 1000,
+    } as Awaited<ReturnType<typeof openWorkspaceMediaStream>>)
+    const stream = await openMediaStream("/w/out/clip one.mp4", version)
+    expect(stream.src).toBe("codeg-media://localhost/remote")
+    stream.keep({ ended: true })
+    stream.close()
+    expect(calls("kept_media_fill")).toHaveLength(0)
+    expect(revokeWorkspaceMediaStream).toHaveBeenCalledWith(token)
+  })
+
+  it("reads a remote picture from the server", async () => {
+    vi.mocked(readFileBase64).mockResolvedValue(btoa("server bytes"))
+    await expect(readMediaBase64("/w/out/a.png", 50, version)).resolves.toBe(
+      btoa("server bytes")
+    )
+    expect(calls("kept_media_load")).toHaveLength(0)
+  })
+
+  it("asks the app once, and stops offering what it can't do", async () => {
+    expect(keepsCopies()).toBe(true)
+    await expect(lookForDelivered("/w/out/a.png", version)).resolves.toBe(false)
+    await expect(lookForDelivered("/w/out/b.png", version)).resolves.toBe(false)
+    expect(keepsCopies()).toBe(false)
+    expect(calls("kept_media_state")).toHaveLength(1)
+  })
+})
+
+it("an error of the store's own is not a missing store", async () => {
+  invoke.mockRejectedValueOnce({ code: "not_found", message: "gone" })
+  await lookForDelivered("/w/out/a.png", version)
+  expect(keepsCopies()).toBe(true)
+  expect(calls("kept_media_find_delivered")).toHaveLength(1)
 })

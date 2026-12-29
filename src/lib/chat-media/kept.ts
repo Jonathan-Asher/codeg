@@ -21,8 +21,42 @@ const KEPT_FILE_MAX_BYTES = 1024 * 1024 * 1024
 /** A file up to this size is fetched to the end once it was opened. */
 export const KEEP_WHOLE_MAX_BYTES = 25 * 1024 * 1024
 
+/** What the app answered about keeping copies; null before it was asked. */
+let supported: boolean | null = null
+let asking: Promise<boolean> | null = null
+
+/**
+ * Whether this window keeps copies. The interface can be newer than the app
+ * around it (they are released apart), and an app without the store has none
+ * of its commands: files then come from the server each time.
+ */
 export function keepsCopies(): boolean {
-  return isRemoteDesktopWindow()
+  return isRemoteDesktopWindow() && supported !== false
+}
+
+/** The same, once the app was asked. */
+export async function canKeepCopies(): Promise<boolean> {
+  if (!isRemoteDesktopWindow()) return false
+  asking ??= invoke("kept_media_state", {
+    connectionId: getActiveRemoteConnectionId(),
+    path: "",
+  }).then(
+    () => true,
+    (error) => !isMissingCommand(error)
+  )
+  supported = await asking
+  return supported
+}
+
+/** Tauri refuses a command it doesn't know with a sentence naming it; the
+ *  app's own errors are objects. */
+function isMissingCommand(error: unknown): boolean {
+  return typeof error === "string" && error.includes("kept_media_state")
+}
+
+export function resetKeptSupportForTests(): void {
+  supported = null
+  asking = null
 }
 
 /** The version of `path` a copy can be kept of; null when it is not known. */

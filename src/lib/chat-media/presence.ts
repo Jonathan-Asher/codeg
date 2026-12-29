@@ -14,7 +14,7 @@ import { statPaths, type PathStat } from "@/lib/api"
 import { extractAppCommandError } from "@/lib/app-error"
 import { onTransportReady, onTransportReconnect } from "@/lib/platform"
 import { mediaDirectory, mediaFormat } from "./formats"
-import { keepsCopies, newestKept } from "./kept"
+import { canKeepCopies, newestKept } from "./kept"
 import { knownFile, noteKnownFile } from "./known"
 import { measurePictures } from "./measure"
 
@@ -336,7 +336,7 @@ function isUnsupportedError(error: unknown): boolean {
 
 export const filePresence = createFilePresence({
   stat: (paths, roots) => statPaths(paths, roots),
-  kept: async (path) => (keepsCopies() ? newestKept(path) : null),
+  kept: async (path) => ((await canKeepCopies()) ? newestKept(path) : null),
   measure: measurePictures,
   now: () => Date.now(),
   onReconnect: (callback) => {
