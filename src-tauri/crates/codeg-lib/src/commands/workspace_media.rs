@@ -187,7 +187,7 @@ async fn remote_media_response<R: Runtime>(
             AppCommandError::not_found(format!("Remote connection {connection_id} not found"))
         })?;
     let kept = match query {
-        Some(query) if query.size <= KEPT_FILE_MAX_BYTES => Some((
+        Some(query) if (1..=KEPT_FILE_MAX_BYTES).contains(&query.size) => Some((
             kept_file(app, &conn, &query.path, query.size, query.modified_ms)?,
             query.path,
         )),
