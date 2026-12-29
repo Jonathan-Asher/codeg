@@ -176,12 +176,11 @@ import { useSubsessionSync } from "@/hooks/use-subsession-sync"
 import { SidebarSectionHeader } from "./sidebar-section-header"
 import { useSidebarSessionNav } from "./use-sidebar-session-nav"
 import { AttentionCountBadge } from "./attention-count-badge"
-import {
-  PINNED_ROW_ATTR,
-  usePinnedPointerReorder,
-} from "./use-pinned-pointer-reorder"
+import { PINNED_ROW_ATTR } from "./pinned-reorder"
+import { SessionDragGhost } from "./session-drag-ghost"
 import { sessionRowKey } from "./sidebar-selection"
 import { SidebarSelectionBar } from "./sidebar-selection-actions"
+import { useSidebarRowDrag } from "./use-sidebar-row-drag"
 import { SESSION_ROW_ATTR, useSidebarSelection } from "./use-sidebar-selection"
 import { useConversationAttentionStore } from "@/stores/conversation-attention-store"
 import { useConversationBackgroundStore } from "@/stores/conversation-background-store"
@@ -2965,11 +2964,11 @@ export function SidebarConversationList({
     onOpenInNewTab: handleOpenInNewTab,
   })
 
-  // ── Pinned-section drag reorder ──────────────────────────────────────────
-  // Pointer-driven (see `usePinnedPointerReorder` for why not HTML5 drag):
-  // press a pinned row, move it, release. The new order applies locally at once
-  // and is then persisted; the server echoes an upsert per conversation, so
-  // every other client re-sorts too.
+  // ── Row drag: into a chat, or within the Pinned section ──────────────────
+  // Pointer-driven (see `useSidebarRowDrag` for why not HTML5 drag): press a
+  // pinned row, move it, release. The new order applies locally at once and is
+  // then persisted; the server echoes an upsert per conversation, so every
+  // other client re-sorts too.
   const pinnedIds = useMemo(() => pinned.map((c) => c.id), [pinned])
   const pinnedIndexById = useMemo(
     () => new Map(pinnedIds.map((id, index) => [id, index])),
@@ -3022,10 +3021,14 @@ export function SidebarConversationList({
     [applyPinOrderLocal, drainPinSaves]
   )
   const {
-    draggingId: draggingPinId,
-    dropIndex: pinDropIndex,
-    beginPinDrag,
-  } = usePinnedPointerReorder({ pinnedIds, onCommit: commitPinOrder })
+    draggingPinId,
+    pinDropIndex,
+    onPointerDown: handleRowPointerDown,
+  } = useSidebarRowDrag({
+    rowsRef,
+    pinnedIds,
+    onCommitPinOrder: commitPinOrder,
+  })
 
   const handleNewConversation = useCallback(() => {
     // Starting a conversation returns to the conversation workspace if a
@@ -4612,7 +4615,7 @@ export function SidebarConversationList({
     )
     if (!row.pinned) return card
     // A Pinned-section row is also the handle that drags it to a new place in
-    // the section (see `usePinnedPointerReorder`). During a drag, a line marks
+    // the section (see `useSidebarRowDrag`). During a drag, a line marks
     // where the row will land: above this row, or below the last one.
     const pinIndex = pinnedIndexById.get(conv.id) ?? -1
     const pinDragging = draggingPinId != null
@@ -4624,12 +4627,7 @@ export function SidebarConversationList({
     return (
       <div
         {...{ [PINNED_ROW_ATTR]: conv.id }}
-        onPointerDown={(e) => beginPinDrag(conv.id, e)}
-        className={cn(
-          "relative",
-          pinDragging && "cursor-grabbing",
-          draggingPinId === conv.id && "opacity-50"
-        )}
+        className={cn("relative", draggingPinId === conv.id && "opacity-50")}
       >
         {(lineAbove || lineBelow) && (
           <span
@@ -4749,6 +4747,7 @@ export function SidebarConversationList({
           <ContextMenuTrigger asChild>
             <div
               className="flex-1 min-h-0 relative"
+              onPointerDown={handleRowPointerDown}
               {...selectionHandlers}
             >
               <ScrollArea
@@ -5008,6 +5007,7 @@ export function SidebarConversationList({
       )}
 
       <SidebarSelectionBar />
+      <SessionDragGhost />
 
       <AlertDialog
         open={removeConfirm !== null}

@@ -2880,7 +2880,13 @@ export function MessageInput({
   return (
     <div
       ref={containerRef}
-      className="relative"
+      className={cn(
+        "relative",
+        // Sessions dragged from the sidebar are over this chat (the drag sets
+        // the attribute, see `lib/chat-drop-target`): drawn over the box, so
+        // it reads the same with and without the row attached below it.
+        "data-[chat-drop-target]:after:pointer-events-none data-[chat-drop-target]:after:absolute data-[chat-drop-target]:after:inset-0 data-[chat-drop-target]:after:z-20 data-[chat-drop-target]:after:rounded-xl data-[chat-drop-target]:after:border-2 data-[chat-drop-target]:after:border-primary/60 data-[chat-drop-target]:after:bg-primary/8 data-[chat-drop-target]:after:content-['']"
+      )}
       // Marks this composer as a file-tree drop zone. On desktop Tauri's webview
       // swallows the HTML5 `drop`, so a dragged entry is committed from Tauri's
       // native drag-drop event by hit-testing the drop point; this attribute
