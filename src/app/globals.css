@@ -4172,6 +4172,13 @@ div.monaco-diff-editor.side-by-side .editor.modified {
 [data-strip-dragging] [data-drag-blocked="true"] * {
   cursor: not-allowed !important;
 }
+/* A session row dragged out of the sidebar (conversations/use-sidebar-row-drag):
+   the element around the list holds the pointer meanwhile, so its cursor is the
+   one shown over the chat as well. */
+[data-row-dragging],
+[data-row-dragging] * {
+  cursor: grabbing !important;
+}
 /* The lifted tab (or a group's chip with its tabs) on the strip's own
    background, above its neighbours, so it reads as picked up. */
 [data-strip-lifted] {
