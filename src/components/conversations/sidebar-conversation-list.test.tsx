@@ -31,6 +31,7 @@ import type {
 } from "@/lib/types"
 import type { SidebarSectionOrder } from "@/lib/sidebar-view-mode-storage"
 import type { TagFilter } from "@/lib/conversation-tags"
+import { setShortcutPlatformForTests } from "@/lib/keyboard-shortcuts"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
@@ -40,6 +41,7 @@ import {
   useConversationAttentionStore,
 } from "@/stores/conversation-attention-store"
 import { releaseSessionConnectHold } from "@/stores/session-connect-hold-store"
+import { useSidebarSelectionStore } from "@/stores/sidebar-selection-store"
 import enMessages from "@/i18n/messages/en.json"
 import { RECENT_GROUPING_MODE_KEY } from "@/lib/sidebar-view-mode-storage"
 import {
@@ -3868,5 +3870,211 @@ describe("SidebarConversationList — archived sessions", () => {
     // Not "No chats yet" above an archived chat.
     expect(screen.queryByText(noChats)).toBeNull()
     expect(cardIds()).not.toContain(6)
+  })
+})
+
+describe("SidebarConversationList — selecting several sessions", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    stableTabFns.openTab.mockClear()
+    const folders = [folder(1, "F1"), folder(2, "F2")]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [
+        conv(11, 1),
+        conv(12, 1),
+        conv(13, 1),
+        conv(21, 2),
+        conv(22, 2),
+      ],
+    })
+    store.activeTabId = null
+    store.tabSpec = []
+  })
+
+  /** The sessions' rows in their folders (Recent lists them again), as the
+   *  list orders them. */
+  const listed = () =>
+    Array.from(
+      document.querySelectorAll('[data-session-row^="conv-"]'),
+      (row) => Number(row.getAttribute("data-session-row")!.split("-").pop())
+    )
+  const body = (id: number, copy = "") =>
+    document.querySelector<HTMLElement>(
+      `[data-session-row="${copy}conv-claude_code-${id}"] [data-conversation-id]`
+    )!
+  // A mouse click counts its presses; a click by the keyboard says 0.
+  const click = (id: number, props: object = {}, copy = "") =>
+    fireEvent.click(body(id, copy), { detail: 1, ...props })
+  const selected = () =>
+    useSidebarSelectionStore.getState().sessions.map((s) => s.id)
+  const openedIds = () =>
+    (stableTabFns.openTab.mock.calls as unknown[][]).map((call) => call[1])
+
+  it("selects with ⌘ and ⇧ and opens with a plain click", () => {
+    render(tree())
+    const order = listed()
+    expect(order).toHaveLength(5)
+    click(order[0], { metaKey: true })
+    click(order[3], { ctrlKey: true })
+    expect(selected()).toEqual([order[0], order[3]])
+    click(order[1], { shiftKey: true })
+    expect(selected()).toEqual(order.slice(1, 4))
+    click(order[4], { shiftKey: true, metaKey: true })
+    expect(selected()).toEqual(order.slice(1, 5))
+    expect(openedIds()).toEqual([])
+
+    click(order[2])
+    expect(openedIds()).toEqual([order[2]])
+    expect(selected()).toEqual([])
+    click(order[0], { shiftKey: true })
+    expect(selected()).toEqual(order.slice(0, 3))
+  })
+
+  it("leaves Ctrl-click on a Mac alone: that is the right button", () => {
+    setShortcutPlatformForTests(true)
+    try {
+      render(tree())
+      click(11, { ctrlKey: true })
+      expect(selected()).toEqual([])
+      click(11, { metaKey: true })
+      expect(selected()).toEqual([11])
+    } finally {
+      setShortcutPlatformForTests(null)
+    }
+  })
+
+  it("starts at the open session when nothing was clicked yet", () => {
+    store.activeTabId = "tab-12"
+    store.tabSpec = [
+      {
+        id: "tab-12",
+        conversationId: 12,
+        agentType: "claude_code",
+        folderId: 1,
+        title: "conv-12",
+        isPinned: false,
+      },
+    ]
+    render(tree())
+    const order = listed()
+    click(order[4], { shiftKey: true })
+    expect(selected()).toEqual(order.slice(order.indexOf(12)))
+  })
+
+  it("renders only the rows whose mark changes", () => {
+    render(tree())
+    const [first, second] = listed()
+    click(first, { metaKey: true })
+    probes.card = 0
+    probes.folder = 0
+    probes.virtualizer = 0
+    click(second, { metaKey: true })
+    expect(probes.card).toBe(1)
+    expect(probes.folder).toBe(0)
+    expect(probes.virtualizer).toBe(0)
+  })
+
+  it("marks a session listed twice on both rows and counts it once", () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SidebarConversationList showCompleted showRecent sortMode="created" />
+      </NextIntlClientProvider>
+    )
+    click(12, { metaKey: true }, "recent-")
+    expect(selected()).toEqual([12])
+    for (const copy of ["", "recent-"]) {
+      expect(
+        body(12, copy).closest("[data-conv-key]")?.getAttribute("aria-selected")
+      ).toBe("true")
+    }
+    click(12, { metaKey: true })
+    expect(selected()).toEqual([])
+  })
+
+  it("selects on the row's quick actions too, without using them", () => {
+    render(tree())
+    const pin = body(11)
+      .closest("[data-conv-key]")!
+      .querySelector('[aria-label="Pin"]')!
+    fireEvent.click(pin, { detail: 1, shiftKey: true })
+    expect(selected()).toEqual([11])
+    const press = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      shiftKey: true,
+    })
+    act(() => void body(12).dispatchEvent(press))
+    // No text selection stretched to here.
+    expect(press.defaultPrevented).toBe(true)
+  })
+
+  it("lets go of sessions that leave the list", () => {
+    render(tree())
+    const order = listed()
+    click(order[0], { metaKey: true })
+    click(order[4], { shiftKey: true })
+    expect(selected()).toEqual(order)
+    act(() =>
+      useAppWorkspaceStore.setState((s) => ({
+        conversations: s.conversations.filter((c) => c.id !== 12),
+      }))
+    )
+    expect(selected()).toEqual(order.filter((id) => id !== 12))
+  })
+
+  it("lets go of all of them on Escape and on a click on empty space", async () => {
+    const { container } = render(tree())
+    const pick = () => {
+      click(11, { metaKey: true })
+      click(21, { metaKey: true })
+      expect(selected()).toHaveLength(2)
+    }
+    pick()
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    await vi.waitFor(() => expect(selected()).toEqual([]))
+
+    // One that something else acted on is not the sidebar's.
+    pick()
+    const swallow = (event: Event) => event.preventDefault()
+    window.addEventListener("keydown", swallow)
+    fireEvent.keyDown(document.body, { key: "Escape" })
+    await new Promise((done) => setTimeout(done, 5))
+    window.removeEventListener("keydown", swallow)
+    expect(selected()).toHaveLength(2)
+
+    const list = body(11).closest("[data-session-row]")!.parentElement!
+    expect(container.contains(list)).toBe(true)
+    fireEvent.click(list, { detail: 1 })
+    expect(selected()).toEqual([])
+  })
+
+  it("opens a new tab with the middle button and leaves the rest alone", () => {
+    render(tree())
+    click(11, { metaKey: true })
+    fireEvent(
+      body(13),
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 })
+    )
+    expect(openedIds()).toEqual([13])
+    // Kept, not a preview.
+    expect((stableTabFns.openTab.mock.calls as unknown[][])[0][3]).toBe(true)
+    expect(selected()).toEqual([11])
+  })
+
+  it("opens with Enter on a focused row, whatever is held", () => {
+    render(tree())
+    click(11, { metaKey: true })
+    click(13, { metaKey: true, detail: 0 })
+    expect(openedIds()).toEqual([13])
+    expect(selected()).toEqual([])
+  })
+
+  it("lets go of the selection when the sidebar closes", () => {
+    const { unmount } = render(tree())
+    click(11, { metaKey: true })
+    unmount()
+    expect(selected()).toEqual([])
   })
 })

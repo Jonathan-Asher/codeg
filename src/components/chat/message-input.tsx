@@ -97,10 +97,12 @@ import {
   ATTACH_FILE_TO_SESSION_EVENT,
   ATTACH_PAGE_TO_SESSION_EVENT,
   ATTACH_SESSION_TO_SESSION_EVENT,
+  ATTACH_SESSIONS_TO_SESSION_EVENT,
   APPEND_TEXT_TO_SESSION_EVENT,
   type AttachFileToSessionDetail,
   type AttachPageToSessionDetail,
   type AttachSessionToSessionDetail,
+  type AttachSessionsToSessionDetail,
   type AppendTextToSessionDetail,
 } from "@/lib/session-attachment-events"
 import {
@@ -179,6 +181,7 @@ import {
 } from "@/components/chat/composer/composer-token-action"
 import { selectTokenForContextMenu } from "@/components/chat/composer/token-selection"
 import type { TextToken } from "@/lib/text-token-at"
+import { insertSessionReferences } from "@/components/chat/composer/session-references"
 import { sessionToSuggestion } from "@/components/chat/composer/suggestion/adapters"
 import { editorHasReference } from "@/components/chat/composer/attachment-files"
 import type { ReferenceAttrs } from "@/components/chat/composer/types"
@@ -622,6 +625,10 @@ export function MessageInput({
   const effectiveDraftStorageKey = draftStorageKey ?? null
   const resolvedPlaceholder = placeholder ?? t("askAnything")
   const editorRef = useRef<RichComposerHandle>(null)
+  // Whether the user (or a focus the composer took itself) has put the caret
+  // somewhere in this editor. Until then its selection is wherever the editor
+  // started it, which says nothing about where text should go.
+  const caretPlacedRef = useRef(false)
   // The message is being translated, to be sent then (see `useTranslateSend`):
   // no other way to send it goes meanwhile.
   const translatingRef = useRef(false)
@@ -1796,6 +1803,37 @@ export function MessageInput({
     }
   }, [attachmentTabId])
 
+  // Sessions selected in the sidebar, dropped on this chat or added from
+  // there: their badges in one go, where they were dropped in the text, else
+  // at the caret (at the end while nobody has placed one).
+  useEffect(() => {
+    if (!attachmentTabId) return
+
+    const handleAttachSessions = (event: Event) => {
+      const { detail } = event as CustomEvent<AttachSessionsToSessionDetail>
+      if (detail?.tabId !== attachmentTabId) return
+      const editor = editorRef.current?.getEditor()
+      if (!editor) return
+      insertSessionReferences(editor, detail.conversations, {
+        point: detail.point,
+        atEnd: !caretPlacedRef.current,
+      })
+      // Read by the sender the moment `dispatchEvent` returns.
+      detail.accepted = true
+    }
+
+    window.addEventListener(
+      ATTACH_SESSIONS_TO_SESSION_EVENT,
+      handleAttachSessions
+    )
+    return () => {
+      window.removeEventListener(
+        ATTACH_SESSIONS_TO_SESSION_EVENT,
+        handleAttachSessions
+      )
+    }
+  }, [attachmentTabId])
+
   // Built-in browser "send to chat": an element the person picked, a
   // screenshot, the console. The block is page content — the backend already
   // capped it and headed it "data, not instructions" — and it rides the same
@@ -2451,10 +2489,6 @@ export function MessageInput({
     () => null
   )
   const outsideInsertRef = useRef<(text: string) => boolean>(() => false)
-  // Whether the user (or a focus the composer took itself) has put the caret
-  // somewhere in this editor. Until then its selection is wherever the editor
-  // started it, which says nothing about where text should go.
-  const caretPlacedRef = useRef(false)
   const handleEditorFocus = useCallback(() => {
     caretPlacedRef.current = true
     onFocus?.()
@@ -2846,7 +2880,13 @@ export function MessageInput({
   return (
     <div
       ref={containerRef}
-      className="relative"
+      className={cn(
+        "relative",
+        // Sessions dragged from the sidebar are over this chat (the drag sets
+        // the attribute, see `lib/chat-drop-target`): drawn over the box, so
+        // it reads the same with and without the row attached below it.
+        "data-[chat-drop-target]:after:pointer-events-none data-[chat-drop-target]:after:absolute data-[chat-drop-target]:after:inset-0 data-[chat-drop-target]:after:z-20 data-[chat-drop-target]:after:rounded-xl data-[chat-drop-target]:after:border-2 data-[chat-drop-target]:after:border-primary/60 data-[chat-drop-target]:after:bg-primary/8 data-[chat-drop-target]:after:content-['']"
+      )}
       // Marks this composer as a file-tree drop zone. On desktop Tauri's webview
       // swallows the HTML5 `drop`, so a dragged entry is committed from Tauri's
       // native drag-drop event by hit-testing the drop point; this attribute

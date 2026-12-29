@@ -35,6 +35,10 @@ import { warmConversationFromDisk } from "@/stores/conversation-runtime-store"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { useConversationAttention } from "@/stores/conversation-attention-store"
 import { useConversationBackground } from "@/stores/conversation-background-store"
+import {
+  isInSidebarMultiSelection,
+  useSidebarSelectionStore,
+} from "@/stores/sidebar-selection-store"
 import { backgroundTaskTotal, summaryActivity } from "@/lib/session-activity"
 import { isConversationArchived } from "@/lib/session-archive"
 import { ATTACH_PHASE_LABEL_KEYS, isAttachingPhase } from "@/lib/attach-phase"
@@ -78,6 +82,7 @@ import {
   type SessionDialogKind,
 } from "./session-actions-menu"
 import { SidebarConversationHoverDetails } from "./sidebar-conversation-hover-details"
+import { SidebarSelectionMenuItems } from "./sidebar-selection-actions"
 import { SessionActivityIcon, useBackgroundTitle } from "./session-activity"
 import { limitPauseReason, limitStopReason } from "@/lib/limit-continue"
 import { useLimitResetParts } from "./limit-pause"
@@ -195,6 +200,8 @@ const HOVER_CARD_CLOSE_DELAY_MS = 120
 
 interface SidebarConversationCardProps {
   conversation: DbConversationSummary
+  /** The session the active tab shows. Not to be confused with a row the user
+   *  selected (⌘/⇧-click), which the card reads for itself. */
   isSelected: boolean
   isOpenInTab?: boolean
   timeLabel?: string
@@ -289,6 +296,13 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   // menu is the one every session menu shares (`SessionActionsMenuItems`).
   const [dialog, setDialog] = useState<SessionDialogKind | null>(null)
   const [hoverOpen, setHoverOpen] = useState(false)
+  // Among the sessions selected in the sidebar (see `sidebar-selection`): a
+  // boolean of its own, so a click renders only the rows whose mark changes.
+  const inSelection = useSidebarSelectionStore((s) =>
+    s.ids.has(conversation.id)
+  )
+  // Whether the open menu is the whole selection's rather than this row's.
+  const [selectionMenu, setSelectionMenu] = useState(false)
   const handlers = useMemo<SessionActionHandlers>(
     () => ({
       onRename,
@@ -376,12 +390,16 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   // why Fork can't run) the shared section reads as it mounts, which is when
   // the menu opens: one card renders per visible sidebar row, and a live
   // subscription for it in each would be all cost.
-  const handleMenuOpenChange = useCallback((open: boolean) => {
-    if (!open) return
-    // The context menu takes the row over; drop the details bubble so the
-    // two don't stack on the same spot.
-    setHoverOpen(false)
-  }, [])
+  const handleMenuOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) return
+      // The context menu takes the row over; drop the details bubble so the
+      // two don't stack on the same spot.
+      setHoverOpen(false)
+      setSelectionMenu(isInSidebarMultiSelection(conversation.id))
+    },
+    [conversation.id]
+  )
 
   // See `isKeyboardFocus`: suppress Radix's open-on-focus unless the focus
   // really came from the keyboard, so clicking a row doesn't pop the bubble.
@@ -488,6 +506,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
               <div
                 className="relative h-[2rem] bg-sidebar ws-transparent-bg"
                 data-conv-key={`${conversation.agent_type}:${conversation.id}`}
+                aria-selected={inSelection || undefined}
                 onPointerEnter={handlePointerEnter}
                 onPointerLeave={handlePointerLeave}
                 // Per-level indent: shift the shared rail axis right by one step per
@@ -508,9 +527,18 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                     "group relative flex h-[1.9375rem] w-full items-center",
                     "rounded-full text-sidebar-foreground",
                     "transition-colors duration-[120ms]",
-                    isSelected
-                      ? "bg-sidebar-primary/8"
-                      : "hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
+                    // Selected (⌘/⇧-click): an outline as well as a tint, so
+                    // it can't be taken for the open session's plain tint in
+                    // any theme. Both stronger over a background image, which
+                    // shows through them.
+                    inSelection
+                      ? cn(
+                          "bg-primary/12 inset-ring inset-ring-primary/35 hover:bg-primary/16",
+                          "[[data-workspace-bg=on]_&]:bg-primary/25 [[data-workspace-bg=on]_&]:inset-ring-primary/70"
+                        )
+                      : isSelected
+                        ? "bg-sidebar-primary/8"
+                        : "hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
                   )}
                 >
                   <button
@@ -610,6 +638,9 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       {formatConversationTitle(conversation.title) ||
                         t("untitledConversation")}
                     </span>
+                    {inSelection && (
+                      <span className="sr-only">{tSidebar("selectedRow")}</span>
+                    )}
                     {/* Moved here without its files: it keeps running where
                     it ran, so the row says so. No mark for a conversation
                     re-parented out of a removed worktree (`origin_cwd` that is
@@ -1035,24 +1066,32 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
             </HoverCardTrigger>
           </ContextMenuTrigger>
           <ContextMenuContent>
-            {/* An ask or a check conversation can be turned into an
-                ordinary one: it then leaves the conversation it nests
-                under. */}
-            {(isAsk || isCheck) && (
+            {selectionMenu ? (
+              <SidebarSelectionMenuItems />
+            ) : (
               <>
-                <ContextMenuItem onSelect={() => detachAsk(conversation.id)}>
-                  <Unlink className="h-4 w-4" />
-                  {tAsk("convertToRegular")}
-                </ContextMenuItem>
-                <ContextMenuSeparator />
+                {/* An ask or a check conversation can be turned into an
+                    ordinary one: it then leaves the conversation it nests
+                    under. */}
+                {(isAsk || isCheck) && (
+                  <>
+                    <ContextMenuItem
+                      onSelect={() => detachAsk(conversation.id)}
+                    >
+                      <Unlink className="h-4 w-4" />
+                      {tAsk("convertToRegular")}
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                  </>
+                )}
+                <SessionActionsMenuItems
+                  conversation={conversation}
+                  handlers={handlers}
+                  onOpenDialog={setDialog}
+                  item={ContextMenuItem}
+                />
               </>
             )}
-            <SessionActionsMenuItems
-              conversation={conversation}
-              handlers={handlers}
-              onOpenDialog={setDialog}
-              item={ContextMenuItem}
-            />
           </ContextMenuContent>
         </ContextMenu>
         {/* Inert to the pointer. Radix keeps a hover card open for as long as a
