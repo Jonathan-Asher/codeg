@@ -180,6 +180,9 @@ import {
   PINNED_ROW_ATTR,
   usePinnedPointerReorder,
 } from "./use-pinned-pointer-reorder"
+import { sessionRowKey } from "./sidebar-selection"
+import { SidebarSelectionBar } from "./sidebar-selection-actions"
+import { SESSION_ROW_ATTR, useSidebarSelection } from "./use-sidebar-selection"
 import { useConversationAttentionStore } from "@/stores/conversation-attention-store"
 import { useConversationBackgroundStore } from "@/stores/conversation-background-store"
 import {
@@ -2942,6 +2945,26 @@ export function SidebarConversationList({
     onNewConversation: handleNewConversationForFolder,
   } = useSessionActionHandlers(openConversations)
 
+  // ── Selecting several sessions ───────────────────────────────────────────
+  // The clicks that select, and the middle click that opens in a new tab. The
+  // selection is a store of its own; nothing here renders for it.
+  const handleOpenInNewTab = useCallback(
+    (conversation: DbConversationSummary) =>
+      handleSelect(
+        conversation.id,
+        conversation.agent_type,
+        conversation.folder_id,
+        "new_tab"
+      ),
+    [handleSelect]
+  )
+  const selectionHandlers = useSidebarSelection({
+    rows,
+    openSessionRef: selectedConversationRef,
+    sidebarRef: viewportRef,
+    onOpenInNewTab: handleOpenInNewTab,
+  })
+
   // ── Pinned-section drag reorder ──────────────────────────────────────────
   // Pointer-driven (see `usePinnedPointerReorder` for why not HTML5 drag):
   // press a pinned row, move it, release. The new order applies locally at once
@@ -4643,13 +4666,11 @@ export function SidebarConversationList({
     if (row.kind === "folder-more") return `foldermore-${row.folderId}`
     if (row.kind === "recent-time-group") return `recent-group-${row.groupId}`
     if (row.kind === "archived-sessions") return `archived-${row.scope}`
-    // An archived session waiting on the user is listed twice in Recent: in
-    // its rows and under its "Archived" row.
-    const prefix = `${row.recent ? "recent-" : ""}${row.archived ? "archived-" : ""}`
     if (row.kind === "subsession-loading") {
+      const prefix = `${row.recent ? "recent-" : ""}${row.archived ? "archived-" : ""}`
       return `${prefix}subloading-${row.parentId}`
     }
-    return `${prefix}conv-${row.conversation.agent_type}-${row.conversation.id}`
+    return sessionRowKey(row)
   }
 
   // A failed refresh only replaces the list when there is no list to keep.
@@ -4726,11 +4747,16 @@ export function SidebarConversationList({
       ) : (
         <ContextMenu>
           <ContextMenuTrigger asChild>
-            <div className="flex-1 min-h-0 relative">
+            <div
+              className="flex-1 min-h-0 relative"
+              {...selectionHandlers}
+            >
               <ScrollArea
                 onViewportRef={handleViewportRef}
                 className={cn(
-                  "h-full min-h-0 px-1.5 pb-1.5",
+                  // The room at the end is the selection bar's: always there,
+                  // so no row moves (or hides) when the bar comes and goes.
+                  "h-full min-h-0 px-1.5 pb-12",
                   "[overflow-anchor:none]",
                   "[--conv-rail-axis:0.875rem]"
                 )}
@@ -4833,7 +4859,14 @@ export function SidebarConversationList({
                     onScroll={handleVirtuaScroll}
                   >
                     {(row: SidebarRow) => (
-                      <div key={rowKey(row)}>{renderRow(row)}</div>
+                      <div
+                        key={rowKey(row)}
+                        {...(row.kind === "conversation" && {
+                          [SESSION_ROW_ATTR]: sessionRowKey(row),
+                        })}
+                      >
+                        {renderRow(row)}
+                      </div>
                     )}
                   </Virtualizer>
                 ) : (
@@ -4973,6 +5006,8 @@ export function SidebarConversationList({
           </ContextMenuContent>
         </ContextMenu>
       )}
+
+      <SidebarSelectionBar />
 
       <AlertDialog
         open={removeConfirm !== null}

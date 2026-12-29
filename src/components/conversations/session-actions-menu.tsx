@@ -116,7 +116,7 @@ type MenuItemComponent = ComponentType<{
  * Deliberately no self-mention guard: the composer's own `@` panel lists every
  * session including the one being typed in, so the menu matches it.
  */
-function resolveAttachTabId(): string | null {
+export function resolveAttachTabId(): string | null {
   const { tabs, activeTabId } = useTabStore.getState()
   const activeTab = tabs.find((tab) => tab.id === activeTabId)
   if (!activeTab || activeTab.kind !== "conversation") return null

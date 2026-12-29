@@ -2059,8 +2059,9 @@ export function TabBar({ groupId, maximizeControl = false }: TabBarProps) {
               ))}
             </DropdownMenuRadioGroup>
             {/* Whatever the choice, the gesture can ask for one or the
-                other (see `intentFromModifiers`). */}
-            <p className="px-3 pt-1 pb-2 text-xs text-muted-foreground">
+                other: a line for the sidebar, where ⌘ and ⇧ select, and one
+                for ⌘K (see `intentFromModifiers`). */}
+            <p className="px-3 pt-1 pb-2 text-xs whitespace-pre-line text-muted-foreground">
               {tTabs("openModifiersHint")}
             </p>
           </DropdownMenuContent>
