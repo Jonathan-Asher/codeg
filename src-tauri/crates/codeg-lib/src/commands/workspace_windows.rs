@@ -2257,6 +2257,8 @@ pub fn resolve_tab_drop(
 /// Window › New Window (⇧⌘N): an empty extra window of the key window's
 /// server, or of the most recently used workspace's when the key window is no
 /// workspace (Settings, a commit window).
+// Only the macOS menu bar has the item.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn open_new_window_from_menu(app: &AppHandle, key_label: Option<String>) {
     let from_key = key_label.as_deref().and_then(WorkspaceWindow::from_label);
     let source = from_key.or_else(|| {

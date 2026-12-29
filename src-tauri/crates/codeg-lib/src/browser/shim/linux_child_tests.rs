@@ -35,7 +35,7 @@ fn linux_browser_regressions() {
             ("GTK_IM_MODULE", Some("simple")),
         ],
         || {
-            let mut context = tauri::generate_context!();
+            let mut context = tauri::generate_context!("../../tauri.conf.json");
             context.config_mut().identifier = "app.codeg.linux-browser-test".into();
             let mut app = tauri::Builder::default()
                 .any_thread()
