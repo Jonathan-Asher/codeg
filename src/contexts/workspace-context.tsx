@@ -31,12 +31,12 @@ import {
   gitIsTracked,
   gitShowDiff,
   gitShowFile,
-  readFileBase64,
   readFileForEdit,
   readFilePreview,
   saveFileContent,
   saveFileCopy,
 } from "@/lib/api"
+import { readMediaBase64 } from "@/lib/chat-media/source"
 import type { FileEditContent } from "@/lib/types"
 import {
   expandHomePath,
@@ -565,17 +565,18 @@ function binaryPreviewKind(absPath: string): BinaryPreviewKind | null {
   return null
 }
 
+// A remote's file comes off the copy kept on this Mac when there is one.
 async function readBinaryPreview(
   absPath: string,
   kind: BinaryPreviewKind
 ): Promise<string> {
   if (kind === "pdf") {
-    const b64 = await readFileBase64(absPath, PDF_READ_MAX_BYTES)
+    const b64 = await readMediaBase64(absPath, PDF_READ_MAX_BYTES)
     return `data:application/pdf;base64,${b64}`
   }
   const ext = absPath.split(".").pop()?.toLowerCase() ?? ""
   const mime = IMAGE_MIME[ext] ?? "image/png"
-  const b64 = await readFileBase64(absPath)
+  const b64 = await readMediaBase64(absPath)
   return `data:${mime};base64,${b64}`
 }
 

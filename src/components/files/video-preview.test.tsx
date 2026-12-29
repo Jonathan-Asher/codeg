@@ -15,10 +15,18 @@ vi.mock("@/lib/api", () => ({
   openWorkspaceMediaStream: vi.fn(),
   revokeWorkspaceMediaStream: vi.fn(),
   downloadWorkspaceFile: vi.fn(),
+  statPaths: vi.fn(),
+}))
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async () => null),
+  convertFileSrc: (path: string) => path,
 }))
 vi.mock("@/lib/platform", () => ({
   isDesktop: vi.fn(),
   isLocalDesktop: vi.fn(),
+  isRemoteDesktopWindow: vi.fn(() => false),
+  onTransportReady: vi.fn(() => null),
+  onTransportReconnect: vi.fn(() => null),
   openPath: vi.fn(),
   openUrl: vi.fn(),
   revealItemInDir: vi.fn(),
@@ -28,8 +36,14 @@ import {
   downloadWorkspaceFile,
   openWorkspaceMediaStream,
   revokeWorkspaceMediaStream,
+  statPaths,
 } from "@/lib/api"
-import { isDesktop, isLocalDesktop, openPath } from "@/lib/platform"
+import {
+  isDesktop,
+  isLocalDesktop,
+  isRemoteDesktopWindow,
+  openPath,
+} from "@/lib/platform"
 import { VideoPreview } from "./video-preview"
 
 const mockOpen = vi.mocked(openWorkspaceMediaStream)
@@ -160,6 +174,19 @@ describe("VideoPreview", () => {
     await screen.findByLabelText("clip.mp4")
     unmount()
     expect(mockRevoke).toHaveBeenCalledWith("a".repeat(32))
+  })
+
+  it("remote workspace: says so when its computer is away", async () => {
+    vi.mocked(isRemoteDesktopWindow).mockReturnValue(true)
+    vi.mocked(statPaths).mockRejectedValue({
+      code: "network_error",
+      message: "Remote HTTP request failed",
+    })
+    renderClip()
+    expect(await screen.findByText("away")).toBeTruthy()
+    expect(screen.getByText("awayHint")).toBeTruthy()
+    expect(mockOpen).not.toHaveBeenCalled()
+    vi.mocked(isRemoteDesktopWindow).mockReturnValue(false)
   })
 
   it("local desktop: opens the file in its own app instead of downloading", async () => {

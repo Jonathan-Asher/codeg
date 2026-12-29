@@ -13,12 +13,14 @@ import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import type { FileWorkspaceTab } from "@/contexts/workspace-context"
-import {
-  downloadWorkspaceFile,
-  openWorkspaceMediaStream,
-  revokeWorkspaceMediaStream,
-} from "@/lib/api"
+import { downloadWorkspaceFile } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  mediaFailure,
+  openMediaStream,
+  type MediaStream,
+} from "@/lib/chat-media/source"
+import { joinRootRel } from "@/lib/file-open-target"
 import { isTransferErrorReported } from "@/lib/workspace-transfers"
 import { videoPlaybackSupport } from "@/lib/language-detect"
 import {
@@ -35,12 +37,16 @@ const MEDIA_ERR_NETWORK = 2
 
 type Notice =
   | { kind: "unsupported" }
+  /** On a computer that can't be reached, and not kept on this one. */
+  | { kind: "away" }
   | { kind: "failed"; message: string | null }
 
 interface Stream {
-  token: string
+  /** One per time it was opened: an element of its own for each. */
+  key: number
   src: string
   size: number
+  keep: MediaStream["keep"]
 }
 
 /** "Show in Finder" / "Show in Explorer" / "Show in file manager". */
@@ -68,8 +74,9 @@ function extensionOf(path: string): string {
  * capability for this one file and the `<video>` element loads it directly —
  * from the server's Range endpoint in web mode, or through the desktop app's
  * `codeg-media://` scheme (which forwards to the remote server for a remote
- * workspace). Seeking is just the element asking for a new byte range, so a
- * multi-GB file starts playing as soon as its first slice arrives.
+ * workspace, and keeps what it played on this Mac). Seeking is just the
+ * element asking for a new byte range, so a multi-GB file starts playing as
+ * soon as its first slice arrives.
  *
  * Formats no browser engine plays skip the request entirely and go straight
  * to the notice; formats some engines play (Matroska, Ogg) are tried, and an
@@ -87,6 +94,7 @@ export function VideoPreview({
   relPath: string | null
 }) {
   const t = useTranslations("Folder.videoPreview")
+  const tMedia = useTranslations("Folder.chat.replyMedia")
   const support = videoPlaybackSupport(tab.path)
   const knownUnsupported = support === "unsupported"
 
@@ -112,25 +120,34 @@ export function VideoPreview({
   useEffect(() => {
     if (!rootPath || !relPath || knownUnsupported) return
     let cancelled = false
-    let token: string | null = null
-    openWorkspaceMediaStream(rootPath, relPath)
+    let opened: MediaStream | null = null
+    openMediaStream(joinRootRel(rootPath, relPath))
       .then((minted) => {
         if (cancelled) {
-          void revokeWorkspaceMediaStream(minted.token).catch(() => {})
+          minted.close()
           return
         }
-        token = minted.token
-        setStream({ token: minted.token, src: minted.src, size: minted.size })
+        opened = minted
+        setStream({
+          key: attempt,
+          src: minted.src,
+          size: minted.size,
+          keep: minted.keep,
+        })
         setNotice(null)
       })
       .catch((err) => {
         if (cancelled) return
         setStream(null)
-        setNotice({ kind: "failed", message: toErrorMessage(err) })
+        setNotice(
+          mediaFailure(err) === "away"
+            ? { kind: "away" }
+            : { kind: "failed", message: toErrorMessage(err) }
+        )
       })
     return () => {
       cancelled = true
-      if (token) void revokeWorkspaceMediaStream(token).catch(() => {})
+      opened?.close()
     }
   }, [rootPath, relPath, knownUnsupported, attempt])
 
@@ -306,10 +323,16 @@ export function VideoPreview({
             ) : (
               <>
                 <p className="font-medium text-neutral-100">
-                  {t("loadFailed")}
+                  {showNotice.kind === "away"
+                    ? tMedia("away")
+                    : t("loadFailed")}
                 </p>
-                {showNotice.message && (
-                  <p className="break-words">{showNotice.message}</p>
+                {showNotice.kind === "away" ? (
+                  <p>{tMedia("awayHint")}</p>
+                ) : (
+                  showNotice.message && (
+                    <p className="break-words">{showNotice.message}</p>
+                  )
                 )}
                 {rootPath && relPath && (
                   <Button variant="secondary" size="xs" onClick={retry}>
@@ -322,7 +345,7 @@ export function VideoPreview({
           </div>
         ) : stream ? (
           <video
-            key={stream.token}
+            key={stream.key}
             ref={videoRef}
             src={stream.src}
             controls
@@ -332,6 +355,14 @@ export function VideoPreview({
             className="max-h-full max-w-full"
             onLoadedMetadata={handleLoadedMetadata}
             onError={handleError}
+            // The player has all it wants for now: finish the copy kept here,
+            // once it was played.
+            onSuspend={(event) => {
+              if (event.currentTarget.currentTime > 0) {
+                stream.keep({ ended: false })
+              }
+            }}
+            onEnded={() => stream.keep({ ended: true })}
           />
         ) : (
           <span className="text-xs text-neutral-400">{t("loading")}</span>
