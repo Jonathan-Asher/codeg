@@ -1530,6 +1530,36 @@ pub async fn remote_download_workspace_dir(
     .await
 }
 
+/// Download one file for the app itself, into its cache (`commands::kept_media`):
+/// the same path as a user's download, refusing more than `max_bytes`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn remote_download_to(
+    app: AppHandle,
+    db: State<'_, AppDatabase>,
+    proxy: State<'_, Arc<RemoteProxyState>>,
+    transfers: State<'_, Arc<WorkspaceTransferManager>>,
+    connection_id: i32,
+    root_path: String,
+    path: String,
+    save_path: String,
+    max_bytes: u64,
+) -> Result<RemoteWorkspaceDownloadResult, AppCommandError> {
+    remote_workspace_download_stream(
+        app,
+        db,
+        proxy,
+        transfers,
+        connection_id,
+        "file",
+        root_path,
+        path,
+        save_path,
+        None,
+        Some(max_bytes),
+    )
+    .await
+}
+
 /// Minimum spacing between two `Running` progress events for one download.
 /// Chunks arrive every few KiB, and a multi-GB file would otherwise cross the
 /// IPC bridge hundreds of thousands of times for a bar that repaints ~5×/s.

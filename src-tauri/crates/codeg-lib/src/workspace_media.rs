@@ -34,6 +34,30 @@ pub const LOCAL_SCHEME_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 /// local one because every request pays a network round trip.
 pub const REMOTE_SCHEME_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
+/// The first slice asked of a remote whose speed is not known yet, and the
+/// smallest one: the player gets nothing until a slice is here whole, so on a
+/// slow line a large one is a long wait for the first frame.
+const REMOTE_FIRST_SLICE_BYTES: u64 = 256 * 1024;
+const REMOTE_MIN_SLICE_BYTES: u64 = 128 * 1024;
+/// How long one slice should take to arrive.
+const REMOTE_SLICE_SECS: f64 = 1.5;
+/// An answer smaller than this says more about the round trip than the line.
+const REMOTE_RATE_MIN_BYTES: u64 = 64 * 1024;
+
+/// How much to ask a remote for at once, by how fast it answered last.
+pub fn remote_slice_bytes(bytes_per_sec: Option<f64>) -> u64 {
+    match bytes_per_sec {
+        Some(rate) if rate.is_finite() && rate > 0.0 => ((rate * REMOTE_SLICE_SECS) as u64)
+            .clamp(REMOTE_MIN_SLICE_BYTES, REMOTE_SCHEME_CHUNK_BYTES),
+        _ => REMOTE_FIRST_SLICE_BYTES,
+    }
+}
+
+/// The speed one answer shows, or `None` when it was too small to tell.
+pub fn remote_rate(bytes: u64, took: std::time::Duration) -> Option<f64> {
+    (bytes >= REMOTE_RATE_MIN_BYTES).then(|| bytes as f64 / took.as_secs_f64().max(0.001))
+}
+
 /// Byte endpoint path (under `/api`) for a minted capability.
 pub const MEDIA_ROUTE_PREFIX: &str = "/api/workspace_media";
 
@@ -249,14 +273,44 @@ pub enum MediaSchemeRoute {
     Local { token: String },
     /// A capability minted by the remote server behind a saved connection.
     Remote { connection_id: i32, token: String },
+    /// A remote file's copy on this machine, with no server behind it.
+    Kept { connection_id: i32 },
+}
+
+/// Which version of which remote file a URL's bytes are of (its query), so
+/// they are read from and added to the copy kept on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptQuery {
+    pub path: String,
+    pub size: u64,
+    pub modified_ms: i64,
+}
+
+/// Parse `path=…&size=…&modified=…`. `None` unless all three are there.
+pub fn parse_kept_query(query: Option<&str>) -> Option<KeptQuery> {
+    let (mut path, mut size, mut modified_ms) = (None, None, None);
+    for (key, value) in url::form_urlencoded::parse(query?.as_bytes()) {
+        match key.as_ref() {
+            "path" => path = Some(value.into_owned()),
+            "size" => size = parse_digits(&value),
+            "modified" => modified_ms = value.parse::<i64>().ok(),
+            _ => {}
+        }
+    }
+    Some(KeptQuery {
+        path: path.filter(|path| !path.is_empty())?,
+        size: size.filter(|size| *size > 0)?,
+        modified_ms: modified_ms?,
+    })
 }
 
 /// Parse the path of a `codeg-media://localhost/<path>` request.
 ///
 /// The frontend builds the URL with Tauri's `convertFileSrc`, which
 /// percent-encodes the whole path (slashes included), so it is decoded first.
-/// Shapes: `local/<token>[/<name>]` and `remote/<connection id>/<token>[/<name>]`;
-/// the trailing name only gives the URL a real extension and is ignored.
+/// Shapes: `local/<token>[/<name>]`, `remote/<connection id>/<token>[/<name>]`
+/// and `kept/<connection id>[/<name>]`; the trailing name only gives the URL a
+/// real extension and is ignored.
 pub fn parse_media_scheme_path(path: &str) -> Option<MediaSchemeRoute> {
     let decoded = percent_encoding::percent_decode_str(path.trim_start_matches('/'))
         .decode_utf8()
@@ -276,6 +330,12 @@ pub fn parse_media_scheme_path(path: &str) -> Option<MediaSchemeRoute> {
             is_valid_media_token(token).then(|| MediaSchemeRoute::Remote {
                 connection_id,
                 token: token.to_string(),
+            })
+        }
+        "kept" => {
+            let connection_id = parse_digits(parts.next()?)?;
+            Some(MediaSchemeRoute::Kept {
+                connection_id: i32::try_from(connection_id).ok()?,
             })
         }
         _ => None,
@@ -513,9 +573,57 @@ mod tests {
             format!("/remote/99999999999/{token}"),
             format!("/other/{token}"),
             "/".to_string(),
+            "/kept".to_string(),
+            "/kept/x/clip.mp4".to_string(),
         ] {
             assert_eq!(parse_media_scheme_path(&bad), None, "{bad}");
         }
+        assert_eq!(
+            parse_media_scheme_path("/kept%2F7%2Fclip.mp4"),
+            Some(MediaSchemeRoute::Kept { connection_id: 7 })
+        );
+    }
+
+    #[test]
+    fn a_kept_file_is_named_by_path_size_and_time() {
+        assert_eq!(
+            parse_kept_query(Some(
+                "path=%2Fw%2Fmy%20clip%26.mp4&size=12&modified=1700000000123"
+            )),
+            Some(KeptQuery {
+                path: "/w/my clip&.mp4".to_string(),
+                size: 12,
+                modified_ms: 1_700_000_000_123,
+            })
+        );
+        for query in [
+            None,
+            Some(""),
+            Some("path=%2Fw%2Fa.mp4"),
+            Some("path=%2Fw%2Fa.mp4&size=12"),
+            Some("path=%2Fw%2Fa.mp4&size=x&modified=1"),
+            Some("path=%2Fw%2Fa.mp4&size=0&modified=1"),
+            Some("path=&size=12&modified=1"),
+        ] {
+            assert_eq!(parse_kept_query(query), None, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn slices_follow_the_speed_of_the_line() {
+        assert_eq!(remote_slice_bytes(None), REMOTE_FIRST_SLICE_BYTES);
+        assert_eq!(remote_slice_bytes(Some(f64::NAN)), REMOTE_FIRST_SLICE_BYTES);
+        // 100 KB/s: a second and a half of it, not forty seconds of 4 MiB.
+        assert_eq!(remote_slice_bytes(Some(100_000.0)), 150_000);
+        assert_eq!(remote_slice_bytes(Some(10.0)), REMOTE_MIN_SLICE_BYTES);
+        assert_eq!(remote_slice_bytes(Some(1e9)), REMOTE_SCHEME_CHUNK_BYTES);
+
+        let second = std::time::Duration::from_secs(1);
+        assert_eq!(remote_rate(2, second), None);
+        assert_eq!(remote_rate(200_000, second * 2), Some(100_000.0));
+        assert!(remote_rate(200_000, std::time::Duration::ZERO)
+            .unwrap()
+            .is_finite());
     }
 
     #[tokio::test]

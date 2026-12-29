@@ -63,6 +63,9 @@ pub mod git_repo;
 pub mod harness;
 pub mod instance_identity;
 pub mod intern;
+/// Copies of a remote's pictures and videos kept on this machine.
+#[cfg(feature = "tauri-runtime")]
+pub mod kept_media;
 pub mod keyring_store;
 pub mod launch_env;
 pub mod logging;
@@ -2828,6 +2831,11 @@ mod tauri_app {
                 remote_proxy_commands::remote_ws_set_streaming,
                 crate::commands::workspace_media::workspace_media_capability,
                 crate::commands::workspace_media::workspace_media_revoke,
+                crate::commands::kept_media::kept_media_state,
+                crate::commands::kept_media::kept_media_load,
+                crate::commands::kept_media::kept_media_fill,
+                crate::commands::kept_media::kept_media_find_delivered,
+                crate::commands::kept_media::kept_media_save,
                 windows::open_pet_window,
                 windows::close_pet_window,
                 windows::pet_window_record_position,
