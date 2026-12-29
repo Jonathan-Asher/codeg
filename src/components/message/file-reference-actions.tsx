@@ -1,6 +1,6 @@
 "use client"
 
-import type { ReactNode } from "react"
+import type { PointerEvent, ReactNode, SyntheticEvent } from "react"
 import { createContext, useContext, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -36,7 +36,7 @@ import {
   openLocalFile,
   revealItemInDir,
 } from "@/lib/platform"
-import { copyTextFromMenu } from "@/lib/utils"
+import { cn, copyTextFromMenu } from "@/lib/utils"
 import { isTransferErrorReported } from "@/lib/workspace-transfers"
 
 /** The two path forms offered by the badge's action menu. */
@@ -328,9 +328,16 @@ function FileReferenceActionsMenu({ target }: { target: string }) {
  */
 export function FileReferenceActions({
   target,
+  className,
+  asChild = false,
   children,
 }: {
   target: string
+  /** For the box around the children. */
+  className?: string
+  /** Put the menu on the child itself (one element), with no box around it:
+   *  for text that has to wrap with the line it is in. */
+  asChild?: boolean
   children: ReactNode
 }) {
   // Folder-independent: whether this target is a local file at all. The full
@@ -342,26 +349,39 @@ export function FileReferenceActions({
 
   if (!isLocalFile) return <>{children}</>
 
+  const trigger = {
+    "data-file-actions": "",
+    // Radix's own handler still runs (it is merged onto this same element);
+    // only the ancestor conversation-panel trigger is cut off.
+    onContextMenu: (event: SyntheticEvent) => event.stopPropagation(),
+    // Touch/pen open a context menu from a long press, which is armed on
+    // pointerdown — stop that press from arming the ancestor trigger too.
+    // Mouse presses keep bubbling, so the panel's selection bookkeeping is
+    // untouched.
+    onPointerDown: (event: PointerEvent) => {
+      if (event.pointerType !== "mouse") event.stopPropagation()
+    },
+  }
+
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <span
-          data-file-actions=""
-          className="inline-flex max-w-full items-center align-middle"
-          // Radix's own handler still runs (it is merged onto this same
-          // element); only the ancestor conversation-panel trigger is cut off.
-          onContextMenu={(event) => event.stopPropagation()}
-          // Touch/pen open a context menu from a long press, which is armed on
-          // pointerdown — stop that press from arming the ancestor trigger too.
-          // Mouse presses keep bubbling, so the panel's selection bookkeeping is
-          // untouched.
-          onPointerDown={(event) => {
-            if (event.pointerType !== "mouse") event.stopPropagation()
-          }}
-        >
+      {asChild ? (
+        <ContextMenuTrigger asChild {...trigger}>
           {children}
-        </span>
-      </ContextMenuTrigger>
+        </ContextMenuTrigger>
+      ) : (
+        <ContextMenuTrigger asChild>
+          <span
+            {...trigger}
+            className={cn(
+              "inline-flex max-w-full items-center align-middle",
+              className
+            )}
+          >
+            {children}
+          </span>
+        </ContextMenuTrigger>
+      )}
       <ContextMenuContent>
         <FileReferenceActionsMenu target={target} />
       </ContextMenuContent>

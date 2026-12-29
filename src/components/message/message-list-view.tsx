@@ -70,6 +70,11 @@ import { RunningBackgroundAgentsProvider } from "./running-background-agents-con
 import { DelegationStatusIndexProvider } from "./delegation-status-index-context"
 import { useTranscriptKnownInvocations } from "./use-transcript-known-invocations"
 import { ReplyArtifacts } from "./reply-artifacts"
+import { ReplyMedia } from "./reply-media"
+import {
+  ReplyMediaProvider,
+  ReplyMediaThreadProvider,
+} from "./reply-media-context"
 import {
   CheckMarks,
   MessageChecksProvider,
@@ -1833,12 +1838,14 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   const askedOf = () =>
     previousUserGroup ? askedTextOf(previousUserGroup) : null
 
-  return (
-    // Dimmed while the message is on its way (not yet stored); it brightens
-    // into place rather than at once.
-    <div
-      className={cn("transition-opacity duration-300", dimmed && "opacity-70")}
-    >
+  // Dimmed while the message is on its way (not yet stored); it brightens
+  // into place rather than at once.
+  const rootClass = cn(
+    "transition-opacity duration-300",
+    dimmed && "opacity-70"
+  )
+  const body = (
+    <>
       <Message
         from={group.role}
         className={risesIn ? "chat-enter-rise" : undefined}
@@ -1892,6 +1899,9 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
       {checks && replyText ? (
         <CheckMarks text={replyText} askedOf={askedOf} />
       ) : null}
+      {showStats && group.role === "assistant" && (
+        <ReplyMedia isResponseComplete={isResponseComplete} />
+      )}
       {showStats && group.role === "assistant" && sourceTurns && (
         <ReplyArtifacts
           sourceTurns={sourceTurns}
@@ -1945,6 +1955,17 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
               : undefined
           }
         />
+      )}
+    </>
+  )
+  return (
+    <div className={rootClass}>
+      {group.role === "assistant" ? (
+        <ReplyMediaProvider turns={sourceTurns} complete={isResponseComplete}>
+          {body}
+        </ReplyMediaProvider>
+      ) : (
+        body
       )}
     </div>
   )
@@ -2488,6 +2509,20 @@ export function MessageListView({
   useEffect(() => {
     threadItemsRef.current = threadItems
   }, [threadItems])
+  // For the cards of the files replies name: the ones around the reply that is
+  // drawn are asked about ahead of being scrolled to.
+  const finishedReplies = useCallback(
+    () =>
+      threadItemsRef.current.flatMap((item) =>
+        item.kind === "turn" &&
+        item.group.role === "assistant" &&
+        item.showStats &&
+        item.isResponseComplete
+          ? [item.sourceTurns]
+          : []
+      ),
+    []
+  )
 
   // "Read last reply": the active transcript only, like find-in-chat, and
   // only when nothing else took the key. A second press on the same reply
@@ -3913,9 +3948,11 @@ export function MessageListView({
                   <RunningBackgroundAgentsProvider
                     value={runningBackgroundAgents}
                   >
-                    <KnownInvocationsProvider value={knownInvocations}>
-                      {thread}
-                    </KnownInvocationsProvider>
+                    <ReplyMediaThreadProvider replies={finishedReplies}>
+                      <KnownInvocationsProvider value={knownInvocations}>
+                        {thread}
+                      </KnownInvocationsProvider>
+                    </ReplyMediaThreadProvider>
                   </RunningBackgroundAgentsProvider>
                 </MessageChecksProvider>
               </DelegationStatusIndexProvider>
