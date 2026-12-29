@@ -67,6 +67,7 @@ const TABLE: &[(&str, ModelRates)] = &[
     ("claude-mythos-5-1", r(10.0, 50.0, 0.25)),
     ("claude-fable-5", r(10.0, 50.0, 1.00)),
     ("claude-mythos-5", r(10.0, 50.0, 1.00)),
+    ("claude-opus-5-6", r(4.0, 20.0, 0.20)),
     ("claude-opus-5-5", r(4.0, 20.0, 0.20)),
     ("claude-opus-5", r(5.0, 25.0, 0.50)),
     ("claude-opus-4-8", r(5.0, 25.0, 0.50)),
@@ -75,6 +76,7 @@ const TABLE: &[(&str, ModelRates)] = &[
     ("claude-opus-4-5", r(5.0, 25.0, 0.50)),
     ("claude-opus-4-1", r(15.0, 75.0, 1.50)),
     ("claude-opus-4", r(15.0, 75.0, 1.50)),
+    ("claude-sonnet-5-6", r(2.0, 10.0, 0.10)),
     ("claude-sonnet-5-5", r(2.0, 10.0, 0.10)),
     ("claude-sonnet-5", r(2.0, 10.0, 0.20)),
     ("claude-sonnet-4-6", r(3.0, 15.0, 0.30)),
@@ -196,6 +198,8 @@ mod tests {
         assert_eq!(rates_for("claude-opus-5"), Some(r(5.0, 25.0, 0.50)));
         assert_eq!(rates_for("claude-fable-5-2"), Some(r(8.0, 40.0, 0.20)));
         assert_eq!(rates_for("claude-fable-5"), Some(r(10.0, 50.0, 1.00)));
+        assert_eq!(rates_for("claude-opus-5-6[1m]"), Some(r(4.0, 20.0, 0.20)));
+        assert_eq!(rates_for("claude-sonnet-5-6"), Some(r(2.0, 10.0, 0.10)));
     }
 
     #[test]
