@@ -30,6 +30,7 @@ import {
   emitAttachFileToSession,
   emitAttachPageToSession,
   emitAttachSessionToSession,
+  emitAttachSessionsToSession,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
 
@@ -1267,6 +1268,26 @@ describe("MessageInput session-mention attach", () => {
     })
     const text = serializeDocToText(editor.state.doc)
     expect(text.indexOf(link)).toBe(text.lastIndexOf(link))
+  })
+
+  it("takes several sessions at once, and says whether it did", async () => {
+    const editor = await mountWithEditor()
+    const conversations = [summary(3, "Map tiles"), summary(1, "Bus times")]
+    // A draft nobody has put the caret in yet: they go after it.
+    act(() => {
+      editor.commands.setContent("compare")
+      editor.commands.setTextSelection(1)
+    })
+    let taken: boolean[] = []
+    act(() => {
+      taken = ["other-tab", "tab-1"].map((tabId) =>
+        emitAttachSessionsToSession({ tabId, conversations })
+      )
+    })
+    expect(taken).toEqual([false, true])
+    expect(serializeDocToText(editor.state.doc).trim()).toBe(
+      "compare [Map tiles](codeg://session/3) [Bus times](codeg://session/1)"
+    )
   })
 })
 

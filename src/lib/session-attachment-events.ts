@@ -51,6 +51,37 @@ export function emitAttachSessionToSession(
   )
 }
 
+export const ATTACH_SESSIONS_TO_SESSION_EVENT =
+  "codeg:attach-sessions-to-session"
+
+/** Several sessions mentioned at once: the ones selected in the sidebar, or
+ *  what was dragged from it. */
+export interface AttachSessionsToSessionDetail {
+  /** The conversation tab whose composer receives the badges. */
+  tabId: string
+  /** One badge each, in this order. */
+  conversations: readonly DbConversationSummary[]
+  /** Where they were dropped (window coordinates), for a drop. */
+  point?: { x: number; y: number }
+  /** Set by the composer that took them (see
+   *  {@link AttachPageToSessionDetail.accepted}). */
+  accepted?: boolean
+}
+
+/** Mention several sessions in a conversation's composer. Returns whether a
+ *  composer took them. */
+export function emitAttachSessionsToSession(
+  detail: AttachSessionsToSessionDetail
+): boolean {
+  if (typeof window === "undefined") return false
+  const event = new CustomEvent<AttachSessionsToSessionDetail>(
+    ATTACH_SESSIONS_TO_SESSION_EVENT,
+    { detail }
+  )
+  window.dispatchEvent(event)
+  return event.detail.accepted === true
+}
+
 export const ATTACH_PAGE_TO_SESSION_EVENT = "codeg:attach-page-to-session"
 
 /**
