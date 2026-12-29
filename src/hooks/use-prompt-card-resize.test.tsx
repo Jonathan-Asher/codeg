@@ -52,6 +52,7 @@ function fakeHeight(el: Element, box: "offset" | "client" | "scroll"): number {
     case "card":
       return layout.chrome + bodyHeight(bodyEl())
     case "body":
+      if (el.hidden) return 0
       return box === "scroll"
         ? Math.max(layout.content, bodyHeight(el))
         : bodyHeight(el)
@@ -244,6 +245,21 @@ describe("usePromptCardResize", () => {
     expect(body().style.height).toBe("532px")
     // Clamping is for the screen only: the choice itself stands.
     expect(stored()).toBe("2000")
+  })
+
+  it("keeps the last bounds while its body is not on screen", () => {
+    localStorage.setItem(promptCardHeightKey("question"), "2000")
+    renderDock()
+    expect(body().style.height).toBe("532px")
+    // A hidden body measures 0: taken at its word, the card would shrink by
+    // its own height, grow back once measured shorter, and never settle.
+    body().hidden = true
+    for (let i = 0; i < 3; i++) {
+      act(() => {
+        window.dispatchEvent(new Event("resize"))
+      })
+      expect(body().style.height).toBe("532px")
+    }
   })
 
   it("never grows past the viewport cap", () => {

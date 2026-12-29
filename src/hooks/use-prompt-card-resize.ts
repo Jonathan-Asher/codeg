@@ -188,7 +188,8 @@ export interface PromptCardResize {
   /** The chosen body height clamped to what fits now, or null for the
    *  card's automatic height. Apply with {@link promptCardBodyStyle}. */
   height: number | null
-  /** For the scrolling body — in a tabbed card, the active tab's panel. */
+  /** For the scrolling body — in a tabbed card, the open tab's panel, handed
+   *  over as it opens (Radix's panels don't pass on a ref that changes). */
   bodyRef: (element: HTMLElement | null) => void
   handleProps: PromptCardResizeHandleProps
 }
@@ -208,7 +209,7 @@ interface UsePromptCardResizeOptions {
 /**
  * What fits, from the layout as it is: the transcript keeps a strip, the card
  * stays inside the viewport cap. Null while nothing is laid out (a test DOM,
- * a body not mounted yet) — the last bounds stand.
+ * a body not mounted yet, a hidden one) — the last bounds stand.
  */
 function measureBounds(
   card: HTMLElement | null,
@@ -220,6 +221,10 @@ function measureBounds(
     return null
   }
   const bodyHeight = body.offsetHeight
+  // Taken as a height, a hidden body's 0 leaves out what the body on screen
+  // takes: the card would shrink by that much, then measure room to grow
+  // back, and swing between the two for good.
+  if (bodyHeight === 0) return null
   // The transcript gives way first; once it is gone, anything taller pushes
   // the composer out of the frame, which the frame's scroll height shows.
   const overflow =

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { useMemo, useRef, type ReactNode } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // The composer and the status strips are chrome with heavy dependencies of
 // their own; the plan and permission markdown goes through Streamdown. Neither
@@ -279,6 +279,97 @@ describe("the question card's resize handle", () => {
     expect(separator).toHaveFocus()
     fireEvent.keyDown(separator, { key: "Escape" })
     expect(screen.getByRole("textbox", { name: "composer" })).toHaveFocus()
+  })
+})
+
+describe("a question card that doesn't fit at its remembered height", () => {
+  // jsdom lays nothing out. A column 800px tall: the card is 100px plus the
+  // body of the tab that is open (a hidden panel has no height), the composer
+  // 120px, and the transcript the rest.
+  const FRAME = 800
+  const openBody = () =>
+    parseFloat(screen.getByRole("tabpanel").style.height) || 0
+  const heightOf = (el: Element) => {
+    if (!(el instanceof HTMLElement)) return 0
+    if (el.dataset.testid === "frame") return FRAME
+    if (el.dataset.testid === "room") {
+      return Math.max(0, FRAME - 100 - openBody() - 120)
+    }
+    if (el.getAttribute("role") === "tabpanel") {
+      return el.hidden ? 0 : parseFloat(el.style.height) || 0
+    }
+    return el.getAttribute("role") === "group" ? 100 + openBody() : 0
+  }
+
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return heightOf(this)
+      }
+    )
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+      function (this: Element) {
+        return heightOf(this)
+      }
+    )
+    // Taller than the column, the card pushes the composer out of it.
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: Element) {
+        return Math.max(heightOf(this), 100 + openBody() + 120)
+      }
+    )
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(1000)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function Column() {
+    const roomRef = useRef<HTMLDivElement>(null)
+    const dock = useMemo<PromptCardDock>(() => ({ roomRef, edge: "top" }), [])
+    return (
+      <div data-testid="frame">
+        <div ref={roomRef} data-testid="room" />
+        <AskQuestionCard question={twoSingle} onAnswer={vi.fn()} dock={dock} />
+      </div>
+    )
+  }
+
+  /** The heights the card goes through as it is measured over and over, the
+   *  way each change of its own height has it measured again. */
+  const measuredOver = (times: number) =>
+    Array.from({ length: times }, () => {
+      act(() => {
+        window.dispatchEvent(new Event("resize"))
+      })
+      return screen.getByRole("tabpanel").style.height
+    })
+  const open = (name: RegExp) => {
+    fireEvent.mouseDown(screen.getByRole("tab", { name }))
+    fireEvent.click(screen.getByRole("tab", { name }))
+  }
+
+  it("holds one height on every tab, and not only on the first", () => {
+    remember("question", 2000)
+    renderIntl(<Column />)
+    // What the column leaves, less the strip the transcript keeps.
+    expect(measuredOver(4)).toEqual(Array(4).fill("532px"))
+    open(/Database/)
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("Which database?")
+    expect(measuredOver(4)).toEqual(Array(4).fill("532px"))
+    open(/Approach/)
+    expect(measuredOver(4)).toEqual(Array(4).fill("532px"))
+  })
+
+  it("holds it after the card was collapsed on a later tab", () => {
+    remember("question", 2000)
+    renderIntl(<Column />)
+    open(/Database/)
+    fireEvent.click(screen.getByRole("button", { name: "Collapse" }))
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }))
+    expect(measuredOver(4)).toEqual(Array(4).fill("532px"))
+    open(/Approach/)
+    expect(measuredOver(4)).toEqual(Array(4).fill("532px"))
   })
 })
 

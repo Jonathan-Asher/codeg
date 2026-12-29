@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  useCallback,
   useId,
   useLayoutEffect,
   useMemo,
@@ -172,17 +173,18 @@ function keepTypingInView(field: HTMLElement) {
 }
 
 /**
- * The ref of each question line. It mounts when its question is entered (its
- * tab opens, a new set arrives), and brings the body in at its top, the
- * question in view. Not a given otherwise: a tab's panel stays mounted while
- * it is hidden, and the browser puts back where it was scrolled. Whether the
- * line can stay pinned is settled here too, before anything scrolls.
+ * A question's line has mounted: its question is entered (its tab opens, a new
+ * set arrives). Brings the body in at its top, the question in view. Not a
+ * given otherwise: a tab's panel stays mounted while it is hidden, and the
+ * browser puts back where it was scrolled. Whether the line can stay pinned is
+ * settled here too, before anything scrolls. Returns the body.
  */
-function enterAtTop(heading: HTMLElement | null) {
-  const body = heading?.closest<HTMLElement>(BODY_SELECTOR)
-  if (!body) return
+function enterAtTop(heading: HTMLElement): HTMLElement | null {
+  const body = heading.closest<HTMLElement>(BODY_SELECTOR)
+  if (!body) return null
   body.scrollTop = 0
   pinHeading(body)
+  return body
 }
 
 /** The engine sizes a field to its content by itself (`field-sizing`). */
@@ -457,6 +459,17 @@ export function AskQuestionCard({
     sizing: questions.length > 1 ? "fixed" : "content",
     enabled: !readOnly && !collapsed,
   })
+  // The ref of each question line. The body the height is measured on is the
+  // one just entered: a ref moved from panel to panel would not do, since
+  // Radix's tab panel only ever calls the one it mounted with. It stayed on
+  // the first tab, and from any other the card measured a hidden panel.
+  const enterQuestion = useCallback(
+    (heading: HTMLElement | null) => {
+      const body = heading && enterAtTop(heading)
+      if (body) bodyRef(body)
+    },
+    [bodyRef]
+  )
 
   const listId = (index: number) => `${uid}-q${index}`
   const labelId = (index: number) => `${uid}-q${index}-label`
@@ -1097,7 +1110,7 @@ export function AskQuestionCard({
   const questionHeading = (q: QuestionSpec, index: number) => (
     <div
       key={question.question_id}
-      ref={enterAtTop}
+      ref={enterQuestion}
       data-question-heading=""
       className="sticky top-0 z-10 -mr-1 mb-0 flex items-center gap-2 pr-1 pb-2.5 group-data-[stuck]/question-body:bg-card group-data-[stuck]/question-body:shadow-[0_1px_0_var(--border)] group-data-[unpinned]/question-body:static"
     >
@@ -1278,7 +1291,6 @@ export function AskQuestionCard({
                 <TabsContent
                   key={q.id}
                   value={q.id}
-                  ref={q.id === activeId ? bodyRef : undefined}
                   data-question-body=""
                   onScroll={onBodyScroll}
                   style={
@@ -1300,7 +1312,6 @@ export function AskQuestionCard({
             </Tabs>
           ) : (
             <div
-              ref={bodyRef}
               data-question-body=""
               onScroll={onBodyScroll}
               style={promptCardBodyStyle(chosenHeight, "content")}
