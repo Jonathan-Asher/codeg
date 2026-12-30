@@ -2686,6 +2686,7 @@ describe("SidebarConversationList — only the open tabs", () => {
       <SidebarConversationList
         showCompleted={false}
         showAssistant={false}
+        showRecent
         folderSessionLimit={1}
         sortMode="created"
         openTabsOnly={on}
@@ -2729,10 +2730,27 @@ describe("SidebarConversationList — only the open tabs", () => {
 
   it("lists every open tab, past the folder limit and the other options", () => {
     store.tabSpec = [tab(12), tab(13), tab(14)]
-    const { container, getByText } = render(ui())
+    const { container, queryByText } = render(ui())
+    // Each once: Recent, which would repeat them, is left out.
     expect(shownIds(container)).toEqual([12, 13, 14])
     expect(container.querySelector('[data-folder-id="2"]')).toBeNull()
-    expect(getByText("No open tabs here")).toBeTruthy()
+    expect(queryByText("Recent")).toBeNull()
+    // Nor does a section without tabs take room to say so.
+    expect(queryByText("No open tabs here")).toBeNull()
+  })
+
+  it("shows the Chat section alone when only chats are open", () => {
+    store.tabSpec = [tab(31)]
+    const { container, queryByText } = render(ui())
+    expect(shownIds(container)).toEqual([31])
+    expect(queryByText("No open tabs here")).toBeNull()
+  })
+
+  it("says once that nothing is open", () => {
+    store.tabSpec = []
+    const { container, getAllByText } = render(ui())
+    expect(shownIds(container)).toEqual([])
+    expect(getAllByText("No open tabs here")).toHaveLength(1)
   })
 
   it("keeps the session a sub-agent's tab belongs to", () => {

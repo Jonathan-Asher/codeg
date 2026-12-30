@@ -107,6 +107,7 @@ import {
   type SidebarSectionCollapsed,
   type SidebarRowSection,
   type SidebarSortMode,
+  type SidebarSectionId,
   type SidebarSectionOrder,
 } from "@/lib/sidebar-view-mode-storage"
 import {
@@ -1125,8 +1126,8 @@ export interface SidebarConversationListProps {
   tagFilter?: TagFilter
   /** List only the sessions open as tabs in this window, which are its current
    *  space's — and all of them: completed ones, the assistants' and those past
-   *  the per-folder limit too, whatever the options above say. Defaults to
-   *  off. */
+   *  the per-folder limit too, whatever the options above say. Each is listed
+   *  once: no Recent, no Assistants, no empty section. Defaults to off. */
   openTabsOnly?: boolean
 }
 
@@ -2147,6 +2148,19 @@ export function SidebarConversationList({
   ])
   /* eslint-enable react-hooks/refs */
 
+  // With only the open tabs listed, each is there once: Recent would repeat
+  // them, the assistants are no tabs, and a section without any is left out
+  // (Folders stays when there is none at all, to say so).
+  const hasChatTabs = chatConversations.length > 0 || archivedChats.length > 0
+  const hasFolderTabs = folderConversations.length > 0
+  const leftOutSections = useMemo(() => {
+    if (!openTabsOnly) return undefined
+    const out = new Set<SidebarSectionId>(["assistants", "recent"])
+    if (!hasChatTabs) out.add("chats")
+    else if (!hasFolderTabs) out.add("folders")
+    return out
+  }, [openTabsOnly, hasChatTabs, hasFolderTabs])
+
   // Flat row model for windowing — the pinned section, the folders section, and
   // every conversation live in this ONE array fed to the single Virtualizer (no
   // separate, un-virtualized pinned list). Label refreshes run independently
@@ -2170,6 +2184,7 @@ export function SidebarConversationList({
         showRecent,
         recentLimit,
         sectionOrder,
+        leftOutSections,
         conversationExpanded,
         childrenByParent,
         childrenLoading,
@@ -2210,6 +2225,7 @@ export function SidebarConversationList({
       recentGroupingMode,
       recentDayStart,
       sectionOrder,
+      leftOutSections,
       conversationExpanded,
       childrenByParent,
       childrenLoading,

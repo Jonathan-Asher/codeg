@@ -23,6 +23,7 @@ import {
   type SidebarRecentGroupingMode,
   type SidebarSortMode,
   type SidebarRowSection,
+  type SidebarSectionId,
   type SidebarSectionOrder,
 } from "@/lib/sidebar-view-mode-storage"
 
@@ -1811,6 +1812,8 @@ export function buildRows(args: {
    *  a partial or repeated list still renders each section exactly once.
    *  Optional — omitted (e.g. in tests) defaults to the historical layout. */
   sectionOrder?: SidebarSectionOrder
+  /** Sections left out altogether, header included. None by default. */
+  leftOutSections?: ReadonlySet<SidebarSectionId>
   /** Ids whose delegation subtree is open. A conversation row with
    *  `child_count > 0` and id in this set recurses into its cached children.
    *  Optional — omitted (e.g. in tests) means nothing is expanded. */
@@ -1918,6 +1921,7 @@ export function buildRows(args: {
     showRecent = false,
     recentLimit,
     sectionOrder = DEFAULT_SECTION_ORDER,
+    leftOutSections,
     conversationExpanded = EMPTY_EXPANDED,
     childrenByParent = EMPTY_CHILDREN,
     childrenLoading = EMPTY_EXPANDED,
@@ -2279,6 +2283,7 @@ export function buildRows(args: {
   // Normalized (not consumed raw) so a truncated / repeated / unknown-entry
   // order can never drop a section off the sidebar or emit one twice.
   for (const section of normalizeSectionOrder(sectionOrder)) {
+    if (leftOutSections?.has(section)) continue
     if (section === "assistants") {
       if (!assistants) continue
       rows.push({
