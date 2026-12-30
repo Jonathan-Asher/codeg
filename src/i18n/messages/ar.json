@@ -2684,6 +2684,8 @@
     "sidebar": {
       "title": "المحادثات",
       "locateActiveConversation": "تحديد المحادثة النشطة",
+      "spaceTabsOnly": "علامات تبويب هذه المساحة فقط",
+      "noSpaceTabs": "لا توجد علامات تبويب مفتوحة هنا",
       "expandAllGroups": "توسيع كل المجموعات",
       "collapseAllGroups": "طي كل المجموعات",
       "newConversation": "محادثة جديدة",

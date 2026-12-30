@@ -8,6 +8,7 @@ const SHOW_COMPLETED_KEY = "workspace:sidebar-show-completed"
 const SHOW_ASSISTANT_KEY = "workspace:sidebar-show-assistant"
 const SHOW_WORKTREES_KEY = "workspace:sidebar-show-worktrees"
 const SHOW_RECENT_KEY = "workspace:sidebar-show-recent"
+const SPACE_TABS_ONLY_KEY = "workspace:sidebar-space-tabs-only"
 const RECENT_FILTER_KEY = "workspace:sidebar-recent-filter"
 const NAV_ITEMS_KEY = "workspace:sidebar-nav-items"
 const SORT_MODE_KEY = "workspace:sidebar-sort-mode"
@@ -463,6 +464,26 @@ export function saveShowRecent(value: boolean): void {
   if (typeof window === "undefined") return
   try {
     localStorage.setItem(SHOW_RECENT_KEY, String(value))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Whether the list shows only the sessions open as tabs in the current
+ *  space. Off unless switched on. */
+export function loadSpaceTabsOnly(): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    return localStorage.getItem(SPACE_TABS_ONLY_KEY) === "true"
+  } catch {
+    return false
+  }
+}
+
+export function saveSpaceTabsOnly(value: boolean): void {
+  if (typeof window === "undefined") return
+  try {
+    localStorage.setItem(SPACE_TABS_ONLY_KEY, String(value))
   } catch {
     /* ignore */
   }

@@ -2684,6 +2684,8 @@
     "sidebar": {
       "title": "会话",
       "locateActiveConversation": "定位当前会话",
+      "spaceTabsOnly": "仅显示此空间的标签页",
+      "noSpaceTabs": "此处没有打开的标签页",
       "expandAllGroups": "展开全部分组",
       "collapseAllGroups": "折叠全部分组",
       "newConversation": "新建会话",

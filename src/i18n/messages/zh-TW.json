@@ -2684,6 +2684,8 @@
     "sidebar": {
       "title": "會話",
       "locateActiveConversation": "定位目前會話",
+      "spaceTabsOnly": "僅顯示此空間的分頁",
+      "noSpaceTabs": "此處沒有開啟的分頁",
       "expandAllGroups": "展開全部分組",
       "collapseAllGroups": "折疊全部分組",
       "newConversation": "新增會話",

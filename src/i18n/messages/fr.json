@@ -2684,6 +2684,8 @@
     "sidebar": {
       "title": "Discussions",
       "locateActiveConversation": "Localiser la conversation active",
+      "spaceTabsOnly": "Seulement les onglets de cet espace",
+      "noSpaceTabs": "Aucun onglet ouvert ici",
       "expandAllGroups": "Développer tous les groupes",
       "collapseAllGroups": "Réduire tous les groupes",
       "newConversation": "Nouvelle conversation",

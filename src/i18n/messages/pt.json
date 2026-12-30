@@ -2684,6 +2684,8 @@
     "sidebar": {
       "title": "Conversas",
       "locateActiveConversation": "Localizar conversa ativa",
+      "spaceTabsOnly": "Somente as abas deste espaço",
+      "noSpaceTabs": "Nenhuma aba aberta aqui",
       "expandAllGroups": "Expandir todos os grupos",
       "collapseAllGroups": "Recolher todos os grupos",
       "newConversation": "Nova conversa",

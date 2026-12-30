@@ -154,6 +154,7 @@ import {
   pointerYToTargetIndex,
   RECENT_PAGE_SIZE,
   reuseSelected,
+  delegationRootId,
   reuseSet,
   selectArchivedChatsWithReuse,
   selectChatConversationsWithReuse,
@@ -1122,21 +1123,31 @@ export interface SidebarConversationListProps {
    *  `matchesTagFilter`). Must be referentially stable — it feeds the bucket
    *  memos. Defaults to no filter. */
   tagFilter?: TagFilter
+  /** List only the sessions open as tabs in this window, which are its current
+   *  space's — and all of them: completed ones, the assistants' and those past
+   *  the per-folder limit too, whatever the options above say. Defaults to
+   *  off. */
+  openTabsOnly?: boolean
 }
 
 export function SidebarConversationList({
   ref,
-  showCompleted = true,
-  showAssistant = true,
+  showCompleted: showCompletedOption = true,
+  showAssistant: showAssistantOption = true,
   sortMode = "updated",
   sectionOrder = DEFAULT_SECTION_ORDER,
   showWorktrees = false,
   showRecent = false,
-  folderSessionLimit = null,
+  folderSessionLimit: folderSessionLimitOption = null,
   tagFilter = EMPTY_TAG_FILTER,
+  openTabsOnly = false,
 }: SidebarConversationListProps & {
   ref?: Ref<SidebarConversationListHandle>
 }) {
+  // A tab that is open is never left out for these reasons.
+  const showCompleted = showCompletedOption || openTabsOnly
+  const showAssistant = showAssistantOption || openTabsOnly
+  const folderSessionLimit = openTabsOnly ? null : folderSessionLimitOption
   const t = useTranslations("Folder.sidebar")
   const tCommon = useTranslations("Folder.common")
   const tTags = useTranslations("ConversationTags")
@@ -1677,13 +1688,43 @@ export function SidebarConversationList({
   // running badge answers "is work under way in there", filter or not. With no
   // filter this is `conversations` itself, so nothing downstream changes.
   const tagFilterActive = isTagFilterActive(tagFilter)
+  // The sessions open as tabs here, for `openTabsOnly`: each tab's own, and for
+  // a sub-session or a sub-agent's view the session it hangs under, whose row
+  // leads to it. Reused by content, like `openTabKeys`.
+  const openTabIdsRef = useRef<ReadonlySet<number>>(new Set<number>())
+  /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
+  const openTabIds = useMemo(() => {
+    const next = new Set<number>()
+    if (openTabsOnly) {
+      for (const tab of tabs) {
+        const id = tab.conversationId ?? tab.subagent?.parentConversationId
+        if (id == null) continue
+        next.add(id)
+        next.add(delegationRootId(id, childrenByParent))
+      }
+    }
+    const reused = reuseSet(openTabIdsRef.current, next)
+    openTabIdsRef.current = reused
+    return reused
+  }, [openTabsOnly, tabs, childrenByParent])
+  /* eslint-enable react-hooks/refs */
   const shownConversations = useMemo(
     () =>
-      tagFilterActive
-        ? conversations.filter((c) => matchesTagFilter(c, tagFilter))
+      tagFilterActive || openTabsOnly
+        ? conversations.filter(
+            (c) =>
+              (!openTabsOnly || openTabIds.has(c.id)) &&
+              (!tagFilterActive || matchesTagFilter(c, tagFilter))
+          )
         : conversations,
-    [conversations, tagFilter, tagFilterActive]
+    [conversations, tagFilter, tagFilterActive, openTabsOnly, openTabIds]
   )
+  // What an empty section says while the list is narrowed.
+  const noMatchesHint = tagFilterActive
+    ? tTags("filter.noMatches")
+    : openTabsOnly
+      ? t("noSpaceTabs")
+      : null
 
   // What every section lists: without the assistants' conversations unless
   // they are asked for — pinned ones included.
@@ -2141,7 +2182,7 @@ export function SidebarConversationList({
         alwaysVisibleIds,
         archivedLayout,
         archivedExpanded,
-        hideEmptyFolders: tagFilterActive,
+        hideEmptyFolders: tagFilterActive || openTabsOnly,
         assistants: { expanded: assistantsExpanded, count: assistantsCount },
         recentGroupingMode,
         currentTime: recentDayStart,
@@ -2182,6 +2223,7 @@ export function SidebarConversationList({
       archivedLayout,
       archivedExpanded,
       tagFilterActive,
+      openTabsOnly,
       archivedByFolder,
       archivedChats,
       archivedRecent,
@@ -4233,7 +4275,7 @@ export function SidebarConversationList({
       // section header's text inset (px-[0.5rem]) rather than the folder rail.
       return (
         <div className="px-[0.5rem] py-[0.375rem] text-[0.75rem] text-muted-foreground/70">
-          {tagFilterActive ? tTags("filter.noMatches") : t("noChats")}
+          {noMatchesHint ?? t("noChats")}
         </div>
       )
     }
@@ -4241,10 +4283,10 @@ export function SidebarConversationList({
       // Empty "Folders" section hint — mirrors chats-empty (folderless, no rail,
       // aligned with the section header's text inset). The header's own hover
       // actions (Open Folder / Clone / Import) are how you add the first folder.
-      // Under a tag filter it means no folder has a match, which says so.
+      // While the list is narrowed it means no folder has a match, which says so.
       return (
         <div className="px-[0.5rem] py-[0.375rem] text-[0.75rem] text-muted-foreground/70">
-          {tagFilterActive ? tTags("filter.noMatches") : t("noFolders")}
+          {noMatchesHint ?? t("noFolders")}
         </div>
       )
     }
@@ -4256,15 +4298,14 @@ export function SidebarConversationList({
       // filter so the user knows what to undo.
       return (
         <div className="px-[0.5rem] py-[0.375rem] text-[0.75rem] text-muted-foreground/70">
-          {tagFilterActive
-            ? tTags("filter.noMatches")
-            : recentFilter === "chats"
+          {noMatchesHint ??
+            (recentFilter === "chats"
               ? t("noRecentChats")
               : recentFilter === "folders"
                 ? t("noRecentFolders")
                 : recentFilter === "cli"
                   ? t("noRecentCli")
-                  : t("noRecent")}
+                  : t("noRecent"))}
         </div>
       )
     }

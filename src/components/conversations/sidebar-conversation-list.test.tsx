@@ -74,6 +74,7 @@ const store = vi.hoisted(() => ({
     folderId: number
     title: string
     isPinned: boolean
+    subagent?: { parentConversationId: number; toolCallId: string }
   }>,
 }))
 
@@ -2671,6 +2672,94 @@ describe("SidebarConversationList — tag filter", () => {
     })
     expect(probes.card).toBe(1)
     expect(probes.folder).toBe(0)
+  })
+})
+
+describe("SidebarConversationList — only the open tabs", () => {
+  const harness: { set: (on: boolean) => void } = { set: () => {} }
+  function Harness() {
+    const [on, setOn] = useState(true)
+    useEffect(() => {
+      harness.set = setOn
+    }, [])
+    return (
+      <SidebarConversationList
+        showCompleted={false}
+        showAssistant={false}
+        folderSessionLimit={1}
+        sortMode="created"
+        openTabsOnly={on}
+      />
+    )
+  }
+  const ui = () => (
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <Harness />
+    </NextIntlClientProvider>
+  )
+  const tab = (id: number) => ({
+    id: `t-${id}`,
+    conversationId: id,
+    agentType: "codex",
+    folderId: 1,
+    title: `Session ${id}`,
+    isPinned: true,
+  })
+  const shownIds = (container: HTMLElement) =>
+    [...container.querySelectorAll("[data-conversation-id]")]
+      .map((el) => Number(el.getAttribute("data-conversation-id")))
+      .sort()
+
+  beforeEach(() => {
+    store.activeTabId = null
+    const folders = [folder(1, "Folder 1"), folder(2, "Folder 2")]
+    useAppWorkspaceStore.setState({
+      folders,
+      allFolders: folders,
+      conversations: [
+        conv(11, 1),
+        conv(12, 1),
+        conv(13, 1, { status: "completed" }),
+        conv(14, 1, { source: "personal_agent" }),
+        conv(21, 2),
+        conv(31, 9, { kind: "chat" }),
+      ],
+    })
+  })
+
+  it("lists every open tab, past the folder limit and the other options", () => {
+    store.tabSpec = [tab(12), tab(13), tab(14)]
+    const { container, getByText } = render(ui())
+    expect(shownIds(container)).toEqual([12, 13, 14])
+    expect(container.querySelector('[data-folder-id="2"]')).toBeNull()
+    expect(getByText("No open tabs here")).toBeTruthy()
+  })
+
+  it("keeps the session a sub-agent's tab belongs to", () => {
+    store.tabSpec = [
+      {
+        ...tab(1),
+        id: "sub-21-x",
+        conversationId: null,
+        subagent: { parentConversationId: 21, toolCallId: "x" },
+      },
+      // A draft has no row.
+      { ...tab(2), id: "draft", conversationId: null },
+    ]
+    const { container } = render(ui())
+    expect(shownIds(container)).toEqual([21])
+  })
+
+  it("goes back to the whole list, with its options, when switched off", () => {
+    store.tabSpec = [tab(12)]
+    const { container } = render(ui())
+    expect(shownIds(container)).toEqual([12])
+    act(() => harness.set(false))
+    const ids = shownIds(container)
+    expect(ids).toContain(21)
+    expect(ids).toContain(31)
+    expect(ids).not.toContain(13)
+    expect(ids).not.toContain(14)
   })
 })
 

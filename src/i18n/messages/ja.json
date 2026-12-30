@@ -2684,6 +2684,8 @@
     "sidebar": {
       "title": "会話",
       "locateActiveConversation": "アクティブな会話を表示",
+      "spaceTabsOnly": "このスペースのタブのみ表示",
+      "noSpaceTabs": "開いているタブはありません",
       "expandAllGroups": "すべてのグループを展開",
       "collapseAllGroups": "すべてのグループを折りたたむ",
       "newConversation": "新しい会話",

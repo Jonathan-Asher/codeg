@@ -30,6 +30,7 @@ import {
   useFolderTabsStore,
 } from "@/stores/folder-tabs-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
+import { resetSpacesStore, useSpacesStore } from "@/stores/spaces-store"
 
 // Stable spies + mutable active-folder, referenced from the hoisted mock
 // factories below (vi.mock is hoisted above imports).
@@ -53,6 +54,7 @@ const spies = vi.hoisted(() => ({
     folderSessionLimit?: number | null
     sectionOrder?: readonly string[]
     tagFilter?: TagFilter
+    openTabsOnly?: boolean
   } | null,
 }))
 const mockState = vi.hoisted(() => ({
@@ -86,6 +88,7 @@ vi.mock("@/components/conversations/sidebar-conversation-list", async () => {
       folderSessionLimit?: number | null
       sectionOrder?: readonly string[]
       tagFilter?: TagFilter
+      openTabsOnly?: boolean
     }) => {
       spies.listProps = props
       useImperativeHandle(ref, () => ({
@@ -842,6 +845,47 @@ describe("Sidebar — Expand / collapse all groups", () => {
     expect(
       screen.getByRole("button", { name: "Collapse All Groups" })
     ).toBeTruthy()
+  })
+})
+
+describe("Sidebar — only this space's tabs", () => {
+  const KEY = "workspace:sidebar-space-tabs-only"
+  const NAME = "Only this space's tabs"
+
+  beforeEach(() => {
+    localStorage.clear()
+    resetSpacesStore()
+    useSpacesStore.setState({ supported: true, spaces: [] })
+  })
+
+  it("is off by default and switched from the top row, both ways", () => {
+    renderSidebar()
+    const button = screen.getByRole("button", { name: NAME })
+    expect(button.getAttribute("aria-pressed")).toBe("false")
+    expect(spies.listProps?.openTabsOnly).toBe(false)
+
+    fireEvent.click(button)
+    expect(button.getAttribute("aria-pressed")).toBe("true")
+    expect(spies.listProps?.openTabsOnly).toBe(true)
+    expect(localStorage.getItem(KEY)).toBe("true")
+
+    fireEvent.click(button)
+    expect(spies.listProps?.openTabsOnly).toBe(false)
+    expect(localStorage.getItem(KEY)).toBe("false")
+  })
+
+  it("remembers the choice", () => {
+    localStorage.setItem(KEY, "true")
+    renderSidebar()
+    expect(spies.listProps?.openTabsOnly).toBe(true)
+  })
+
+  it("does nothing on a server without spaces, whatever was stored", () => {
+    localStorage.setItem(KEY, "true")
+    useSpacesStore.setState({ supported: false })
+    renderSidebar()
+    expect(screen.queryByRole("button", { name: NAME })).toBeNull()
+    expect(spies.listProps?.openTabsOnly).toBe(false)
   })
 })
 

@@ -142,8 +142,10 @@ export function PendingItemsIndicator({ className }: { className?: string }) {
           aria-label={label}
         >
           <BellRing aria-hidden="true" className="h-3.5 w-3.5" />
-          <span className="hidden @[17rem]/sidebar:inline">{label}</span>
-          <span className="tabular-nums @[17rem]/sidebar:hidden">{count}</span>
+          {/* In words only where the header has room for them next to the
+              traffic lights and its four buttons. */}
+          <span className="hidden @[27rem]/sidebar:inline">{label}</span>
+          <span className="tabular-nums @[27rem]/sidebar:hidden">{count}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 gap-2 p-2">

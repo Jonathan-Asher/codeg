@@ -11,6 +11,7 @@ import {
 import {
   DraftingCompass,
   Crosshair,
+  Layers,
   Eye,
   FolderSync,
   ListChevronsDownUp,
@@ -70,7 +71,9 @@ import {
   isNavItemVisible,
   loadFolderSessionLimit,
   loadNavItemVisibility,
+  loadSpaceTabsOnly,
   loadTagFilter,
+  saveSpaceTabsOnly,
   saveTagFilter,
   loadShowAssistant,
   loadShowCompleted,
@@ -228,6 +231,9 @@ export function Sidebar() {
   // A two-finger sideways swipe over the sidebar steps through the spaces.
   const asideRef = useRef<HTMLElement>(null)
   const spacesSupported = useSpacesStore((s) => s.supported === true)
+  // Known to have none (an older server), as opposed to not known yet: a stored
+  // "only this space's tabs" applies from the first paint.
+  const noSpaces = useSpacesStore((s) => s.supported === false)
   useSpaceSwipe(asideRef, spacesSupported && !isMobile && isOpen)
   // On desktop the header's top-left is owned by the fixed window-chrome overlay
   // (sidebar toggle + remote); reserve exactly its width so the view controls
@@ -244,6 +250,7 @@ export function Sidebar() {
   const [showAssistant, setShowAssistant] = useState(false)
   const [showWorktrees, setShowWorktrees] = useState(true)
   const [showRecent, setShowRecent] = useState(true)
+  const [spaceTabsOnly, setSpaceTabsOnly] = useState(false)
   // Empty = every nav row shown, which is also the hydrated default — so the
   // pre-hydration render matches for a user who never hid one.
   const [navItems, setNavItems] = useState<SidebarNavItemVisibility>({})
@@ -295,6 +302,7 @@ export function Sidebar() {
     setShowAssistant(loadShowAssistant())
     setShowWorktrees(loadShowWorktrees())
     setShowRecent(loadShowRecent())
+    setSpaceTabsOnly(loadSpaceTabsOnly())
     setNavItems(loadNavItemVisibility())
     setSortMode(loadSortMode())
     setFolderSessionLimit(loadFolderSessionLimit())
@@ -327,6 +335,13 @@ export function Sidebar() {
   const handleSetShowRecent = useCallback((value: boolean) => {
     setShowRecent(value)
     saveShowRecent(value)
+  }, [])
+
+  const handleToggleSpaceTabsOnly = useCallback(() => {
+    setSpaceTabsOnly((prev) => {
+      saveSpaceTabsOnly(!prev)
+      return !prev
+    })
   }, [])
 
   const handleSetNavItem = useCallback(
@@ -410,7 +425,7 @@ export function Sidebar() {
     >
       <div
         className={cn(
-          "flex h-10 shrink-0 items-center gap-2 pr-2",
+          "flex h-10 shrink-0 items-center gap-1 pr-2",
           // Desktop: the fixed left window-chrome overlay (reserved below) owns
           // the top-left, so drop the header's own left padding. Off-image the
           // divider is border-border/50, matching the conversation / file detail
@@ -446,10 +461,31 @@ export function Sidebar() {
         <div className="flex items-center gap-0.5">
           {/* "Waiting for you (N)": what any session waits on me for. */}
           <PendingItemsIndicator />
+          {/* Only the sessions open as tabs in this window's space. A button
+              here, not a row of the view options: it is switched back and forth
+              while working, and lit while on, so a short list explains
+              itself. */}
+          {spacesSupported && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn(
+                "h-6 w-6 shrink-0 text-muted-foreground",
+                spaceTabsOnly &&
+                  "bg-primary/15 text-primary hover:bg-primary/20 hover:text-primary dark:hover:bg-primary/25"
+              )}
+              onClick={handleToggleSpaceTabsOnly}
+              aria-pressed={spaceTabsOnly}
+              title={t("spaceTabsOnly")}
+              aria-label={t("spaceTabsOnly")}
+            >
+              <Layers aria-hidden="true" className="h-3.5 w-3.5" />
+            </Button>
+          )}
           {/* Locate the active conversation in the list below (moved here from
-              the conversation detail header). Always shown, leading the header
-              cluster. The sidebar is unmounted while collapsed, so `listRef` is
-              live whenever this button is visible. */}
+              the conversation detail header). Always shown. The sidebar is
+              unmounted while collapsed, so `listRef` is live whenever this
+              button is visible. */}
           <Button
             variant="ghost"
             size="icon"
@@ -816,6 +852,7 @@ export function Sidebar() {
           sortMode={sortMode}
           sectionOrder={sectionOrder}
           tagFilter={tagFilter}
+          openTabsOnly={spaceTabsOnly && !noSpaces}
         />
       </div>
       <SpaceBar />
