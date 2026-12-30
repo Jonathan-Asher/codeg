@@ -856,7 +856,7 @@ async fn a_client_that_catches_up_gets_what_it_missed_and_no_more() {
 
     // More than is kept: the snapshot after all. Never had one: that too.
     let long = "x".repeat(4000);
-    stream_words(&state, "conn", (0..200).map(|_| said(&long))).await;
+    stream_words(&state, "conn", (0..300).map(|_| said(&long))).await;
     for cursor in [head, 0, u64::MAX] {
         let (frame, _) = attach_since(&server, Some(cursor), true).await;
         assert_eq!(frame["type"], "snapshot", "from {cursor}");

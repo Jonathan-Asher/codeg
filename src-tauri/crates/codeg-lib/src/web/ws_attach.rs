@@ -257,9 +257,19 @@ pub async fn handle_attach(
             snapshot_msg()
         }
         Some(cursor) => match s.recent_events_after(cursor) {
-            Some(events) if catch_up && !events.is_empty() && fits_a_catch_up(&events) => {
+            Some(events) if catch_up && !events.is_empty() => {
                 let high_water_seq = events.last().expect("non-empty checked above").seq;
-                replay_msg(join_text(events), high_water_seq)
+                // Joined first: a reply is thousands of events and a few
+                // kilobytes of text.
+                let events = join_text(events);
+                if fits_a_catch_up(&events) {
+                    replay_msg(events, high_water_seq)
+                } else {
+                    metrics
+                        .snapshot_fallback_count
+                        .fetch_add(1, Ordering::Relaxed);
+                    snapshot_msg()
+                }
             }
             Some(events) if events.len() <= REPLAY_BATCH_THRESHOLD && !events.is_empty() => {
                 let high_water_seq = events.last().expect("non-empty checked above").seq;

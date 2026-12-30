@@ -3036,7 +3036,14 @@ async fn run_ws_connection<R, RFut, F, Fut>(
                 if last_dial.is_some() {
                     match refresh_target(target.clone()).await {
                         Some(current) => target = current,
-                        None => break,
+                        None => {
+                            // Deleted: there will be no other, so the windows
+                            // are told that the last one is gone.
+                            if told_ready {
+                                emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
+                            }
+                            break;
+                        }
                     }
                 }
                 let now = Instant::now();
@@ -5276,15 +5283,11 @@ mod tests {
             WS_READY_CHANNEL
         );
         close_old.send(()).unwrap();
-        assert_eq!(
-            next_test_frame(&mut client.frames).await["channel"],
-            WS_DISCONNECTED_CHANNEL
-        );
         // The old address now refuses, so only the edited one can say ready.
-        assert_eq!(
-            next_test_frame(&mut client.frames).await["channel"],
-            WS_READY_CHANNEL
-        );
+        // It does so before the windows are told of the drop.
+        let switched = next_test_frame(&mut client.frames).await;
+        assert_eq!(switched["channel"], WS_READY_CHANNEL);
+        assert_eq!(switched["payload"]["switched"], true);
 
         *stored.lock().unwrap() = None;
         close_new.send(()).unwrap();

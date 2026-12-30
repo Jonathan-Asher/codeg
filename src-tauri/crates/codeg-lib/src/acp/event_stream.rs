@@ -17,19 +17,19 @@ const BROADCAST_CAPACITY: usize = 4096;
 /// get those rather than the whole turn again. Oversized images push past this
 /// bound and force a snapshot fallback on the next attach (see
 /// `RecentEventsBuffer::push`).
-pub const RECENT_BUFFER_MAX_BYTES: usize = 512 * 1024;
+pub const RECENT_BUFFER_MAX_BYTES: usize = 1024 * 1024;
 
 /// Hard cap on event count regardless of byte total. Defends against a
 /// pathological flood of tiny events filling the buffer past the byte limit
 /// (each event has a small overhead — connection_id, seq — that doesn't
 /// contribute meaningfully to byte_total but does to memory).
-pub const RECENT_BUFFER_MAX_COUNT: usize = 4096;
+pub const RECENT_BUFFER_MAX_COUNT: usize = 3000;
 
 /// Single-event size threshold above which we refuse to store the event.
 /// Stored events would be replayed on reconnect; an oversized event blows
 /// past WS frame budgets. The next attach for such a connection will fall
 /// through to a snapshot, which is the right thing for large state.
-const RECENT_EVENT_MAX_BYTES: usize = 128 * 1024;
+const RECENT_EVENT_MAX_BYTES: usize = 64 * 1024;
 
 /// Per-connection event broadcaster + recent-events ring buffer.
 ///
