@@ -4049,6 +4049,26 @@ impl ConnectionManager {
             None
         };
 
+        // What other sessions left for this conversation rides along (see
+        // `crate::session_notes`): after the preview and the title above, which
+        // are the user's words, and before the broadcast below, so every client
+        // shows what the agent was given.
+        let notes = match conversation_id_for_status {
+            Some(cid)
+                if delegation.is_none()
+                    && rewind.is_none()
+                    && crate::talk::carries_frame(&blocks) =>
+            {
+                crate::session_notes::waiting(&db.conn, cid).await
+            }
+            _ => None,
+        };
+        if let Some(notes) = &notes {
+            blocks.push(PromptInputBlock::Text {
+                text: notes.text.clone(),
+            });
+        }
+
         // Project the user's prompt blocks for the cross-client viewer
         // broadcast BEFORE `send_prompt_inner` consumes `blocks`, and hand the
         // payload to the connection loop (via `ConnectionCommand::Prompt`) so it
@@ -4132,6 +4152,9 @@ impl ConnectionManager {
             Ok(()) => {
                 if let (Some(note), Some(cid)) = (&move_note, conversation_id_for_status) {
                     crate::session_move::note_delivered(&db.conn, cid, note).await;
+                }
+                if let Some(notes) = &notes {
+                    crate::session_notes::delivered(&db.conn, notes).await;
                 }
                 // The prompt reached the agent: surface it to the chat-channel
                 // "user message" event feed. Notification-only — never gates the
@@ -11419,6 +11442,76 @@ mod tests {
             um.1.iter().any(|t| t == "hello viewers"),
             "user_message must carry the prompt text, got {um:?}"
         );
+    }
+
+    /// Notes other sessions left wait through a slash command and a refused
+    /// prompt, then go with the next message, once, for the agent and for every
+    /// client watching.
+    #[tokio::test]
+    async fn waiting_notes_go_with_the_next_message_once() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/notes").await;
+        let conversation =
+            test_helpers::seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        crate::session_notes::leave(&db.conn, conversation, "Beds watered.")
+            .await
+            .unwrap();
+        crate::session_notes::leave(&db.conn, conversation, "Roses pruned.")
+            .await
+            .unwrap();
+
+        // One connection per message: each starts a turn of its own.
+        let send = |conn_id: &'static str, text: &'static str, alive: bool| {
+            let db = &db;
+            async move {
+                let mgr = ConnectionManager::new();
+                let dir = Some(PathBuf::from("/tmp/notes"));
+                let mut rx =
+                    insert_live_connection(&mgr, conn_id, AgentType::ClaudeCode, dir).await;
+                if !alive {
+                    rx.close();
+                }
+                let sent = mgr
+                    .send_prompt_linked(
+                        db,
+                        conn_id,
+                        vec![PromptInputBlock::Text { text: text.into() }],
+                        Some(folder_id),
+                        Some(conversation),
+                        None,
+                    )
+                    .await;
+                assert_eq!(sent.is_ok(), alive, "{text}");
+                match rx.try_recv() {
+                    Ok(crate::acp::connection::ConnectionCommand::Prompt {
+                        blocks,
+                        user_message,
+                        ..
+                    }) => {
+                        let texts: Vec<String> = blocks
+                            .into_iter()
+                            .map(|block| match block {
+                                PromptInputBlock::Text { text } => text,
+                                other => panic!("{other:?}"),
+                            })
+                            .collect();
+                        let shown = user_message.expect("a root prompt is broadcast").1.len();
+                        assert_eq!(shown, texts.len(), "clients see what the agent gets");
+                        texts
+                    }
+                    _ => Vec::new(),
+                }
+            }
+        };
+
+        assert_eq!(send("c-1", "/compact", true).await, ["/compact"]);
+        assert!(send("c-2", "Lost on the way", false).await.is_empty());
+        assert_eq!(
+            send("c-3", "What next?", true).await,
+            ["What next?", "Beds watered.\n\nRoses pruned."]
+        );
+        assert_eq!(send("c-4", "And then?", true).await, ["And then?"]);
     }
 
     #[tokio::test]

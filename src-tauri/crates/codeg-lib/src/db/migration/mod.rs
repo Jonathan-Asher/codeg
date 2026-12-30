@@ -95,6 +95,7 @@ mod m20261206_000001_personal_agent_turn_step;
 mod m20261209_000001_personal_agent_history_mark;
 mod m20261211_000001_side_question_asked_by;
 mod m20261212_000001_conversation_archived;
+mod m20261231_000001_session_note;
 pub struct Migrator;
 
 #[async_trait::async_trait]
@@ -196,6 +197,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261209_000001_personal_agent_history_mark::Migration),
             Box::new(m20261211_000001_side_question_asked_by::Migration),
             Box::new(m20261212_000001_conversation_archived::Migration),
+            Box::new(m20261231_000001_session_note::Migration),
         ]
     }
 }

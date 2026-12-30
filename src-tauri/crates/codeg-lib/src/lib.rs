@@ -92,6 +92,7 @@ pub mod runtime_lock;
 pub mod session_model;
 /// Moving a session to another project, with its files.
 pub mod session_move;
+pub mod session_notes;
 /// Moving a session to another computer (another codeg server), with its
 /// history and, when missing there, its folder.
 pub mod session_transfer;

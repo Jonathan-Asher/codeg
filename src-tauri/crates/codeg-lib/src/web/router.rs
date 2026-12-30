@@ -2566,6 +2566,11 @@ pub fn build_router_with_srn(
             "/set_conversation_draft",
             post(handlers::conversation_drafts::set_conversation_draft),
         )
+        // ─── Notes between sessions ───
+        .route(
+            "/leave_session_note",
+            post(handlers::session_notes::leave_session_note),
+        )
         // ─── Prepared prompts (a conversation's Prompts tab) ───
         .route(
             "/list_prepared_prompts",

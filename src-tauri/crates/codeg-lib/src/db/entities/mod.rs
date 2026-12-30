@@ -52,6 +52,7 @@ pub mod prelude;
 pub mod push_device;
 pub mod quick_message;
 pub mod remote_workspace_connection;
+pub mod session_note;
 pub mod side_question;
 pub mod space;
 pub mod srn_web_login;
