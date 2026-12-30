@@ -117,6 +117,7 @@ pub mod update;
 pub mod web;
 /// Windowless mode: the desktop app running with no window (macOS).
 pub mod windowless;
+pub mod work_status;
 pub mod work_task;
 pub mod workspace_media;
 pub mod workspace_state;

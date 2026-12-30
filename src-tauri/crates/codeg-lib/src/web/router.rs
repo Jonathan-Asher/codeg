@@ -2566,6 +2566,15 @@ pub fn build_router_with_srn(
             "/set_conversation_draft",
             post(handlers::conversation_drafts::set_conversation_draft),
         )
+        // ─── What the phone's widget shows while nothing waits ───
+        .route(
+            "/get_work_status",
+            post(handlers::work_status::get_work_status),
+        )
+        .route(
+            "/set_work_status_source",
+            post(handlers::work_status::set_work_status_source),
+        )
         // ─── Notes between sessions ───
         .route(
             "/leave_session_note",
