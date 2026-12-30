@@ -1,9 +1,11 @@
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{ser::SerializeStruct, Serialize, Serializer};
 use tokio::sync::{broadcast, RwLock};
 
+use crate::acp::event_stream::json_value_size;
 use crate::acp::session_state::AttentionKind;
 use crate::acp::{AcpEvent, EventBusMetrics, EventEnvelope, InternalEventBus, SessionState};
 
@@ -15,19 +17,105 @@ use crate::acp::{AcpEvent, EventBusMetrics, EventEnvelope, InternalEventBus, Ses
 pub struct WebEvent {
     pub channel: String,
     pub payload: Arc<serde_json::Value>,
+    /// Its place in this server run's events (see [`WebEventBroadcaster`]).
+    pub seq: u64,
 }
 
 impl Serialize for WebEvent {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut state = serializer.serialize_struct("WebEvent", 2)?;
+        let mut state = serializer.serialize_struct("WebEvent", 3)?;
         state.serialize_field("channel", &self.channel)?;
         state.serialize_field("payload", self.payload.as_ref())?;
+        state.serialize_field("seq", &self.seq)?;
         state.end()
     }
 }
 
+/// How many of the latest events are kept for a client that comes back, and
+/// how many bytes of them. A window gets a few events a minute while nothing
+/// happens and some tens a second at worst, so this covers a dropped line, a
+/// lid closed for a while, and the restart of a client.
+const RECENT_WEB_EVENTS: usize = 2000;
+const RECENT_WEB_BYTES: usize = 1024 * 1024;
+/// An event larger than this is not kept, and nothing before it either: a
+/// client that missed it reloads.
+const RECENT_WEB_EVENT_BYTES: usize = 128 * 1024;
+
+/// Sends the events every window gets (lists, statuses, settings), numbers
+/// them, and keeps the latest.
+///
+/// A client that lost its connection used to reload everything those events
+/// keep current, some twenty requests, because it could not know what it had
+/// missed. With the number of the last event it saw it now gets exactly those
+/// ([`Self::subscribe_from`]).
 pub struct WebEventBroadcaster {
     sender: broadcast::Sender<WebEvent>,
+    /// Names this run of the server: numbers of another run mean nothing here.
+    instance: String,
+    recent: Mutex<RecentWebEvents>,
+}
+
+#[derive(Default)]
+struct RecentWebEvents {
+    /// The number of the last event sent; 0 before the first.
+    last_seq: u64,
+    /// The latest events, each with its size, without a gap up to `last_seq`.
+    events: VecDeque<(usize, WebEvent)>,
+    bytes: usize,
+}
+
+impl RecentWebEvents {
+    fn keep(&mut self, event: WebEvent) {
+        let size = event.channel.len() + json_value_size(&event.payload);
+        if size > RECENT_WEB_EVENT_BYTES {
+            self.events.clear();
+            self.bytes = 0;
+            return;
+        }
+        self.bytes += size;
+        self.events.push_back((size, event));
+        while self.events.len() > RECENT_WEB_EVENTS || self.bytes > RECENT_WEB_BYTES {
+            match self.events.pop_front() {
+                Some((size, _)) => self.bytes -= size,
+                None => break,
+            }
+        }
+    }
+
+    /// Every event after `seq`, or `None` when some of them are gone.
+    fn after(&self, seq: u64) -> Option<Vec<WebEvent>> {
+        if seq > self.last_seq {
+            return None;
+        }
+        // The events held are `last_seq - len + 1 ..= last_seq`.
+        let missed = usize::try_from(self.last_seq - seq).ok()?;
+        let skip = self.events.len().checked_sub(missed)?;
+        Some(
+            self.events
+                .iter()
+                .skip(skip)
+                .map(|(_, e)| e.clone())
+                .collect(),
+        )
+    }
+}
+
+/// Where a client's view of the global events stands: which server run, and
+/// the last event it got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventCursor {
+    pub instance: String,
+    pub seq: u64,
+}
+
+/// A subscription to the global events, and how it starts.
+pub struct WebEventSubscription {
+    pub receiver: broadcast::Receiver<WebEvent>,
+    /// The server run and its last event: `receiver` brings what follows.
+    pub cursor: EventCursor,
+    /// What was sent since the cursor asked for, oldest first, to deliver
+    /// before `receiver`. `None`: that is not known, the client reloads.
+    pub missed: Option<Vec<WebEvent>>,
 }
 
 impl Default for WebEventBroadcaster {
@@ -39,31 +127,55 @@ impl Default for WebEventBroadcaster {
 impl WebEventBroadcaster {
     pub fn new() -> Self {
         let (sender, _) = broadcast::channel(4096);
-        Self { sender }
+        Self {
+            sender,
+            instance: uuid::Uuid::new_v4().simple().to_string(),
+            recent: Mutex::new(RecentWebEvents::default()),
+        }
+    }
+
+    /// Number an event, keep it, and hand it to every subscriber. All under
+    /// one lock, so numbers arrive in order and a subscription starts exactly
+    /// where the kept ones end.
+    fn publish(&self, channel: &str, payload: Arc<serde_json::Value>) {
+        let mut recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        recent.last_seq += 1;
+        let event = WebEvent {
+            channel: channel.to_string(),
+            payload,
+            seq: recent.last_seq,
+        };
+        recent.keep(event.clone());
+        // Fails only without subscribers.
+        let _ = self.sender.send(event);
+    }
+
+    /// Subscribe, with what was sent since `cursor` when that is still known.
+    pub fn subscribe_from(&self, cursor: Option<&EventCursor>) -> WebEventSubscription {
+        let recent = self.recent.lock().unwrap_or_else(|e| e.into_inner());
+        WebEventSubscription {
+            receiver: self.sender.subscribe(),
+            missed: cursor
+                .filter(|cursor| cursor.instance == self.instance)
+                .and_then(|cursor| recent.after(cursor.seq)),
+            cursor: EventCursor {
+                instance: self.instance.clone(),
+                seq: recent.last_seq,
+            },
+        }
     }
 
     /// Serialize `payload` once and broadcast. Returns the serialized
     /// `Value` so Tauri callers can reuse it without serializing twice.
     pub fn send(&self, channel: &str, payload: &impl Serialize) -> Option<Arc<serde_json::Value>> {
         let value = Arc::new(serde_json::to_value(payload).ok()?);
-        if self.sender.receiver_count() > 0 {
-            let _ = self.sender.send(WebEvent {
-                channel: channel.to_string(),
-                payload: value.clone(),
-            });
-        }
+        self.publish(channel, value.clone());
         Some(value)
     }
 
     /// Broadcast a pre-serialized `Value` without re-serialization.
     pub fn send_value(&self, channel: &str, payload: Arc<serde_json::Value>) {
-        if self.sender.receiver_count() == 0 {
-            return;
-        }
-        let _ = self.sender.send(WebEvent {
-            channel: channel.to_string(),
-            payload,
-        });
+        self.publish(channel, payload);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<WebEvent> {
@@ -776,14 +888,7 @@ pub async fn emit_with_state_built<F>(
 where
     F: FnOnce(&mut SessionState) -> Option<AcpEvent>,
 {
-    let (
-        envelope_arc,
-        stream,
-        evicted,
-        attention_change,
-        background_changes,
-        turn_file_jobs,
-    ) = {
+    let (envelope_arc, stream, evicted, attention_change, background_changes, turn_file_jobs) = {
         let mut s = state.write().await;
         let Some(payload) = build(&mut s) else {
             return false;
@@ -1123,7 +1228,12 @@ mod tests {
 
         // A background shell starts: one announcement with the task.
         let shell = BackgroundTaskBrief::new("bm227ltpx", "shell", "Wait for runs");
-        emit_with_state(&state, &emitter, background_event(vec![shell.clone()], false)).await;
+        emit_with_state(
+            &state,
+            &emitter,
+            background_event(vec![shell.clone()], false),
+        )
+        .await;
         let sent = drain(&mut rx, CONVERSATION_BACKGROUND_EVENT);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["id"], 144);
@@ -1133,11 +1243,21 @@ mod tests {
 
         // The same state again (a watcher tick with overlay turns only) says
         // nothing new.
-        emit_with_state(&state, &emitter, background_event(vec![shell.clone()], false)).await;
+        emit_with_state(
+            &state,
+            &emitter,
+            background_event(vec![shell.clone()], false),
+        )
+        .await;
         assert!(drain(&mut rx, CONVERSATION_BACKGROUND_EVENT).is_empty());
 
         // The agent wakes up out of turn, then finishes.
-        emit_with_state(&state, &emitter, background_event(vec![shell.clone()], true)).await;
+        emit_with_state(
+            &state,
+            &emitter,
+            background_event(vec![shell.clone()], true),
+        )
+        .await;
         let sent = drain(&mut rx, CONVERSATION_BACKGROUND_EVENT);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["background"]["out_of_turn"], true);
@@ -1157,7 +1277,10 @@ mod tests {
         )
         .await;
         let sent = drain(&mut rx, CONVERSATION_BACKGROUND_EVENT);
-        assert_eq!(sent, vec![serde_json::json!({"id": 144, "background": null})]);
+        assert_eq!(
+            sent,
+            vec![serde_json::json!({"id": 144, "background": null})]
+        );
     }
 
     #[tokio::test]
@@ -1361,7 +1484,11 @@ mod tests {
         assert_eq!(p["kind"], "deleted");
         assert_eq!(p["id"], 3);
 
-        emit_event(&emitter, FOLDER_GROUP_CHANGED_EVENT, FolderGroupChange::Layout);
+        emit_event(
+            &emitter,
+            FOLDER_GROUP_CHANGED_EVENT,
+            FolderGroupChange::Layout,
+        );
         let evt = rx.try_recv().expect("layout nudge should broadcast");
         let p = &*evt.payload;
         assert_eq!(p["kind"], "layout");
@@ -1413,7 +1540,9 @@ mod tests {
         assert_eq!(p["kind"], "upsert");
         assert_eq!(p["assistant"]["id"], 3);
         assert_eq!(p["assistant"]["revision"], 2);
-        assert!(p["assistant"].get("deleted_at").is_some_and(|v| v.is_null()));
+        assert!(p["assistant"]
+            .get("deleted_at")
+            .is_some_and(|v| v.is_null()));
 
         emit_event(
             &emitter,

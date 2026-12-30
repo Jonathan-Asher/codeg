@@ -714,11 +714,211 @@ fn content_delta_envelope_serializes_to_expected_shape() {
     let env = EventEnvelope {
         seq: 7,
         connection_id: "c".into(),
-        payload: AcpEvent::ContentDelta { text: "x".into(), parent_tool_use_id: None },
+        payload: AcpEvent::ContentDelta {
+            text: "x".into(),
+            parent_tool_use_id: None,
+        },
     };
     let v = serde_json::to_value(&env).unwrap();
     assert_eq!(v["seq"], 7);
     assert_eq!(v["connection_id"], "c");
     assert_eq!(v["type"], "content_delta");
     assert_eq!(v["text"], "x");
+}
+
+// ───────────────────────────────────────────────────────────────────────────
+// Catching up after a dropped connection.
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Say `text` in one session, a word per event, as a streaming reply does.
+async fn stream_words(state: &AppState, conn_id: &str, words: impl Iterator<Item = AcpEvent>) {
+    let session = state.connection_manager.get_state(conn_id).await.unwrap();
+    for event in words {
+        emit_with_state(&session, &state.emitter, event).await;
+    }
+}
+
+fn said(text: &str) -> AcpEvent {
+    AcpEvent::ContentDelta {
+        text: text.into(),
+        parent_tool_use_id: None,
+    }
+}
+
+/// Open a socket offering `extra` too; returns it with its `__ready__` payload.
+async fn open(server: &TestServer, extra: &str) -> (axum_test::TestWebSocket, Value) {
+    let mut ws = server
+        .get_websocket("/ws/events")
+        .add_header(
+            SEC_WEBSOCKET_PROTOCOL,
+            format!("{}{extra}", ws_auth_protocol(TEST_TOKEN)),
+        )
+        .await
+        .into_websocket()
+        .await;
+    let ready = next_json(&mut ws).await;
+    assert_eq!(ready["channel"], "__ready__");
+    let payload = ready["payload"].clone();
+    (ws, payload)
+}
+
+async fn attach_since(
+    server: &TestServer,
+    since_seq: Option<u64>,
+    catch_up: bool,
+) -> (Value, usize) {
+    let (mut ws, _) = open(server, "").await;
+    let mut message = json!({
+        "action": "attach",
+        "subscription_id": "sub",
+        "connection_id": "conn",
+        "since_seq": since_seq,
+    });
+    if catch_up {
+        message["catch_up"] = json!(true);
+    }
+    ws.send_json(&message).await;
+    let text = next_text(&mut ws).await;
+    (serde_json::from_str(&text).unwrap(), text.len())
+}
+
+/// A client that comes back gets what it missed, however little or much, and
+/// not the whole turn again.
+#[tokio::test]
+async fn a_client_that_catches_up_gets_what_it_missed_and_no_more() {
+    let (server, state, _d, _s) = build_ws_server().await;
+    state
+        .connection_manager
+        .insert_test_connection("conn", AgentType::ClaudeCode, None, state.emitter.clone())
+        .await;
+    let words = |from: u64, to: u64| (from..to).map(|n| said(&format!("word{n} ")));
+    stream_words(&state, "conn", words(0, 3000)).await;
+    let (whole, whole_bytes) = attach_since(&server, None, true).await;
+    assert_eq!(whole["type"], "snapshot");
+    let head = whole["event_seq"].as_u64().unwrap();
+
+    // Nothing missed. A client that does not ask to catch up still gets the
+    // snapshot it relies on.
+    let (nothing, bytes) = attach_since(&server, Some(head), true).await;
+    assert_eq!(nothing["type"], "replay");
+    assert_eq!(nothing["events"], json!([]));
+    assert_eq!(nothing["high_water_seq"], head);
+    assert!(bytes < 200, "{bytes} bytes, the snapshot has {whole_bytes}");
+    let (old, _) = attach_since(&server, Some(head), false).await;
+    assert_eq!(old["type"], "snapshot");
+
+    // Two thousand events: the text in one piece, in order, with what is
+    // between it, and with the numbers a later attach goes by.
+    stream_words(&state, "conn", words(3000, 4000)).await;
+    stream_words(
+        &state,
+        "conn",
+        [
+            AcpEvent::Thinking {
+                text: "let me ".into(),
+                parent_tool_use_id: None,
+            },
+            AcpEvent::Thinking {
+                text: "see".into(),
+                parent_tool_use_id: None,
+            },
+            AcpEvent::ContentDelta {
+                text: "from a helper".into(),
+                parent_tool_use_id: Some("task1".into()),
+            },
+        ]
+        .into_iter(),
+    )
+    .await;
+    stream_words(&state, "conn", words(4000, 5000)).await;
+    let (missed, _) = attach_since(&server, Some(head), true).await;
+    assert_eq!(missed["type"], "replay");
+    let events = missed["events"].as_array().unwrap();
+    let texts: Vec<&str> = events.iter().map(|e| e["text"].as_str().unwrap()).collect();
+    let run = |from: u64, to: u64| (from..to).map(|n| format!("word{n} ")).collect::<String>();
+    assert_eq!(
+        texts,
+        [
+            run(3000, 4000).as_str(),
+            "let me see",
+            "from a helper",
+            run(4000, 5000).as_str()
+        ]
+    );
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [head + 1000, head + 1002, head + 1003, head + 2003]);
+    assert_eq!(missed["high_water_seq"], head + 2003);
+    let (old, _) = attach_since(&server, Some(head), false).await;
+    assert_eq!(
+        old["type"], "snapshot",
+        "too many events for one that takes them singly"
+    );
+
+    // More than is kept: the snapshot after all. Never had one: that too.
+    let long = "x".repeat(4000);
+    stream_words(&state, "conn", (0..200).map(|_| said(&long))).await;
+    for cursor in [head, 0, u64::MAX] {
+        let (frame, _) = attach_since(&server, Some(cursor), true).await;
+        assert_eq!(frame["type"], "snapshot", "from {cursor}");
+    }
+}
+
+/// The global events (lists, statuses) sent while a client was away follow its
+/// `__ready__`, so it has nothing to reload.
+#[tokio::test]
+async fn a_client_that_comes_back_gets_the_global_events_it_missed() {
+    let (server, state, _d, _s) = build_ws_server().await;
+    let events = &state.event_broadcaster;
+    events.send("app://test", &json!({"n": 1}));
+    let (mut ws, ready) = open(&server, "").await;
+    assert_eq!(ready["resumed"], false);
+    assert_eq!(ready["seq"], 1);
+    let instance = ready["instance"].as_str().unwrap().to_owned();
+    events.send("app://test", &json!({"n": 2}));
+    let live = next_json(&mut ws).await;
+    assert_eq!(
+        (&live["seq"], &live["payload"]["n"]),
+        (&json!(2), &json!(2))
+    );
+    drop(ws);
+
+    // Away: nobody is subscribed, and they are kept all the same.
+    for n in 3..=40 {
+        events.send("app://test", &json!({ "n": n }));
+    }
+    let (mut ws, ready) = open(&server, &format!(", codeg-resume.{instance}.2")).await;
+    assert_eq!(ready["resumed"], true);
+    assert_eq!(ready["seq"], 40);
+    events.send("app://test", &json!({"n": 41}));
+    for n in 3..=41 {
+        let event = next_json(&mut ws).await;
+        assert_eq!(event["seq"], n);
+        assert_eq!(event["payload"]["n"], n);
+        assert_eq!(event["channel"], "app://test");
+    }
+
+    // Up to date: resumed, and nothing before what comes next.
+    let (mut ws, ready) = open(&server, &format!(", codeg-resume.{instance}.41")).await;
+    assert_eq!(ready["resumed"], true);
+    events.send("app://test", &json!({"n": 42}));
+    assert_eq!(next_json(&mut ws).await["seq"], 42);
+
+    // Another run of the server, a number it never gave, more than it keeps,
+    // or no number at all: the client reloads.
+    for offer in [
+        "codeg-resume.other.41".to_owned(),
+        format!("codeg-resume.{instance}.99"),
+    ] {
+        let (_ws, ready) = open(&server, &format!(", {offer}")).await;
+        assert_eq!(ready["resumed"], false, "{offer}");
+    }
+    let (_ws, ready) = open(&server, &format!(", codeg-resume.{instance}.x")).await;
+    assert_eq!(ready["resumed"], false);
+    events.send("app://test", &json!({ "big": "x".repeat(200_000) }));
+    events.send("app://test", &json!({"n": 44}));
+    let (_ws, ready) = open(&server, &format!(", codeg-resume.{instance}.42")).await;
+    assert_eq!(ready["resumed"], false);
+    let (mut ws, ready) = open(&server, &format!(", codeg-resume.{instance}.43")).await;
+    assert_eq!(ready["resumed"], true);
+    assert_eq!(next_json(&mut ws).await["payload"]["n"], 44);
 }

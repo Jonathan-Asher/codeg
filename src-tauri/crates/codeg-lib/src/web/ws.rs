@@ -10,6 +10,7 @@ use axum::{
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::event_bridge::{EventCursor, WebEventSubscription};
 use super::live_images;
 use super::shutdown::ShutdownSignal;
 use super::ws_attach::{self, ClientMsg, DetachReason, ServerMsg, OUTBOUND_CAPACITY};
@@ -53,6 +54,25 @@ fn apply_cleanup_signal(
 // Phase 4 will retire this channel.
 const WS_READY_CHANNEL: &str = "__ready__";
 
+/// Offered by a client that comes back: `codeg-resume.<instance>.<seq>`, the
+/// server run and the last global event it got, as the `__ready__` frame and
+/// the events after it named them. Its own `__ready__` then says whether what
+/// it missed follows (`resumed`) or is not known any more, in which case the
+/// client reloads.
+pub(crate) const RESUME_PROTOCOL_PREFIX: &str = "codeg-resume.";
+
+/// The cursor among these offered subprotocols.
+fn resume_cursor(protocols: Option<&str>) -> Option<EventCursor> {
+    let offer = protocols?
+        .split(',')
+        .find_map(|p| p.trim().strip_prefix(RESUME_PROTOCOL_PREFIX))?;
+    let (instance, seq) = offer.rsplit_once('.')?;
+    Some(EventCursor {
+        instance: instance.to_string(),
+        seq: seq.parse().ok()?,
+    })
+}
+
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
@@ -68,9 +88,18 @@ pub async fn ws_handler(
     let kind = ClientKind::from_ws_protocols(offered);
     let budget = FrameBudget::for_client(offered);
     let deflate = ws_frame_cap::takes_deflate(offered);
+    let resume = resume_cursor(offered);
     ws.protocols([super::auth::WS_EVENT_PROTOCOL])
         .on_upgrade(move |socket| {
-            handle_ws_connection(socket, state, shutdown_signal, kind, budget, deflate)
+            handle_ws_connection(
+                socket,
+                state,
+                shutdown_signal,
+                kind,
+                budget,
+                deflate,
+                resume,
+            )
         })
 }
 
@@ -130,6 +159,7 @@ async fn handle_ws_connection(
     kind: ClientKind,
     budget: FrameBudget,
     deflate: bool,
+    resume: Option<EventCursor>,
 ) {
     // Late handshake guard: if shutdown already fired before this task
     // even started, exit before subscribing to anything else.
@@ -144,7 +174,11 @@ async fn handle_ws_connection(
 
     // Legacy global firehose subscriber. Removed in Phase 4 once all
     // transports use the attach protocol.
-    let mut global_rx = state.event_broadcaster.subscribe();
+    let WebEventSubscription {
+        receiver: mut global_rx,
+        cursor,
+        missed,
+    } = state.event_broadcaster.subscribe_from(resume.as_ref());
 
     // Outbound channel funnels every server-→-client frame through one
     // sender so the WS write side has a single owner. Per-attach forwarder
@@ -183,7 +217,11 @@ async fn handle_ws_connection(
     // ignore this frame (channel name doesn't match any attach payload).
     let ready_payload = serde_json::json!({
         "channel": WS_READY_CHANNEL,
-        "payload": null,
+        "payload": {
+            "instance": cursor.instance,
+            "seq": cursor.seq,
+            "resumed": missed.is_some(),
+        },
     });
     match serde_json::to_string(&ready_payload) {
         Ok(text) => {
@@ -207,6 +245,16 @@ async fn handle_ws_connection(
     let mut lag_throttle = LagLogThrottle::new(LAG_LOG_WINDOW);
     // Same idea for frames cut to fit the frame cap.
     let mut cut_throttle = LeadingEdgeThrottle::new(LAG_LOG_WINDOW);
+
+    // What a client that came back has missed, before anything new.
+    for event in missed.into_iter().flatten() {
+        let Ok(frame) = ws_frame_cap::to_frame_text(&event, budget, live_images::store()) else {
+            continue;
+        };
+        if send_frame(&mut socket, frame.text, deflate).await.is_err() {
+            return;
+        }
+    }
 
     // Server-side heartbeat (see `ws_liveness`): a client that vanished
     // without closing is let go after two silent ping intervals instead of
@@ -417,6 +465,7 @@ async fn handle_client_msg(
             connection_id,
             since_seq,
             head_first,
+            catch_up,
         } => {
             // Re-attach with the same subscription_id replaces the prior
             // forwarder. Abort the old one first so its receiver drops
@@ -432,6 +481,7 @@ async fn handle_client_msg(
                 connection_id,
                 since_seq,
                 head_first,
+                catch_up,
             )
             .await
             {

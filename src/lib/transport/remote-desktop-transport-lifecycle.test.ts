@@ -566,6 +566,7 @@ describe("RemoteDesktopTransport attach stream", () => {
         subscription_id: sub.subscriptionId,
         connection_id: "agent-connection",
         head_first: true,
+        catch_up: true,
       },
     ])
 
@@ -696,6 +697,7 @@ describe("RemoteDesktopTransport attach stream", () => {
         connection_id: "agent-connection",
         since_seq: 8,
         head_first: true,
+        catch_up: true,
       },
       {
         action: "attach",
@@ -703,6 +705,7 @@ describe("RemoteDesktopTransport attach stream", () => {
         connection_id: "other-connection",
         since_seq: 20,
         head_first: true,
+        catch_up: true,
       },
     ])
     expect(vi.getTimerCount()).toBe(0)

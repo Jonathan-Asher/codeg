@@ -53,6 +53,7 @@ describe("WebEventStream snapshot_head", () => {
         connection_id: "conn-1",
         since_seq: undefined,
         head_first: true,
+        catch_up: true,
       },
     ])
 

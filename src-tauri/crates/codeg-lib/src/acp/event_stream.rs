@@ -11,23 +11,25 @@ use crate::acp::types::{AcpEvent, EventEnvelope, ToolCallImageInfo, UserMessageB
 /// `replay_lagged` cue and the client converts to a re-attach.
 const BROADCAST_CAPACITY: usize = 4096;
 
-/// Maximum byte total retained in the recent-events ring buffer. Sized so
-/// even an active streaming session with several tool-call updates fits
-/// comfortably; oversized images push past this bound and force a snapshot
-/// fallback on the next attach (see `RecentEventsBuffer::push`).
-pub const RECENT_BUFFER_MAX_BYTES: usize = 128 * 1024;
+/// Maximum byte total retained in the recent-events ring buffer. Sized for
+/// the gap of a dropped connection, not of a blink: a reply streams tens of
+/// events a second, and a client that lost its line for half a minute should
+/// get those rather than the whole turn again. Oversized images push past this
+/// bound and force a snapshot fallback on the next attach (see
+/// `RecentEventsBuffer::push`).
+pub const RECENT_BUFFER_MAX_BYTES: usize = 512 * 1024;
 
 /// Hard cap on event count regardless of byte total. Defends against a
 /// pathological flood of tiny events filling the buffer past the byte limit
 /// (each event has a small overhead — connection_id, seq — that doesn't
 /// contribute meaningfully to byte_total but does to memory).
-pub const RECENT_BUFFER_MAX_COUNT: usize = 128;
+pub const RECENT_BUFFER_MAX_COUNT: usize = 4096;
 
 /// Single-event size threshold above which we refuse to store the event.
 /// Stored events would be replayed on reconnect; an oversized event blows
 /// past WS frame budgets. The next attach for such a connection will fall
 /// through to a snapshot, which is the right thing for large state.
-const RECENT_EVENT_MAX_BYTES: usize = 64 * 1024;
+const RECENT_EVENT_MAX_BYTES: usize = 128 * 1024;
 
 /// Per-connection event broadcaster + recent-events ring buffer.
 ///
@@ -257,7 +259,7 @@ fn number_size(n: &serde_json::Number) -> usize {
 /// adds: brackets/braces, the `:` after each key, and the `,` BETWEEN elements.
 /// Computed without serializing and never undercounting, so it stays a safe
 /// proxy for the per-event size cap even for dense arrays/objects.
-pub(super) fn json_value_size(value: &serde_json::Value) -> usize {
+pub(crate) fn json_value_size(value: &serde_json::Value) -> usize {
     match value {
         serde_json::Value::Null => 4,
         serde_json::Value::Bool(b) => {
@@ -271,8 +273,7 @@ pub(super) fn json_value_size(value: &serde_json::Value) -> usize {
         serde_json::Value::String(s) => json_str_len(s),
         serde_json::Value::Array(items) => {
             // `[` + elements + `,` between them + `]`.
-            2 + items.len().saturating_sub(1)
-                + items.iter().map(json_value_size).sum::<usize>()
+            2 + items.len().saturating_sub(1) + items.iter().map(json_value_size).sum::<usize>()
         }
         serde_json::Value::Object(map) => {
             // `{` + `"key":value` pairs + `,` between them + `}`.
@@ -358,7 +359,7 @@ fn user_block_size(block: &UserMessageBlock) -> usize {
 /// replaced. Every other variant is small and infrequent, so it falls back to an
 /// exact serialized length — cheap here, faithful to the prior sizing, and
 /// needing no upkeep as variants are added.
-fn estimate_envelope_size(envelope: &EventEnvelope) -> usize {
+pub(crate) fn estimate_envelope_size(envelope: &EventEnvelope) -> usize {
     // Conservative fixed overhead: the envelope skeleton (`{"seq":N,...}`), the
     // `type` tag, and every structural variant's field KEYS/colons plus the
     // `null`s that its non-skipped `Option::None` fields serialize to. It must
@@ -630,7 +631,10 @@ mod tests {
         Arc::new(EventEnvelope {
             seq,
             connection_id: "c".into(),
-            payload: AcpEvent::ContentDelta { text: text.into(), parent_tool_use_id: None },
+            payload: AcpEvent::ContentDelta {
+                text: text.into(),
+                parent_tool_use_id: None,
+            },
         })
     }
 
@@ -843,7 +847,10 @@ mod tests {
             "escape-aware estimate {est} must trip the cap like serialized {serialized}"
         );
         // Never undercount the serialized envelope (the per-event cap invariant).
-        assert!(est >= serialized, "estimate {est} < serialized {serialized}");
+        assert!(
+            est >= serialized,
+            "estimate {est} < serialized {serialized}"
+        );
     }
 
     #[test]
@@ -870,7 +877,10 @@ mod tests {
             est > RECENT_EVENT_MAX_BYTES,
             "comma-aware estimate {est} must trip the cap like serialized {serialized}"
         );
-        assert!(est >= serialized, "estimate {est} < serialized {serialized}");
+        assert!(
+            est >= serialized,
+            "estimate {est} < serialized {serialized}"
+        );
     }
 
     #[test]
@@ -1288,7 +1298,10 @@ mod tests {
             },
         });
         let serialized = serde_json::to_vec(&*env).expect("serialize").len();
-        assert!(serialized > RECENT_EVENT_MAX_BYTES, "serialized {serialized}");
+        assert!(
+            serialized > RECENT_EVENT_MAX_BYTES,
+            "serialized {serialized}"
+        );
         assert!(
             estimate_envelope_size(&env) > RECENT_EVENT_MAX_BYTES,
             "estimate must trip the cap like serialized {serialized}"
@@ -1315,7 +1328,10 @@ mod tests {
             },
         });
         let serialized = serde_json::to_vec(&*env).expect("serialize").len();
-        assert!(serialized > RECENT_EVENT_MAX_BYTES, "serialized {serialized}");
+        assert!(
+            serialized > RECENT_EVENT_MAX_BYTES,
+            "serialized {serialized}"
+        );
         assert!(estimate_envelope_size(&env) > RECENT_EVENT_MAX_BYTES);
     }
 
@@ -1333,7 +1349,10 @@ mod tests {
             tool_update_with_image(1, evil.clone()),
         ] {
             let serialized = serde_json::to_vec(&*env).expect("serialize").len();
-            assert!(serialized > RECENT_EVENT_MAX_BYTES, "serialized {serialized}");
+            assert!(
+                serialized > RECENT_EVENT_MAX_BYTES,
+                "serialized {serialized}"
+            );
             assert!(
                 estimate_envelope_size(&env) > RECENT_EVENT_MAX_BYTES,
                 "escape-aware image sizing must trip the cap (serialized {serialized})"
@@ -1356,7 +1375,10 @@ mod tests {
             },
         });
         let serialized = serde_json::to_vec(&*env).expect("serialize").len();
-        assert!(serialized > RECENT_EVENT_MAX_BYTES, "serialized {serialized}");
+        assert!(
+            serialized > RECENT_EVENT_MAX_BYTES,
+            "serialized {serialized}"
+        );
         assert!(estimate_envelope_size(&env) > RECENT_EVENT_MAX_BYTES);
         assert_ge_serialized(&env);
     }

@@ -119,7 +119,9 @@ pub fn pet_sessions_subscriber_task(
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 web = web_rx.recv() => match web {
-                    Ok(WebEvent { channel, payload }) => {
+                    Ok(WebEvent {
+                        channel, payload, ..
+                    }) => {
                         if channel == CONVERSATION_CHANGED_EVENT {
                             // Status flips are already covered by the ACP arm;
                             // only upsert (title/new) and deleted change what
@@ -205,8 +207,14 @@ mod tests {
     #[test]
     fn relevant_filter_ignores_high_volume_events() {
         let ignored = [
-            AcpEvent::ContentDelta { text: "x".into(), parent_tool_use_id: None },
-            AcpEvent::Thinking { text: "x".into(), parent_tool_use_id: None },
+            AcpEvent::ContentDelta {
+                text: "x".into(),
+                parent_tool_use_id: None,
+            },
+            AcpEvent::Thinking {
+                text: "x".into(),
+                parent_tool_use_id: None,
+            },
             AcpEvent::UsageUpdate { used: 1, size: 1 },
         ];
         for ev in &ignored {

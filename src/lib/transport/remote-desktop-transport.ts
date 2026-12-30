@@ -133,6 +133,20 @@ function isNetworkError(err: unknown): boolean {
  * Include the current webview label in the event name so Tauri avoids
  * evaluating frames addressed to other webviews sharing this connection.
  */
+/** What the Rust proxy says with `__ready__` (`run_ws_connection`). */
+function readyDetails(payload: unknown): {
+  /** The global events missed while there was no socket follow. */
+  resumed: boolean
+  /** A new socket took over before the loss of the old one was announced. */
+  switched: boolean
+} {
+  const details = (payload ?? {}) as { resumed?: unknown; switched?: unknown }
+  return {
+    resumed: details.resumed === true,
+    switched: details.switched === true,
+  }
+}
+
 export class RemoteDesktopTransport
   implements Transport, ConnectionHealthSource
 {
@@ -609,11 +623,19 @@ export class RemoteDesktopTransport
     if (typeof channel !== "string") return
 
     if (channel === WS_READY_CHANNEL) {
+      const { resumed, switched } = readyDetails(payload)
       // Rust may acknowledge another subscription in the same webview while
       // the shared socket is already ready. This is not another reconnect.
-      if (this.wsOpen) return
-      perfMark("ws:ready", { reconnect: this.hasReadiedOnce })
-      const shouldRefresh = this.hasReadiedOnce || this.recoveryNeeded
+      // Unless it says the socket is a new one: it replaced one that had gone
+      // silent before anything was lost on screen. The sessions attach again
+      // below, and nothing else changes.
+      if (this.wsOpen && !switched) return
+      perfMark("ws:ready", { reconnect: this.hasReadiedOnce, resumed })
+      // A server that numbers its events sends the ones missed right after
+      // this: what they keep current needs no reload. Calls that failed for
+      // want of a link do (`recoveryNeeded`).
+      const shouldRefresh =
+        this.recoveryNeeded || (this.hasReadiedOnce && !resumed)
       this.hasReadiedOnce = true
       this.wsOpen = true
       this.readyResolve()
@@ -659,7 +681,8 @@ export class RemoteDesktopTransport
     }
     if (channel === WS_DISCONNECTED_CHANNEL) {
       perfMark("ws:close")
-      this.recoveryNeeded = true
+      // Before the first ready, whatever loads meanwhile may have failed.
+      if (!this.hasReadiedOnce) this.recoveryNeeded = true
       this.setConnState("reconnecting")
       // Repeated failed handshakes share the same waiters. Replacing their
       // promise again would strand them until the readiness timeout.

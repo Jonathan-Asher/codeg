@@ -530,7 +530,9 @@ pub fn pet_state_subscriber_task(
                 }
                 web_event = web_rx.recv() => {
                     match web_event {
-                        Ok(WebEvent { channel, payload }) => {
+                        Ok(WebEvent {
+                            channel, payload, ..
+                        }) => {
                             // Folder/app side-channels stay on the JSON
                             // broadcaster: they aren't ACP envelopes, and the
                             // emitters (folder commands, agent installer)
@@ -1367,8 +1369,14 @@ mod tests {
 
         // High-volume / streaming variants — must NOT trigger the filter.
         let ignored: Vec<AcpEvent> = vec![
-            AcpEvent::ContentDelta { text: "x".into(), parent_tool_use_id: None },
-            AcpEvent::Thinking { text: "x".into(), parent_tool_use_id: None },
+            AcpEvent::ContentDelta {
+                text: "x".into(),
+                parent_tool_use_id: None,
+            },
+            AcpEvent::Thinking {
+                text: "x".into(),
+                parent_tool_use_id: None,
+            },
             AcpEvent::UsageUpdate { used: 1, size: 1 },
             AcpEvent::SessionStarted {
                 session_id: "ext".into(),

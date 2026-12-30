@@ -200,6 +200,9 @@ export class WebEventStream implements EventStream {
       connection_id: sub.connectionId,
       since_seq: sub.lastAppliedSeq,
       head_first: true,
+      // Whatever was missed since then, however much or little: with nothing
+      // missed the answer is an empty replay, not the whole turn again.
+      catch_up: true,
     })
   }
 

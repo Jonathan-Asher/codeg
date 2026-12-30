@@ -39,6 +39,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
+use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, Stream, StreamExt};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioIo;
@@ -80,6 +81,8 @@ use crate::commands::clipboard;
 use crate::db::service::remote_workspace_connection_service;
 use crate::db::AppDatabase;
 use crate::models::{RemoteWorkspaceConnectionInfo, ToHeaderMap};
+use crate::web::event_bridge::EventCursor;
+use crate::web::ws::RESUME_PROTOCOL_PREFIX;
 use crate::web::ws_frame_cap::{self, DEFLATE_PROTOCOL, MAX_FRAME_PROTOCOL_PREFIX};
 use crate::workspace_transfer::{
     TransferDirection, TransferState, WorkspaceTransferManager, WorkspaceTransferProgress,
@@ -105,18 +108,33 @@ const HTTP_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 /// Bound on writing one frame (an outbound frame, a pong, a close) to the
 /// event socket. A socket whose buffer is wedged must not stall the read
 /// loop: a write that does not complete in time costs the socket.
-const WS_SEND_TIMEOUT: Duration = Duration::from_secs(8);
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Exponential backoff bounds for WS reconnect: 1 s doubling up to 30 s,
-/// each wait spread by jitter (`ws_backoff_delay`).
-const WS_BACKOFF_INITIAL: Duration = Duration::from_secs(1);
-const WS_BACKOFF_MAX: Duration = Duration::from_secs(30);
-/// Shortest gap between two connect attempts, however often the frontend
-/// asks for an early retry (`remote_ws_probe`). Every failed HTTP call used
-/// to ask for one, and each skipped the whole backoff: with the server down
-/// and the UI's calls failing as fast as they were made, the task retried
-/// about ten times a second.
-const WS_MIN_RETRY_GAP: Duration = Duration::from_secs(2);
+/// How soon after one dial the next one starts while there is no socket: by
+/// how long that has been so. Dials overlap ([`WS_MAX_DIALS`]) and the first to
+/// open wins, so a line that comes back is taken within about this time.
+/// Before, one dial at a time waited up to 10 s for an answer and then paused
+/// for up to 30 s, and a line back right after a dial had begun was often found
+/// half a minute later.
+const WS_DIAL_GAPS: [(Duration, Duration); 2] = [
+    (Duration::from_secs(60), Duration::from_millis(1500)),
+    (Duration::from_secs(5 * 60), Duration::from_secs(5)),
+];
+/// The gap after the last of those: a server that is off, a laptop left alone.
+const WS_DIAL_GAP_LATE: Duration = Duration::from_secs(15);
+/// Dials in flight at once. Three or four cover a dial's whole timeout, so a
+/// first packet goes out every gap however long the others take to fail.
+const WS_MAX_DIALS: usize = 4;
+/// Shortest gap between the starts of two dials, whatever asks for one: a
+/// refused connection fails in no time, and so does a socket that a restarting
+/// server closes as soon as it is open.
+const WS_MIN_DIAL_GAP: Duration = Duration::from_secs(1);
+/// A socket that lived this long ends the outage before it: the next one
+/// starts with the short gaps again.
+const WS_SETTLED: Duration = Duration::from_secs(10);
+/// A socket that was lost is not announced for this long. Most are replaced
+/// within it, and the windows then only catch up.
+const WS_QUIET_SWITCH: Duration = Duration::from_millis(1200);
 
 /// Most idle connections the proxy's HTTP pool keeps per remote. HTTP/1.1
 /// carries one request at a time per connection and reqwest sets no
@@ -146,44 +164,46 @@ const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// while the remote server streams a whole turn into the void — the
 /// "stale transcript after wake" bug. The heartbeat pings after
 /// `WS_HEARTBEAT_INTERVAL` of silence (any inbound byte is proof of life,
-/// so a busy stream never pays for it) and gives the pong an adaptive
-/// deadline whose floor is `WS_PONG_TIMEOUT`; a pong past it costs the
-/// socket only once a health probe also fails (see `Heartbeat`): leave the
-/// read loop, emit `__disconnected__`, reconnect. The remote axum server
-/// answers protocol-level pings on its own.
-const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
-const WS_PONG_TIMEOUT: Duration = Duration::from_secs(10);
-/// The same pair while a turn streams on screen in a subscribed window
+/// so a busy stream never pays for it). The remote axum server answers
+/// protocol-level pings on its own.
+///
+/// A ping without an answer does not cost the socket. It opens a second line
+/// next to it (`HeartbeatAction::Suspect`), and whichever speaks first is
+/// kept. That is what makes the short deadlines below safe: a slow server
+/// answers on the first line and the second is dropped. And it is what helps
+/// with a connection that is stuck rather than dead. After packet loss TCP
+/// waits longer and longer between retries, so an open connection can stay
+/// silent for a minute while a new one is answered at once; seen on a line to
+/// another continent, where a health check passed in 300 ms and the socket it
+/// was meant to vouch for stayed silent for up to 84 s.
+const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(8);
+/// The same while a turn streams on screen in a subscribed window
 /// (`remote_ws_set_streaming`): silence mid-turn is suspicious sooner.
-const WS_STREAM_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
-const WS_STREAM_PONG_TIMEOUT: Duration = Duration::from_secs(5);
-/// Upper bound of the adaptive pong deadline.
-const WS_PONG_CEILING: Duration = Duration::from_secs(30);
-/// Floors and ceiling of the health probe's adaptive timeout (idle, and
-/// while streaming), and the slack after which a probe that never settled
-/// is given up on regardless.
-const WS_HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
-const WS_HEALTH_PROBE_STREAM_TIMEOUT: Duration = Duration::from_secs(5);
-const WS_HEALTH_PROBE_CEILING: Duration = Duration::from_secs(20);
-const WS_HEALTH_PROBE_SLACK: Duration = Duration::from_secs(1);
-/// Deadline extensions one ping may earn from successful health probes.
-const WS_MAX_DEADLINE_EXTENSIONS: u32 = 2;
+const WS_STREAM_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
+/// How long a ping may go unanswered before the second line is opened: twice
+/// the usual round trip, within these.
+const WS_PATIENCE_MIN: Duration = Duration::from_millis(1500);
+const WS_PATIENCE_MAX: Duration = Duration::from_secs(4);
+/// The same for a check the frontend asks for (`remote_ws_probe`, sent on
+/// tab-visible / lid-open): the user is looking at the screen, and the socket
+/// has probably slept.
+const WS_WAKE_PATIENCE_MIN: Duration = Duration::from_millis(700);
+const WS_WAKE_PATIENCE_MAX: Duration = Duration::from_secs(2);
+/// How long after that neither line may answer before the socket is given up
+/// and the windows are told.
+const WS_GIVE_UP: Duration = Duration::from_secs(5);
 /// Round-trip samples the heartbeat keeps.
 const WS_RTT_SAMPLES: usize = 16;
-/// Pong deadline for a frontend-requested probe (`remote_ws_probe`, sent on
-/// tab-visible / lid-open). Tight on purpose: the user is looking at the
-/// screen, and a false positive only costs one reconnect + re-attach.
-const WS_PROBE_PONG_TIMEOUT: Duration = Duration::from_secs(4);
 /// Bound on one handshake attempt (TCP + TLS + upgrade). A connect toward a
 /// host that silently drops packets — a laptop that just woke, a VPN still
 /// re-establishing — otherwise waits out the OS's own connect timeout, which
-/// can take minutes, before the reconnect loop gets to try again. Timing out
-/// is a transient failure like any other network error.
-const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// can take minutes. Timing out is a transient failure like any other network
+/// error, and other dials run meanwhile (`WS_DIAL_GAPS`).
+const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// Bound on writing a heartbeat ping. A dead socket normally accepts the
 /// write into the kernel buffer (the missing pong is what catches it), but a
 /// socket whose buffer is wedged must not stall the read loop either.
-const WS_PING_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+const WS_PING_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// MUST match the values in `src/web/auth.rs` (this crate) and
 /// `src/lib/transport/ws-auth.ts`. The server's auth middleware reads the
@@ -704,7 +724,9 @@ pub async fn remote_cache_forge_image(
     use crate::forge::{image_cache, ForgeError};
 
     if !image_cache::valid_image_url(&url) {
-        return Err(AppCommandError::invalid_input("Invalid cached forge image URL"));
+        return Err(AppCommandError::invalid_input(
+            "Invalid cached forge image URL",
+        ));
     }
     let conn = remote_workspace_connection_service::get(&db.conn, connection_id)
         .await
@@ -712,7 +734,11 @@ pub async fn remote_cache_forge_image(
         .ok_or_else(|| AppCommandError::not_found("Remote connection not found"))?;
     let endpoint = format!("{}{}", conn.base_url.trim_end_matches('/'), url);
     let key = image_cache::cache_key(&[
-        "codeg-server", &connection_id.to_string(), &conn.base_url, &conn.token, &url,
+        "codeg-server",
+        &connection_id.to_string(),
+        &conn.base_url,
+        &conn.token,
+        &url,
     ]);
     let client = crate::forge::http_client()?;
     let image = image_cache::get_or_download(
@@ -720,19 +746,28 @@ pub async fn remote_cache_forge_image(
         key,
         image_cache::IMAGE_MAX_BYTES,
         || async {
-            let response = client.get(endpoint)
+            let response = client
+                .get(endpoint)
                 .bearer_auth(conn.token.trim())
                 .headers(conn.headers.to_header_map())
                 .header("X-Requested-With", "XMLHttpRequest")
-                .send().await
+                .send()
+                .await
                 .map_err(|error| ForgeError::Network(request_error_detail(&error.without_url())))?;
             match response.status().as_u16() {
                 200 => Ok(response),
-                401 => Err(ForgeError::Auth("Remote workspace token was rejected".into())),
-                status => Err(ForgeError::Api { status, message: "Remote image download failed".into() }),
+                401 => Err(ForgeError::Auth(
+                    "Remote workspace token was rejected".into(),
+                )),
+                status => Err(ForgeError::Api {
+                    status,
+                    message: "Remote image download failed".into(),
+                }),
             }
         },
-    ).await.map_err(|error| match error {
+    )
+    .await
+    .map_err(|error| match error {
         ForgeError::Auth(message) => AppCommandError::authentication_failed(message),
         error => error.into(),
     })?;
@@ -2251,11 +2286,11 @@ pub async fn remote_ws_unsubscribe(
 }
 
 /// Ask the WS task for `connection_id` to verify its socket is alive right
-/// now (see `Heartbeat::on_probe`), or — while it is waiting to reconnect —
-/// to retry at once. The frontend calls this on wake-up signals (tab
-/// visible, lid open, network back) and from the "Reconnect now" button, so
-/// a socket that died during sleep is replaced within seconds instead of at
-/// the next quiet-interval ping or the end of a 30 s backoff. No entry
+/// now (see `Heartbeat::on_probe`), or — while it has none — to dial at once.
+/// The frontend calls this on wake-up signals (tab visible, lid open, network
+/// back) and from the "Reconnect now" button, so a socket that died during
+/// sleep is replaced within seconds instead of after the next quiet-interval
+/// ping. No entry
 /// (nothing subscribed, or already torn down) is not an error: there is no
 /// socket to check.
 #[tauri::command]
@@ -2275,10 +2310,9 @@ pub async fn remote_ws_probe(
 
 /// Tell the WS task for `connection_id` whether a turn streams on screen in
 /// the window behind `subscription_id`. While any subscribed window has one,
-/// the heartbeat pings after `WS_STREAM_HEARTBEAT_INTERVAL` of silence with a
-/// `WS_STREAM_PONG_TIMEOUT` floor (see `Heartbeat`), so a link that died
-/// mid-turn is noticed in seconds — behind the same health-probe guard, so a
-/// slow server is not mistaken for a dead link. No entry: nothing to watch.
+/// the heartbeat pings after `WS_STREAM_HEARTBEAT_INTERVAL` of silence (see
+/// `Heartbeat`), so a link that died mid-turn is noticed in seconds. No entry:
+/// nothing to watch.
 #[tauri::command]
 pub async fn remote_ws_set_streaming(
     proxy: State<'_, Arc<RemoteProxyState>>,
@@ -2303,43 +2337,18 @@ pub async fn remote_ws_set_streaming(
 enum HeartbeatAction {
     /// Quiet for a full interval: send a ping.
     Ping,
-    /// The outstanding ping's pong is overdue: ask the server over HTTP
-    /// whether it is there at all before giving up on the socket.
-    Probe,
-    /// The socket is dead.
+    /// The outstanding ping's pong is overdue: open a second line. This one is
+    /// kept until the other has opened.
+    Suspect,
+    /// Neither line answered: give this one up.
     Dead,
     /// Deadline moved (a frame arrived meanwhile); keep waiting.
     Wait,
 }
 
-/// What a health probe (`probe_remote_health`) found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProbeOutcome {
-    /// Answered 2xx: the server is up.
-    Alive,
-    /// A network error or a non-2xx answer (a 401 included: the reconnect's
-    /// handshake is what classifies a rejected token).
-    Unreachable,
-    /// No answer within the probe's timeout.
-    TimedOut,
-}
-
-/// What the heartbeat makes of a probe's outcome.
-#[derive(Debug, PartialEq, Eq)]
-enum ProbeVerdict {
-    /// The server answered: keep the socket, ping it again (a write is what
-    /// makes a connection that died quietly fail fast) and wait out the
-    /// extended deadline.
-    Extend,
-    /// The link is down: drop the socket and reconnect.
-    Dead,
-    /// The ping was settled while the probe ran.
-    Ignored,
-}
-
-/// Rolling window of round-trip samples, newest last: pong delays and
-/// health-probe durations. Kept across reconnects, so a socket that replaces
-/// one lost to a slow server starts out patient with it.
+/// Rolling window of round-trip samples (pong delays), newest last. Kept
+/// across reconnects, so a socket that replaces one lost to a slow server
+/// starts out patient with it.
 #[derive(Debug, Default)]
 struct RttWindow {
     samples: std::collections::VecDeque<Duration>,
@@ -2363,13 +2372,14 @@ impl RttWindow {
         let rank = (sorted.len() * 95).div_ceil(100).max(1) - 1;
         Some(sorted[rank])
     }
-}
 
-/// `clamp(3 × p95, floor, ceiling)`; the floor alone with no samples.
-fn adaptive_deadline(p95: Option<Duration>, floor: Duration, ceiling: Duration) -> Duration {
-    match p95 {
-        None => floor,
-        Some(p95) => p95.saturating_mul(3).clamp(floor, ceiling.max(floor)),
+    /// Twice the usual round trip, within `min` and `max`; `min` with no
+    /// samples.
+    fn patience(&self, min: Duration, max: Duration) -> Duration {
+        match self.p95() {
+            None => min,
+            Some(p95) => p95.saturating_mul(2).clamp(min, max),
+        }
     }
 }
 
@@ -2377,16 +2387,13 @@ fn adaptive_deadline(p95: Option<Duration>, floor: Duration, ceiling: Duration) 
 #[derive(Debug)]
 struct PendingPing {
     sent_at: Instant,
+    /// When its silence means something: a second line, then the end.
     due: Instant,
-    /// When the health probe for this ping started, while it runs.
-    probe_started: Option<Instant>,
-    probe_timeout: Duration,
-    /// Deadline extensions granted by successful probes so far.
-    extensions: u32,
+    /// The second line was asked for.
+    suspected: bool,
 }
 
-/// Pure liveness state machine for the proxied socket, with the same rules
-/// as the web client's `LivenessMonitor` (`src/lib/transport/liveness.ts`):
+/// Pure liveness state machine for the proxied socket:
 ///
 /// - ping after `WS_HEARTBEAT_INTERVAL` of silence (`WS_STREAM_HEARTBEAT_INTERVAL`
 ///   while a turn streams on screen in a subscribed window); any inbound
@@ -2394,19 +2401,12 @@ struct PendingPing {
 /// - so are the bytes of a frame still on its way (`on_bytes`). No pong gets
 ///   past it: on a slow line a large one takes longer than any deadline here,
 ///   and each reconnect would only start it over;
-/// - the pong deadline adapts to the measured round trip:
-///   `clamp(3 × p95, floor, WS_PONG_CEILING)`, the floor being
-///   `WS_PONG_TIMEOUT` (idle), `WS_STREAM_PONG_TIMEOUT` (streaming) or
-///   `WS_PROBE_PONG_TIMEOUT` (a frontend wake probe);
-/// - a pong past its deadline triggers a health probe over plain HTTP: if
-///   the server answers, it is alive but slow, and the socket is kept with
-///   an extended deadline (at most `WS_MAX_DEADLINE_EXTENSIONS` times); if
-///   not, the socket is dead. A timed-out probe counts as a sample of its
-///   own length, so the next socket waits longer instead of looping through
-///   reconnects against a slow server.
+/// - a ping unanswered for twice the usual round trip asks for a second line
+///   (`Suspect`); any sign of life of this one calls it off again;
+/// - `WS_GIVE_UP` later, with neither answering, this one is `Dead`.
 ///
-/// Free of I/O so the timing rules are unit-testable; `run_ws_task` feeds it
-/// `Instant`s and acts on what it returns.
+/// Free of I/O so the timing rules are unit-testable; `run_ws_connection`
+/// feeds it `Instant`s and acts on what it returns.
 #[derive(Debug)]
 struct Heartbeat {
     last_inbound: Instant,
@@ -2443,36 +2443,13 @@ impl Heartbeat {
         }
     }
 
-    fn deadline_floor(&self) -> Duration {
-        if self.streaming {
-            WS_STREAM_PONG_TIMEOUT
-        } else {
-            WS_PONG_TIMEOUT
-        }
+    fn patience(&self) -> Duration {
+        self.rtt.patience(WS_PATIENCE_MIN, WS_PATIENCE_MAX)
     }
 
-    fn pong_deadline(&self, floor: Duration) -> Duration {
-        adaptive_deadline(self.rtt.p95(), floor, WS_PONG_CEILING)
-    }
-
-    /// How long the next health probe may take.
-    fn probe_timeout(&self) -> Duration {
-        let floor = if self.streaming {
-            WS_HEALTH_PROBE_STREAM_TIMEOUT
-        } else {
-            WS_HEALTH_PROBE_TIMEOUT
-        };
-        adaptive_deadline(self.rtt.p95(), floor, WS_HEALTH_PROBE_CEILING)
-    }
-
-    fn new_ping(&self, now: Instant, floor: Duration) -> PendingPing {
-        PendingPing {
-            sent_at: now,
-            due: now + self.pong_deadline(floor),
-            probe_started: None,
-            probe_timeout: Duration::ZERO,
-            extensions: 0,
-        }
+    /// Whether a second line is wanted.
+    fn suspects(&self) -> bool {
+        self.ping.as_ref().is_some_and(|ping| ping.suspected)
     }
 
     /// Any inbound frame — text, pong, even a ping from the server — proves
@@ -2490,19 +2467,18 @@ impl Heartbeat {
 
     /// The socket last received a byte at `at`, whole frame or not. Newer than
     /// the last sign of life, it is one: an outstanding ping gets its full
-    /// deadline again from there, whatever a health probe over the same line
-    /// would say meanwhile. A socket whose bytes stop is judged from the last
-    /// one, no later than a silent one is from its ping.
+    /// deadline again from there, and a second line is not wanted any more. A
+    /// socket whose bytes stop is judged from the last one, no later than a
+    /// silent one is from its ping.
     fn on_bytes(&mut self, at: Instant) {
         if at <= self.last_inbound {
             return;
         }
         self.last_inbound = at;
-        let deadline = self.pong_deadline(self.deadline_floor());
+        let patience = self.patience();
         if let Some(ping) = &mut self.ping {
-            ping.due = ping.due.max(at + deadline);
-            ping.probe_started = None;
-            ping.extensions = 0;
+            ping.due = at + patience;
+            ping.suspected = false;
         }
     }
 
@@ -2510,135 +2486,64 @@ impl Heartbeat {
     fn next_deadline(&self) -> Instant {
         match &self.ping {
             None => self.last_inbound + self.quiet_interval(),
-            Some(ping) => match ping.probe_started {
-                Some(started) => started + ping.probe_timeout + WS_HEALTH_PROBE_SLACK,
-                None => ping.due,
-            },
+            Some(ping) => ping.due,
         }
     }
 
     fn on_deadline(&mut self, now: Instant) -> HeartbeatAction {
-        let probe_timeout = self.probe_timeout();
         if let Some(ping) = &mut self.ping {
-            if let Some(started) = ping.probe_started {
-                // The probe has its own timeout; this only catches one that
-                // never settled at all.
-                return if now >= started + ping.probe_timeout + WS_HEALTH_PROBE_SLACK {
-                    HeartbeatAction::Dead
-                } else {
-                    HeartbeatAction::Wait
-                };
-            }
             if now < ping.due {
                 return HeartbeatAction::Wait;
             }
-            if ping.extensions >= WS_MAX_DEADLINE_EXTENSIONS {
+            if ping.suspected {
                 return HeartbeatAction::Dead;
             }
-            ping.probe_started = Some(now);
-            ping.probe_timeout = probe_timeout;
-            return HeartbeatAction::Probe;
+            ping.suspected = true;
+            ping.due = now + WS_GIVE_UP;
+            return HeartbeatAction::Suspect;
         }
         if now >= self.last_inbound + self.quiet_interval() {
-            self.ping = Some(self.new_ping(now, self.deadline_floor()));
+            self.ping = Some(PendingPing {
+                sent_at: now,
+                due: now + self.patience(),
+                suspected: false,
+            });
             HeartbeatAction::Ping
         } else {
             HeartbeatAction::Wait
         }
     }
 
-    /// The health probe for the outstanding ping settled after `elapsed`.
-    fn on_probe_result(
-        &mut self,
-        now: Instant,
-        outcome: ProbeOutcome,
-        elapsed: Duration,
-    ) -> ProbeVerdict {
-        match self.ping.as_mut() {
-            Some(ping) if ping.probe_started.is_some() => ping.probe_started = None,
-            _ => return ProbeVerdict::Ignored,
-        }
-        match outcome {
-            ProbeOutcome::Alive => {
-                self.rtt.add(elapsed);
-                let deadline = self.pong_deadline(self.deadline_floor());
-                if let Some(ping) = self.ping.as_mut() {
-                    ping.extensions += 1;
-                    ping.due = now + deadline;
-                }
-                ProbeVerdict::Extend
-            }
-            ProbeOutcome::TimedOut => {
-                self.rtt.add(elapsed);
-                ProbeVerdict::Dead
-            }
-            ProbeOutcome::Unreachable => ProbeVerdict::Dead,
-        }
-    }
-
-    /// Frontend-requested probe (tab visible, lid open, network back): answer
-    /// within the wake deadline (`WS_PROBE_PONG_TIMEOUT` floor) or go through
-    /// the health check. Returns whether a ping must go out. A recent
-    /// outstanding ping is not resent, its deadline is just pulled in (never
-    /// pushed out); one older than the wake deadline — sent before a sleep —
+    /// Frontend-requested check (tab visible, lid open, network back): answer
+    /// within the wake patience or get a second line. Returns whether a ping
+    /// must go out. A recent outstanding ping is not resent, its deadline is
+    /// just pulled in (never pushed out); an older one — sent before a sleep —
     /// is replaced, since a write is what makes a dead connection fail fast.
-    /// A probe already in flight is left to decide.
+    /// With a second line already on its way there is nothing to add.
     fn on_probe(&mut self, now: Instant) -> bool {
-        let deadline = self.pong_deadline(WS_PROBE_PONG_TIMEOUT);
+        let patience = self
+            .rtt
+            .patience(WS_WAKE_PATIENCE_MIN, WS_WAKE_PATIENCE_MAX);
         if let Some(ping) = &mut self.ping {
-            if ping.probe_started.is_some() {
+            if ping.suspected {
                 return false;
             }
-            if now.saturating_duration_since(ping.sent_at) < deadline {
-                ping.due = ping.due.min(now + deadline);
+            if now.saturating_duration_since(ping.sent_at) < patience {
+                ping.due = ping.due.min(now + patience);
                 return false;
             }
         }
-        self.ping = Some(self.new_ping(now, WS_PROBE_PONG_TIMEOUT));
+        self.ping = Some(PendingPing {
+            sent_at: now,
+            due: now + patience,
+            suspected: false,
+        });
         true
     }
 }
 
-/// A health probe in flight: its outcome and how long it took.
-type HealthProbe =
-    std::pin::Pin<Box<dyn std::future::Future<Output = (ProbeOutcome, Duration)> + Send>>;
-
-/// Ask the remote over plain HTTP whether it is up: `POST /api/health`,
-/// authenticated like every proxied call, bounded by `timeout`.
-async fn probe_remote_health(
-    client: reqwest::Client,
-    base_url: String,
-    token: String,
-    headers: HeaderMap,
-    timeout: Duration,
-) -> ProbeOutcome {
-    let url = format!("{}/api/health", base_url.trim_end_matches('/'));
-    let request = client
-        .post(&url)
-        .bearer_auth(token.trim())
-        .headers(headers)
-        .json(&serde_json::json!({}))
-        .timeout(timeout);
-    match request.send().await {
-        Ok(response) if response.status().is_success() => ProbeOutcome::Alive,
-        Ok(_) => ProbeOutcome::Unreachable,
-        Err(err) if err.is_timeout() => ProbeOutcome::TimedOut,
-        Err(_) => ProbeOutcome::Unreachable,
-    }
-}
-
-/// Resolves with the probe's outcome; never, while there is none, so it can
-/// sit in a `select!` unconditionally.
-async fn await_health_probe(probe: &mut Option<HealthProbe>) -> (ProbeOutcome, Duration) {
-    match probe {
-        Some(fut) => fut.await,
-        None => std::future::pending().await,
-    }
-}
-
 /// Send a protocol-level ping, bounded by `WS_PING_SEND_TIMEOUT`. Any
-/// failure means the socket is unusable: the caller leaves the read loop and
-/// reconnects.
+/// failure means the socket is unusable: the caller lets it go.
 async fn send_heartbeat_ping(socket: &mut RemoteWsSocket) -> Result<(), String> {
     match tokio::time::timeout(
         WS_PING_SEND_TIMEOUT,
@@ -2655,6 +2560,111 @@ async fn send_heartbeat_ping(socket: &mut RemoteWsSocket) -> Result<(), String> 
     }
 }
 
+// ─── Dialing ──────────────────────────────────────────────────────────
+
+/// The gap to the next dial, `down` into an outage (see [`WS_DIAL_GAPS`]),
+/// spread by up to a fifth either way with `jitter` (a draw from `[0, 1)`), so
+/// clients that lost the server together do not knock in the same instant.
+fn dial_gap(down: Duration, jitter: f64) -> Duration {
+    WS_DIAL_GAPS
+        .iter()
+        .find(|(until, _)| down < *until)
+        .map_or(WS_DIAL_GAP_LATE, |(_, gap)| *gap)
+        .mul_f64(0.8 + 0.4 * jitter.clamp(0.0, 1.0))
+}
+
+type Dial = Pin<Box<dyn Future<Output = Result<RemoteWsSocket, WsConnectError>> + Send>>;
+
+/// Overlapping attempts at one new socket. Exists while there is no socket, or
+/// next to one that has gone silent.
+struct Dialer {
+    dials: FuturesUnordered<Dial>,
+    next_start: Instant,
+    /// Attempts started and failed, for the log.
+    started: u32,
+    failed: u32,
+    began: Instant,
+}
+
+impl Dialer {
+    /// The first dial goes out at once, but not within [`WS_MIN_DIAL_GAP`] of
+    /// `last`, the start of the one before it.
+    fn new(now: Instant, last: Option<Instant>) -> Self {
+        Self {
+            dials: FuturesUnordered::new(),
+            next_start: last.map_or(now, |last| now.max(last + WS_MIN_DIAL_GAP)),
+            started: 0,
+            failed: 0,
+            began: now,
+        }
+    }
+
+    /// When the next dial should start; `None` while enough are under way.
+    fn next_start(&self) -> Option<Instant> {
+        (self.dials.len() < WS_MAX_DIALS).then_some(self.next_start)
+    }
+
+    fn start(&mut self, dial: Dial, now: Instant, gap: Duration) {
+        self.dials.push(dial);
+        self.started = self.started.saturating_add(1);
+        self.next_start = now + gap.max(WS_MIN_DIAL_GAP);
+    }
+
+    /// The network may be back: dial now. Those under way were sent into the
+    /// old one, so they only make room when there is none.
+    fn hurry(&mut self, now: Instant, last: Option<Instant>) {
+        if self.dials.len() >= WS_MAX_DIALS {
+            self.dials.clear();
+        }
+        let soonest = last.map_or(now, |last| now.max(last + WS_MIN_DIAL_GAP));
+        self.next_start = self.next_start.min(soonest);
+    }
+}
+
+/// The next dial to finish; never, while none is under way, so it can sit in a
+/// `select!` unconditionally.
+async fn next_dialed(dialer: &mut Option<Dialer>) -> Result<RemoteWsSocket, WsConnectError> {
+    if let Some(dialer) = dialer {
+        if let Some(dialed) = dialer.dials.next().await {
+            return dialed;
+        }
+    }
+    std::future::pending().await
+}
+
+/// Sleep until `at`; forever with none.
+async fn sleep_until_some(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// An open socket, and when it last received a byte.
+struct Link {
+    socket: RemoteWsSocket,
+    received: LastReceived,
+    /// When the server said ready on it.
+    ready_at: Option<Instant>,
+}
+
+/// The next message of `link`; never, while there is none.
+async fn next_message(link: &mut Option<Link>) -> Option<Result<Message, WsError>> {
+    match link {
+        Some(link) => link.socket.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Close a socket that was replaced, without waiting for it: it is one that
+/// did not answer.
+fn retire(link: Link) {
+    let mut socket = link.socket;
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(WS_PING_SEND_TIMEOUT, socket.close(None)).await;
+    });
+}
+
 // ─── WS background task ───────────────────────────────────────────────
 
 /// Long-running task that maintains one WebSocket per `connection_id`.
@@ -2663,17 +2673,18 @@ async fn send_heartbeat_ping(socket: &mut RemoteWsSocket) -> Result<(), String> 
 ///   2. Forward the server's `__ready__` once its receiver is subscribed.
 ///   3. Forward legacy envelopes and attach-protocol snapshot/replay/events,
 ///      each frame to every subscribed window once.
-///   4. On network failure — a refused or timed-out handshake, a remote
-///      close, a read error, or a heartbeat that went unanswered (the socket
-///      died during sleep) — emit `__disconnected__` and keep retrying with
-///      capped, jittered backoff, each retry dialing the connection as it is
-///      stored then. A drop says nothing about the token: only an HTTP 401
-///      on the handshake emits `__unauthorized__` and exits; so does a
-///      deleted connection, quietly.
-///   5. The heartbeat (`Heartbeat`) recovers half-open sockets after sleep
-///      or lost packets, and a frontend probe (`remote_ws_probe`) checks the
-///      socket at once or cuts a backoff wait short.
-///   6. Shutdown cancels both connection attempts and backoff.
+///   4. On network failure — a remote close, a read error, or silence — dial
+///      until a new one is open, several dials overlapping (`Dialer`), each to
+///      the connection as it is stored then. The windows are told
+///      (`__disconnected__`) only when that takes longer than a moment. A drop
+///      says nothing about the token: only an HTTP 401 on the handshake emits
+///      `__unauthorized__` and exits; so does a deleted connection, quietly.
+///   5. The heartbeat (`Heartbeat`) finds sockets that died in sleep or got
+///      stuck after lost packets, and has a second one opened next to them
+///      before they are given up; a frontend check (`remote_ws_probe`) does so
+///      at once, or starts the next dial.
+///   6. The global events missed meanwhile are asked for in the handshake.
+///   7. Shutdown cancels everything.
 ///
 /// On exit (any path), the task removes its entry from `proxy.tasks` —
 /// but only if the entry still matches its own `Arc`, so a racy
@@ -2693,12 +2704,10 @@ async fn run_ws_task(
     mut shutdown_rx: watch::Receiver<bool>,
     mut outbound_rx: mpsc::Receiver<String>,
 ) {
-    let probe_client = proxy.http.clone();
     run_ws_connection(
         target,
         |last_known| stored_ws_target(db.clone(), connection_id, last_known),
         &entry,
-        &probe_client,
         &mut shutdown_rx,
         &mut outbound_rx,
         |frame| {
@@ -2727,9 +2736,6 @@ async fn run_ws_task(
 #[derive(Clone)]
 struct WsTarget {
     url: String,
-    /// The connection's HTTP base URL: where the heartbeat's health probe
-    /// asks whether the server is up (`probe_remote_health`).
-    base_url: String,
     token: String,
     headers: HeaderMap,
 }
@@ -2738,7 +2744,6 @@ impl WsTarget {
     fn of(connection: &RemoteWorkspaceConnectionInfo) -> Self {
         Self {
             url: http_url_to_ws_url(&connection.base_url, WS_EVENTS_PATH),
-            base_url: connection.base_url.clone(),
             token: connection.token.clone(),
             headers: connection.headers.to_header_map(),
         }
@@ -2774,14 +2779,21 @@ async fn stored_ws_target(
 
 /// Network lifecycle separated from Tauri delivery so tests exercise actual
 /// sockets, failures and recovery without constructing native webviews.
-/// `target` is dialed first; every retry dials what `refresh_target` returns
-/// for the target before it, and the loop ends when it returns `None`.
-/// `probe_client` carries the heartbeat's health probe.
+/// `target` is dialed first; every later dial goes to what `refresh_target`
+/// returns for the target before it, and the loop ends when it returns `None`.
+///
+/// What `emit` gets besides the server's frames:
+/// - `__ready__` when a socket is up, with `resumed` (the global events missed
+///   meanwhile follow; without it the window reloads) and `switched` (the
+///   window was never told that the one before was lost, so it only has to
+///   attach its sessions again);
+/// - `__disconnected__` once per outage that lasts longer than
+///   [`WS_QUIET_SWITCH`];
+/// - `__unauthorized__`, after which the loop ends.
 async fn run_ws_connection<R, RFut, F, Fut>(
     mut target: WsTarget,
     mut refresh_target: R,
     entry: &WsTaskEntry,
-    probe_client: &reqwest::Client,
     shutdown_rx: &mut watch::Receiver<bool>,
     outbound_rx: &mut mpsc::Receiver<String>,
     mut emit: F,
@@ -2791,215 +2803,257 @@ async fn run_ws_connection<R, RFut, F, Fut>(
     F: FnMut(Value) -> Fut,
     Fut: Future<Output = ()>,
 {
-    // Drives the backoff delay: grows on every failure of any kind, resets
-    // on a successful handshake.
-    let mut fail_count: u32 = 0;
     // One heartbeat for the loop's life: its round-trip history outlives a
     // socket, so the one that replaces a socket lost to a slow server starts
     // out patient with it.
     let mut heartbeat = Heartbeat::new(Instant::now());
+    let mut link: Option<Link> = None;
+    let mut dialer = Some(Dialer::new(Instant::now(), None));
+    let mut last_dial: Option<Instant> = None;
+    // Since when dials have been in vain: sets their pace.
+    let mut outage_began = Instant::now();
+    // The last global event the windows got, and of which server run.
+    let mut cursor: Option<EventCursor> = None;
+    // What the windows believe: up (`__ready__` was the last word), and when
+    // to tell them otherwise.
+    let mut told_ready = false;
+    let mut told_down = false;
+    let mut tell_down_at: Option<Instant> = None;
 
-    'reconnect: loop {
+    loop {
         if *shutdown_rx.borrow() {
             break;
         }
-        // A retry (any attempt after a failure or a lost socket) dials the
-        // connection as it is stored now; the first attempt uses what the
-        // subscribe has just read.
-        if fail_count > 0 {
-            match refresh_target(target.clone()).await {
-                Some(current) => target = current,
-                None => break,
-            }
-        }
-
-        // When this connect attempt started (`WS_MIN_RETRY_GAP`).
-        let attempt_started = Instant::now();
-        let connect_result = tokio::select! {
+        // Why the socket has to go, if it has.
+        let mut lost: Option<String> = None;
+        let next_dial = dialer.as_ref().and_then(Dialer::next_start);
+        let next_beat = link.is_some().then(|| heartbeat.next_deadline());
+        tokio::select! {
             biased;
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
+                    if let Some(link) = &mut link {
+                        let _ = send_ws_message(&mut link.socket, Message::Close(None)).await;
+                    }
                     break;
                 }
-                continue;
             }
-            res = connect_with_subprotocol_auth(
-                &target.url,
-                WS_EVENT_PROTOCOL,
-                &target.token,
-                &target.headers,
-            ) => res,
-        };
-
-        let mut socket = match connect_result {
-            Ok(socket) => socket,
-            Err(err) => {
-                *entry.ready.write().await = false;
-                if matches!(err, WsConnectError::Unauthorized) {
+            outbound = outbound_rx.recv(), if link.is_some() => match (outbound, &mut link) {
+                (Some(text), Some(link)) => {
+                    if !send_ws_message(&mut link.socket, Message::Text(text.into())).await {
+                        lost = Some("a write did not go through".into());
+                    }
+                }
+                // Sender side dropped — only happens at proxy state
+                // teardown; treat as graceful exit.
+                (None, link) => {
+                    if let Some(link) = link {
+                        let _ = send_ws_message(&mut link.socket, Message::Close(None)).await;
+                    }
+                    break;
+                }
+                (Some(_), None) => {}
+            },
+            // Polled before the dials and the heartbeat: a frame that has
+            // already arrived must count as proof of life before the other
+            // line is taken or an overdue deadline is judged.
+            message = next_message(&mut link) => {
+                if let Some(Ok(frame)) = &message {
+                    heartbeat.on_inbound(Instant::now(), matches!(frame, Message::Pong(_)));
+                    // It speaks: the second line is not needed.
+                    dialer = None;
+                }
+                match message {
+                    Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                        match json_frame(&message) {
+                            Some(mut frame) => {
+                                if frame.get("channel").and_then(Value::as_str)
+                                    == Some(WS_READY_CHANNEL)
+                                {
+                                    let resumed = take_ready(&mut frame, &mut cursor, told_ready);
+                                    if let Some(link) = &mut link {
+                                        link.ready_at = Some(Instant::now());
+                                    }
+                                    tracing::debug!(
+                                        "[RemoteProxy] event socket ready (resumed: {resumed}, \
+                                         switched: {told_ready})"
+                                    );
+                                    *entry.ready.write().await = true;
+                                    told_ready = true;
+                                    told_down = false;
+                                    tell_down_at = None;
+                                } else if let Some(seq) = global_event_seq(&frame) {
+                                    if let Some(cursor) = &mut cursor {
+                                        cursor.seq = seq;
+                                    }
+                                }
+                                emit(frame).await;
+                            }
+                            None => tracing::warn!("[RemoteProxy] invalid WS JSON frame"),
+                        }
+                    }
+                    Some(Ok(Message::Ping(payload))) => {
+                        if let Some(link) = &mut link {
+                            if !send_ws_message(&mut link.socket, Message::Pong(payload)).await {
+                                lost = Some("a pong did not go through".into());
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
+                    Some(Ok(Message::Close(_))) | None => {
+                        lost = Some("the server closed it".into());
+                    }
+                    Some(Err(err)) => lost = Some(format!("read error: {err}")),
+                }
+            }
+            dialed = next_dialed(&mut dialer) => match dialed {
+                Ok(socket) => {
+                    if let Some(link) = &link {
+                        // The bytes of a large frame came in while it dialed:
+                        // the first line is alive, only busy.
+                        heartbeat.on_bytes(link.received.at());
+                        if !heartbeat.suspects() {
+                            dialer = None;
+                            continue;
+                        }
+                    }
+                    if let Some(dialer) = dialer.take() {
+                        if link.is_some() || dialer.failed > 0 {
+                            tracing::info!(
+                                "[RemoteProxy] event socket {} after {}ms, dial {}",
+                                if link.is_some() { "replaced a silent one" } else { "is back" },
+                                dialer.began.elapsed().as_millis(),
+                                dialer.started,
+                            );
+                        }
+                    }
+                    if let Some(old) = link.take() {
+                        *entry.ready.write().await = false;
+                        retire(old);
+                    }
+                    // We do not emit `__ready__` here; the remote server emits
+                    // the real one only after it has subscribed to its
+                    // broadcaster, and that is the readiness contract the
+                    // frontend relies on.
+                    //
+                    // Frames queued before belonged to the old socket. The
+                    // next ready reissues attaches with the current cursor;
+                    // stale detach frames must not cancel those renewed
+                    // subscriptions.
+                    while outbound_rx.try_recv().is_ok() {}
+                    heartbeat.reset(Instant::now());
+                    heartbeat.set_streaming(entry.is_streaming());
+                    link = Some(Link {
+                        received: last_received(&socket),
+                        socket,
+                        ready_at: None,
+                    });
+                    // One that opens but never says ready is no replacement.
+                    if told_ready {
+                        tell_down_at.get_or_insert(Instant::now() + WS_GIVE_UP);
+                    }
+                }
+                Err(WsConnectError::Unauthorized) => {
+                    *entry.ready.write().await = false;
                     emit(lifecycle_frame(WS_UNAUTHORIZED_CHANNEL)).await;
                     break;
                 }
-                // Diagnostics deliberately exclude handshake headers/body,
-                // which can contain echoed tokens or custom credentials.
-                tracing::warn!("[RemoteProxy] WS connect failed: {err}");
-                emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
-                fail_count = fail_count.saturating_add(1);
-                if backoff_sleep(shutdown_rx, &entry.probe, fail_count, attempt_started).await {
-                    break;
-                }
-                continue;
-            }
-        };
-
-        // Connect succeeded — reset the failure count. We do not emit
-        // `__ready__` here; the remote server emits the real `__ready__` only
-        // after it has subscribed to its broadcaster, and that is the
-        // readiness contract the frontend relies on.
-        fail_count = 0;
-        // Frames queued before a disconnect belonged to the old socket. The
-        // next ready reissues attaches with the current cursor; stale detach
-        // frames must not cancel those renewed subscriptions.
-        while outbound_rx.try_recv().is_ok() {}
-        heartbeat.reset(Instant::now());
-        heartbeat.set_streaming(entry.is_streaming());
-        let received = last_received(&socket);
-        // The health probe in flight for an overdue pong, if any.
-        let mut health_probe: Option<HealthProbe> = None;
-
-        // Read loop. Exits on shutdown, error, remote close, or a socket the
-        // heartbeat presumes dead.
-        loop {
-            tokio::select! {
-                biased;
-                changed = shutdown_rx.changed() => {
-                    if changed.is_err() || *shutdown_rx.borrow() {
-                        let _ = send_ws_message(&mut socket, Message::Close(None)).await;
-                        break 'reconnect;
-                    }
-                }
-                outbound = outbound_rx.recv() => match outbound {
-                    Some(text) => {
-                        if !send_ws_message(&mut socket, Message::Text(text.into())).await {
-                            tracing::warn!("[RemoteProxy] outbound WS send failed; reconnecting");
-                            break;
-                        }
-                    }
-                    None => {
-                        // Sender side dropped — only happens at proxy state
-                        // teardown; treat as graceful exit.
-                        let _ = send_ws_message(&mut socket, Message::Close(None)).await;
-                        break 'reconnect;
-                    }
-                },
-                // Polled before the heartbeat branches: a frame that has
-                // already arrived must count as proof of life before an
-                // overdue deadline is judged.
-                msg = socket.next() => {
-                    if let Some(Ok(frame)) = &msg {
-                        heartbeat.on_inbound(Instant::now(), matches!(frame, Message::Pong(_)));
-                        // Whatever a probe in flight would say is moot now.
-                        health_probe = None;
-                    }
-                    match msg {
-                        Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
-                            match json_frame(&message) {
-                                Some(frame) => {
-                                    if frame.get("channel").and_then(Value::as_str)
-                                        == Some(WS_READY_CHANNEL)
-                                    {
-                                        *entry.ready.write().await = true;
-                                    }
-                                    emit(frame).await;
-                                }
-                                None => tracing::warn!("[RemoteProxy] invalid WS JSON frame"),
-                            }
-                        }
-                        Some(Ok(Message::Ping(payload))) => {
-                            if !send_ws_message(&mut socket, Message::Pong(payload)).await {
-                                break;
-                            }
-                        }
-                        Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
-                        Some(Ok(Message::Close(_))) | None => {
-                            break;
-                        }
-                        Some(Err(err)) => {
-                            tracing::warn!("[RemoteProxy] WS read error: {err}");
-                            break;
-                        }
-                    }
-                }
-                // Frontend-requested liveness probe (tab visible / lid open):
-                // ping now under the short deadline instead of waiting for
-                // the next quiet interval.
-                _ = entry.probe.notified() => {
-                    if heartbeat.on_probe(Instant::now()) {
-                        if let Err(err) = send_heartbeat_ping(&mut socket).await {
-                            tracing::warn!("[RemoteProxy] probe ping failed: {err}");
-                            break;
-                        }
-                    }
-                }
-                _ = entry.streaming_changed.notified() => {
-                    heartbeat.set_streaming(entry.is_streaming());
-                }
-                // The pong is overdue and the health probe answered.
-                outcome = await_health_probe(&mut health_probe) => {
-                    health_probe = None;
-                    heartbeat.on_bytes(received.at());
-                    match heartbeat.on_probe_result(Instant::now(), outcome.0, outcome.1) {
-                        ProbeVerdict::Extend => {
-                            tracing::info!(
-                                "[RemoteProxy] pong overdue, but the server answered its health \
-                                 check in {}ms; keeping the socket",
-                                outcome.1.as_millis()
-                            );
-                            if let Err(err) = send_heartbeat_ping(&mut socket).await {
-                                tracing::warn!("[RemoteProxy] heartbeat ping failed: {err}");
-                                break;
-                            }
-                        }
-                        ProbeVerdict::Dead => {
+                Err(err) => {
+                    if let Some(dialer) = &mut dialer {
+                        dialer.failed = dialer.failed.saturating_add(1);
+                        // Diagnostics deliberately exclude handshake
+                        // headers/body, which can contain echoed tokens or
+                        // custom credentials.
+                        if dialer.failed == 1 || dialer.failed.is_multiple_of(20) {
                             tracing::warn!(
-                                "[RemoteProxy] WS stopped answering pings and its health check \
-                                 found {:?} after {}ms; reconnecting",
-                                outcome.0,
-                                outcome.1.as_millis()
+                                "[RemoteProxy] WS connect failed ({} so far): {err}",
+                                dialer.failed
                             );
-                            break;
                         }
-                        ProbeVerdict::Ignored => {}
+                    }
+                    // Before the first ready there is nothing to be quiet about.
+                    if link.is_none() && !told_ready && !told_down {
+                        told_down = true;
+                        emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
                     }
                 }
-                _ = tokio::time::sleep_until(heartbeat.next_deadline()) => {
-                    heartbeat.on_bytes(received.at());
-                    match heartbeat.on_deadline(Instant::now()) {
+            },
+            // Frontend-requested check (tab visible / lid open / "Reconnect
+            // now"): ping now under the short deadline, or dial now.
+            _ = entry.probe.notified() => {
+                let now = Instant::now();
+                if let Some(link) = &mut link {
+                    if heartbeat.on_probe(now) {
+                        if let Err(err) = send_heartbeat_ping(&mut link.socket).await {
+                            lost = Some(format!("probe ping failed: {err}"));
+                        }
+                    }
+                } else {
+                    outage_began = now;
+                }
+                if let Some(dialer) = &mut dialer {
+                    dialer.hurry(now, last_dial);
+                }
+            }
+            _ = entry.streaming_changed.notified() => {
+                heartbeat.set_streaming(entry.is_streaming());
+            }
+            _ = sleep_until_some(next_dial) => {
+                if let Some(link) = &link {
+                    heartbeat.on_bytes(link.received.at());
+                    if !heartbeat.suspects() {
+                        dialer = None;
+                        continue;
+                    }
+                }
+                // The first dial goes where the subscribe has just read; every
+                // later one to the connection as it is stored now.
+                if last_dial.is_some() {
+                    match refresh_target(target.clone()).await {
+                        Some(current) => target = current,
+                        None => break,
+                    }
+                }
+                let now = Instant::now();
+                last_dial = Some(now);
+                if let Some(dialer) = &mut dialer {
+                    let gap = dial_gap(
+                        now.saturating_duration_since(outage_began),
+                        rand::random::<f64>(),
+                    );
+                    dialer.start(
+                        Box::pin(dial_event_socket(target.clone(), cursor.clone())),
+                        now,
+                        gap,
+                    );
+                }
+            }
+            _ = sleep_until_some(tell_down_at) => {
+                tell_down_at = None;
+                told_ready = false;
+                told_down = true;
+                emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
+            }
+            _ = sleep_until_some(next_beat) => {
+                if let Some(link) = &mut link {
+                    heartbeat.on_bytes(link.received.at());
+                    let now = Instant::now();
+                    match heartbeat.on_deadline(now) {
                         HeartbeatAction::Ping => {
-                            if let Err(err) = send_heartbeat_ping(&mut socket).await {
-                                tracing::warn!("[RemoteProxy] heartbeat ping failed: {err}");
-                                break;
+                            if let Err(err) = send_heartbeat_ping(&mut link.socket).await {
+                                lost = Some(format!("heartbeat ping failed: {err}"));
                             }
                         }
-                        HeartbeatAction::Probe => {
-                            let probe = probe_remote_health(
-                                probe_client.clone(),
-                                target.base_url.clone(),
-                                target.token.clone(),
-                                target.headers.clone(),
-                                heartbeat.probe_timeout(),
-                            );
-                            health_probe = Some(Box::pin(async move {
-                                let started = Instant::now();
-                                let outcome = probe.await;
-                                (outcome, started.elapsed())
-                            }));
+                        HeartbeatAction::Suspect => {
+                            outage_began = now;
+                            dialer.get_or_insert_with(|| Dialer::new(now, last_dial));
                         }
                         HeartbeatAction::Dead => {
-                            tracing::warn!(
-                                "[RemoteProxy] WS stopped answering pings; presuming the socket \
-                                 died (sleep/wake?) and reconnecting"
-                            );
-                            break;
+                            lost = Some("it went silent, and no other could be opened".into());
+                            // This took long enough: the windows are told now.
+                            if told_ready {
+                                tell_down_at = Some(now);
+                            }
                         }
                         HeartbeatAction::Wait => {}
                     }
@@ -3007,18 +3061,75 @@ async fn run_ws_connection<R, RFut, F, Fut>(
             }
         }
 
-        // Disconnected (not via shutdown). Notify and try again. A drop is
-        // never evidence the token expired — only the next handshake can
-        // tell.
-        *entry.ready.write().await = false;
-        emit(lifecycle_frame(WS_DISCONNECTED_CHANNEL)).await;
-        fail_count = fail_count.saturating_add(1);
-        if backoff_sleep(shutdown_rx, &entry.probe, fail_count, attempt_started).await {
-            break;
+        if let Some(why) = lost {
+            let now = Instant::now();
+            *entry.ready.write().await = false;
+            if let Some(link) = link.take() {
+                tracing::warn!("[RemoteProxy] event socket lost, dialing: {why}");
+                // One that a restarting server drops right away continues the
+                // outage before it.
+                if link
+                    .ready_at
+                    .is_some_and(|at| now.saturating_duration_since(at) >= WS_SETTLED)
+                {
+                    outage_began = now;
+                }
+                retire(link);
+            }
+            // A drop is never evidence the token expired — only the next
+            // handshake can tell.
+            if told_ready {
+                tell_down_at.get_or_insert(now + WS_QUIET_SWITCH);
+            }
+            match &mut dialer {
+                Some(dialer) => dialer.hurry(now, last_dial),
+                None => dialer = Some(Dialer::new(now, last_dial)),
+            }
         }
     }
 
     *entry.ready.write().await = false;
+}
+
+/// Read the server's `__ready__`: where its global events stand, and whether
+/// the ones missed follow. Its payload becomes what the windows need to know
+/// (see [`run_ws_connection`]). A server that says nothing about its events
+/// (before they were numbered) resumes nothing.
+fn take_ready(frame: &mut Value, cursor: &mut Option<EventCursor>, switched: bool) -> bool {
+    let payload = &frame["payload"];
+    let resumed = payload["resumed"].as_bool().unwrap_or(false);
+    if !resumed {
+        *cursor = match (payload["instance"].as_str(), payload["seq"].as_u64()) {
+            (Some(instance), Some(seq)) => Some(EventCursor {
+                instance: instance.to_string(),
+                seq,
+            }),
+            _ => None,
+        };
+    }
+    frame["payload"] = serde_json::json!({ "resumed": resumed, "switched": switched });
+    resumed
+}
+
+/// The number of a global event; `None` for the attach protocol's frames.
+fn global_event_seq(frame: &Value) -> Option<u64> {
+    frame.get("channel")?;
+    frame.get("seq")?.as_u64()
+}
+
+/// Dial the event socket, offering to resume the global events after `cursor`.
+async fn dial_event_socket(
+    target: WsTarget,
+    cursor: Option<EventCursor>,
+) -> Result<RemoteWsSocket, WsConnectError> {
+    connect_with_subprotocol_auth(
+        &target.url,
+        WS_EVENT_PROTOCOL,
+        &target.token,
+        &target.headers,
+        cursor.as_ref(),
+    )
+    .await
 }
 
 pub(crate) type RemoteWsSocket =
@@ -3114,58 +3225,6 @@ async fn send_ws_message(socket: &mut RemoteWsSocket, message: Message) -> bool 
     )
 }
 
-/// The wait before reconnect attempt `fail_count` (1-based): 1 s doubling up
-/// to `WS_BACKOFF_MAX`, then spread over its upper half by `jitter` (a draw
-/// from `[0, 1)`), so every window — and every client — that lost the
-/// server together does not knock on its door in the same instant when it
-/// comes back.
-fn ws_backoff_delay(fail_count: u32, jitter: f64) -> Duration {
-    let shift = fail_count.saturating_sub(1).min(16);
-    let base = WS_BACKOFF_INITIAL
-        .saturating_mul(1u32 << shift)
-        .min(WS_BACKOFF_MAX);
-    base.mul_f64(0.5 + 0.5 * jitter.clamp(0.0, 1.0))
-}
-
-/// Sleep for the backoff before reconnect attempt `fail_count`
-/// (`ws_backoff_delay`). Returns `true` if shutdown was requested before or
-/// during the wait (or its sender is gone) — caller should exit its loop in
-/// that case.
-///
-/// `wake` (the entry's probe signal) cuts the wait short: a wake-up probe
-/// (lid opened, network back) or the user's "Reconnect now" means "try now",
-/// not "after the remaining 30 s". A request that landed while a connect
-/// attempt was in flight is kept as a `Notify` permit, so the retry after
-/// that attempt starts promptly too. Promptly, not at once: the next attempt
-/// still starts no sooner than `WS_MIN_RETRY_GAP` after `attempt_started`,
-/// so a stream of wake requests cannot turn the backoff into a tight loop.
-async fn backoff_sleep(
-    shutdown_rx: &mut watch::Receiver<bool>,
-    wake: &Notify,
-    fail_count: u32,
-    attempt_started: Instant,
-) -> bool {
-    if *shutdown_rx.borrow() {
-        return true;
-    }
-    let delay = ws_backoff_delay(fail_count, rand::random::<f64>());
-    let woken = tokio::select! {
-        biased;
-        changed = shutdown_rx.changed() => return changed.is_err() || *shutdown_rx.borrow(),
-        _ = wake.notified() => true,
-        _ = tokio::time::sleep(delay) => false,
-    };
-    if woken {
-        let earliest = attempt_started + WS_MIN_RETRY_GAP;
-        tokio::select! {
-            biased;
-            changed = shutdown_rx.changed() => return changed.is_err() || *shutdown_rx.borrow(),
-            _ = tokio::time::sleep_until(earliest) => {}
-        }
-    }
-    false
-}
-
 /// Forward a text frame from the remote WS to all current subscribers of
 /// this connection. The remote codeg-server's `ws.rs` emits frames shaped
 /// `{ "channel": "...", "payload": ... }` (see `WebEventBroadcaster`).
@@ -3251,14 +3310,34 @@ async fn connect_with_subprotocol_auth(
     protocol: &str,
     token: &str,
     custom_headers: &HeaderMap,
+    resume: Option<&EventCursor>,
 ) -> Result<RemoteWsSocket, WsConnectError> {
-    let request = ws_request_with_subprotocol_auth(ws_url, protocol, token, custom_headers)
+    let mut request = ws_request_with_subprotocol_auth(ws_url, protocol, token, custom_headers)
         .map_err(|_| WsConnectError::Retryable("invalid WebSocket request".into()))?;
+    if let Some(EventCursor { instance, seq }) = resume {
+        offer_protocol(
+            &mut request,
+            &format!("{RESUME_PROTOCOL_PREFIX}{instance}.{seq}"),
+        );
+    }
     let (stream, _resp) = tokio::time::timeout(WS_CONNECT_TIMEOUT, connect_remote_ws(request))
         .await
         .map_err(|_| WsConnectError::Retryable("WebSocket connect timed out".into()))?
         .map_err(WsConnectError::from)?;
     Ok(stream)
+}
+
+/// Add one more subprotocol to those `request` offers. One that a header
+/// cannot carry (an odd name from the server) is left out.
+fn offer_protocol(request: &mut Request, protocol: &str) {
+    let headers = request.headers_mut();
+    let offered = headers
+        .get("sec-websocket-protocol")
+        .and_then(|value| value.to_str().ok())
+        .map(|offered| format!("{offered}, {protocol}"));
+    if let Some(value) = offered.and_then(|offered| HeaderValue::from_str(&offered).ok()) {
+        headers.insert("sec-websocket-protocol", value);
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -3455,7 +3534,7 @@ mod tests {
         );
     }
 
-    // ─── Heartbeat (dead-socket detection) ──────────────────────────────
+    // ─── Heartbeat (when a second line is opened) ───────────────────────
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
@@ -3469,156 +3548,86 @@ mod tests {
     }
 
     #[test]
-    fn bytes_of_a_frame_on_its_way_keep_the_socket_and_their_end_starts_the_clock() {
-        let t0 = Instant::now();
-        let mut hb = Heartbeat::new(t0);
-        // A large frame has begun: no ping while its bytes keep coming.
-        hb.on_bytes(t0 + secs(14));
-        assert_eq!(
-            hb.on_deadline(t0 + WS_HEARTBEAT_INTERVAL),
-            HeartbeatAction::Wait
-        );
-        assert_eq!(hb.next_deadline(), t0 + secs(14) + WS_HEARTBEAT_INTERVAL);
-
-        // Pinged in a lull; its pong waits behind the rest of the frame.
-        let sent = t0 + secs(29);
-        assert_eq!(hb.on_deadline(sent), HeartbeatAction::Ping);
-        hb.on_bytes(sent + secs(9));
-        let due = sent + secs(9) + WS_PONG_TIMEOUT;
-        assert_eq!(
-            hb.on_deadline(sent + WS_PONG_TIMEOUT),
-            HeartbeatAction::Wait
-        );
-        assert_eq!(hb.next_deadline(), due);
-
-        // Nothing for a whole deadline: the health probe is asked, over the
-        // same full line. What it finds is moot once bytes come in again.
-        assert_eq!(hb.on_deadline(due), HeartbeatAction::Probe);
-        hb.on_bytes(due + secs(2));
-        assert_eq!(
-            hb.on_probe_result(due + secs(8), ProbeOutcome::TimedOut, secs(8)),
-            ProbeVerdict::Ignored
-        );
-
-        // The bytes stop for good. From the last one on it is a silent socket
-        // with a ping out.
-        let last = due + secs(2);
-        assert_eq!(hb.next_deadline(), last + WS_PONG_TIMEOUT);
-        assert_eq!(
-            hb.on_deadline(last + WS_PONG_TIMEOUT),
-            HeartbeatAction::Probe
-        );
-        assert_eq!(
-            hb.on_probe_result(last + secs(11), ProbeOutcome::Unreachable, secs(1)),
-            ProbeVerdict::Dead
-        );
-    }
-
-    #[test]
-    fn heartbeat_pings_after_a_quiet_interval_then_probes_when_the_pong_is_overdue() {
+    fn a_ping_without_an_answer_asks_for_a_second_line_and_only_then_ends() {
         let t0 = Instant::now();
         let mut hb = Heartbeat::new(t0);
         assert_eq!(hb.next_deadline(), t0 + WS_HEARTBEAT_INTERVAL);
         // Consulted early (spurious wake): nothing to do yet.
         assert_eq!(hb.on_deadline(t0 + secs(1)), HeartbeatAction::Wait);
         let sent = pinged(&mut hb, t0);
-        assert_eq!(hb.next_deadline(), sent + WS_PONG_TIMEOUT);
+        assert!(!hb.suspects());
+        let due = sent + WS_PATIENCE_MIN;
+        assert_eq!(hb.next_deadline(), due);
         assert_eq!(hb.on_deadline(sent + secs(1)), HeartbeatAction::Wait);
-        // Overdue: ask the server before giving up on the socket.
-        assert_eq!(
-            hb.on_deadline(sent + WS_PONG_TIMEOUT),
-            HeartbeatAction::Probe
-        );
-        let probe_at = sent + WS_PONG_TIMEOUT;
-        assert_eq!(
-            hb.next_deadline(),
-            probe_at + WS_HEALTH_PROBE_TIMEOUT + WS_HEALTH_PROBE_SLACK
-        );
-        // Unreachable: the link is down.
-        assert_eq!(
-            hb.on_probe_result(probe_at + secs(1), ProbeOutcome::Unreachable, secs(1)),
-            ProbeVerdict::Dead
-        );
+        assert_eq!(hb.on_deadline(due), HeartbeatAction::Suspect);
+        assert!(hb.suspects());
+        assert_eq!(hb.next_deadline(), due + WS_GIVE_UP);
+        assert_eq!(hb.on_deadline(due + WS_GIVE_UP), HeartbeatAction::Dead);
     }
 
     #[test]
-    fn heartbeat_keeps_a_socket_whose_server_answers_and_extends_its_deadline() {
+    fn a_late_answer_calls_the_second_line_off_and_earns_more_patience() {
         let t0 = Instant::now();
         let mut hb = Heartbeat::new(t0);
         let sent = pinged(&mut hb, t0);
-        let probe_at = sent + WS_PONG_TIMEOUT;
-        assert_eq!(hb.on_deadline(probe_at), HeartbeatAction::Probe);
-        let answered = probe_at + Duration::from_millis(40);
         assert_eq!(
-            hb.on_probe_result(answered, ProbeOutcome::Alive, Duration::from_millis(40)),
-            ProbeVerdict::Extend
+            hb.on_deadline(sent + WS_PATIENCE_MIN),
+            HeartbeatAction::Suspect
         );
-        assert_eq!(hb.next_deadline(), answered + WS_PONG_TIMEOUT);
-        // The pong finally lands: settled, and its delay is remembered.
-        let pong = sent + secs(14);
+        let pong = sent + Duration::from_millis(1800);
         hb.on_inbound(pong, true);
+        assert!(!hb.suspects());
         assert_eq!(hb.next_deadline(), pong + WS_HEARTBEAT_INTERVAL);
-        // The next ping gets 3 × 14 s, capped at the ceiling.
-        let sent2 = pong + WS_HEARTBEAT_INTERVAL;
-        assert_eq!(hb.on_deadline(sent2), HeartbeatAction::Ping);
-        assert_eq!(hb.next_deadline(), sent2 + WS_PONG_CEILING);
+        // Twice the round trip just seen, and no more than the most.
+        let sent = pong + WS_HEARTBEAT_INTERVAL;
+        assert_eq!(hb.on_deadline(sent), HeartbeatAction::Ping);
+        assert_eq!(hb.next_deadline(), sent + Duration::from_millis(3600));
+        hb.on_inbound(sent + secs(9), true);
+        let sent = sent + secs(9) + WS_HEARTBEAT_INTERVAL;
+        assert_eq!(hb.on_deadline(sent), HeartbeatAction::Ping);
+        assert_eq!(hb.next_deadline(), sent + WS_PATIENCE_MAX);
     }
 
     #[test]
-    fn heartbeat_gives_up_after_the_last_extension() {
+    fn bytes_of_a_frame_on_its_way_keep_the_socket_and_their_end_starts_the_clock() {
         let t0 = Instant::now();
         let mut hb = Heartbeat::new(t0);
-        pinged(&mut hb, t0);
-        for _ in 0..WS_MAX_DEADLINE_EXTENSIONS {
-            let now = hb.next_deadline();
-            assert_eq!(hb.on_deadline(now), HeartbeatAction::Probe);
-            assert_eq!(
-                hb.on_probe_result(now, ProbeOutcome::Alive, Duration::ZERO),
-                ProbeVerdict::Extend
-            );
-        }
-        let now = hb.next_deadline();
-        assert_eq!(hb.on_deadline(now), HeartbeatAction::Dead);
-    }
+        // A large frame has begun: no ping while its bytes keep coming.
+        hb.on_bytes(t0 + secs(7));
+        assert_eq!(
+            hb.on_deadline(t0 + WS_HEARTBEAT_INTERVAL),
+            HeartbeatAction::Wait
+        );
+        assert_eq!(hb.next_deadline(), t0 + secs(7) + WS_HEARTBEAT_INTERVAL);
 
-    #[test]
-    fn heartbeat_counts_a_timed_out_probe_so_the_next_socket_is_more_patient() {
-        let t0 = Instant::now();
-        let mut hb = Heartbeat::new(t0);
-        let sent = pinged(&mut hb, t0);
-        let probe_at = sent + WS_PONG_TIMEOUT;
-        assert_eq!(hb.on_deadline(probe_at), HeartbeatAction::Probe);
+        // Pinged in a lull; its pong waits behind the rest of the frame.
+        let sent = t0 + secs(7) + WS_HEARTBEAT_INTERVAL;
+        assert_eq!(hb.on_deadline(sent), HeartbeatAction::Ping);
+        hb.on_bytes(sent + secs(1));
+        let due = sent + secs(1) + WS_PATIENCE_MIN;
         assert_eq!(
-            hb.on_probe_result(
-                probe_at + WS_HEALTH_PROBE_TIMEOUT,
-                ProbeOutcome::TimedOut,
-                WS_HEALTH_PROBE_TIMEOUT
-            ),
-            ProbeVerdict::Dead
+            hb.on_deadline(sent + WS_PATIENCE_MIN),
+            HeartbeatAction::Wait
         );
-        // Reconnected: 3 × 8 s now, for the pong and for the next probe.
-        let t1 = probe_at + secs(20);
-        hb.reset(t1);
-        let sent = pinged(&mut hb, t1);
-        assert_eq!(hb.next_deadline(), sent + secs(24));
-        assert_eq!(hb.probe_timeout(), WS_HEALTH_PROBE_CEILING);
-    }
+        assert_eq!(hb.next_deadline(), due);
 
-    #[test]
-    fn heartbeat_ignores_a_probe_result_once_a_frame_settled_the_ping() {
-        let t0 = Instant::now();
-        let mut hb = Heartbeat::new(t0);
-        let sent = pinged(&mut hb, t0);
+        // Nothing for that long: a second line. More bytes call it off.
+        assert_eq!(hb.on_deadline(due), HeartbeatAction::Suspect);
+        hb.on_bytes(due + secs(1));
+        assert!(!hb.suspects());
+
+        // The bytes stop for good. From the last one on it is a silent socket
+        // with a ping out.
+        let last = due + secs(1);
+        assert_eq!(hb.next_deadline(), last + WS_PATIENCE_MIN);
         assert_eq!(
-            hb.on_deadline(sent + WS_PONG_TIMEOUT),
-            HeartbeatAction::Probe
+            hb.on_deadline(last + WS_PATIENCE_MIN),
+            HeartbeatAction::Suspect
         );
-        hb.on_inbound(sent + secs(11), false);
         assert_eq!(
-            hb.on_probe_result(sent + secs(12), ProbeOutcome::Unreachable, secs(2)),
-            ProbeVerdict::Ignored
+            hb.on_deadline(last + WS_PATIENCE_MIN + WS_GIVE_UP),
+            HeartbeatAction::Dead
         );
-        assert_eq!(hb.next_deadline(), sent + secs(11) + WS_HEARTBEAT_INTERVAL);
     }
 
     #[test]
@@ -3627,19 +3636,19 @@ mod tests {
         let mut hb = Heartbeat::new(t0);
         // A busy stream is never pinged: each frame restarts the quiet interval.
         for i in 1..=5 {
-            let now = t0 + secs(10 * i);
+            let now = t0 + secs(7 * i);
             hb.on_inbound(now, false);
             assert_eq!(hb.next_deadline(), now + WS_HEARTBEAT_INTERVAL);
             assert_eq!(hb.on_deadline(now + secs(5)), HeartbeatAction::Wait);
         }
         // An outstanding ping is settled by whatever arrives — no pong needed,
         // but only a pong is a round-trip sample.
-        let quiet = t0 + secs(50) + WS_HEARTBEAT_INTERVAL;
+        let quiet = t0 + secs(35) + WS_HEARTBEAT_INTERVAL;
         assert_eq!(hb.on_deadline(quiet), HeartbeatAction::Ping);
-        hb.on_inbound(quiet + secs(9), false);
+        hb.on_inbound(quiet + secs(1), false);
         assert_eq!(hb.rtt.p95(), None);
         assert_eq!(
-            hb.on_deadline(quiet + WS_PONG_TIMEOUT),
+            hb.on_deadline(quiet + WS_PATIENCE_MIN),
             HeartbeatAction::Wait
         );
     }
@@ -3652,140 +3661,136 @@ mod tests {
         assert_eq!(hb.next_deadline(), t0 + WS_STREAM_HEARTBEAT_INTERVAL);
         let sent = pinged(&mut hb, t0);
         assert_eq!(sent, t0 + WS_STREAM_HEARTBEAT_INTERVAL);
-        assert_eq!(hb.next_deadline(), sent + WS_STREAM_PONG_TIMEOUT);
-        let probe_at = sent + WS_STREAM_PONG_TIMEOUT;
-        assert_eq!(hb.on_deadline(probe_at), HeartbeatAction::Probe);
-        assert_eq!(
-            hb.next_deadline(),
-            probe_at + WS_HEALTH_PROBE_STREAM_TIMEOUT + WS_HEALTH_PROBE_SLACK
-        );
+        assert_eq!(hb.next_deadline(), sent + WS_PATIENCE_MIN);
     }
 
     #[test]
-    fn heartbeat_probe_pings_at_once_under_the_short_deadline() {
+    fn a_check_from_the_window_pings_at_once_with_less_patience() {
         let t0 = Instant::now();
         let mut hb = Heartbeat::new(t0);
         let now = t0 + secs(3);
-        assert!(
-            hb.on_probe(now),
-            "no ping outstanding: the probe must send one"
-        );
-        assert_eq!(hb.next_deadline(), now + WS_PROBE_PONG_TIMEOUT);
-        assert_eq!(
-            hb.on_deadline(now + WS_PROBE_PONG_TIMEOUT),
-            HeartbeatAction::Probe
-        );
-    }
+        assert!(hb.on_probe(now), "no ping outstanding: one must go out");
+        assert_eq!(hb.next_deadline(), now + WS_WAKE_PATIENCE_MIN);
 
-    #[test]
-    fn heartbeat_probe_pulls_in_a_recent_ping_and_replaces_a_stale_one() {
-        let t0 = Instant::now();
-        // Probe 1 s after a ping: 1 s + 4 s beats the ping's own 10 s; no resend.
+        // Right after a ping: it is not resent, its deadline is pulled in.
         let mut hb = Heartbeat::new(t0);
         let sent = pinged(&mut hb, t0);
-        let probe_at = sent + secs(1);
-        assert!(!hb.on_probe(probe_at));
-        assert_eq!(hb.next_deadline(), probe_at + WS_PROBE_PONG_TIMEOUT);
-        // A ping older than the wake deadline (sent before a sleep): a fresh
-        // one goes out, since a write is what makes a dead socket fail fast.
+        let check = sent + Duration::from_millis(200);
+        assert!(!hb.on_probe(check));
+        assert_eq!(hb.next_deadline(), check + WS_WAKE_PATIENCE_MIN);
+
+        // A ping sent before a sleep is replaced, since a write is what makes a
+        // dead socket fail fast.
         let mut hb = Heartbeat::new(t0);
         let sent = pinged(&mut hb, t0);
-        let late_probe = sent + secs(9);
-        assert!(hb.on_probe(late_probe));
-        assert_eq!(hb.next_deadline(), late_probe + WS_PROBE_PONG_TIMEOUT);
-        // A probe in flight is left to decide.
+        let late = sent + Duration::from_millis(1400);
+        assert!(hb.on_probe(late));
         assert_eq!(
-            hb.on_deadline(late_probe + WS_PROBE_PONG_TIMEOUT),
-            HeartbeatAction::Probe
+            hb.on_deadline(late + WS_WAKE_PATIENCE_MIN),
+            HeartbeatAction::Suspect
         );
-        assert!(!hb.on_probe(late_probe + secs(5)));
+        // With the second line on its way there is nothing to add.
+        assert!(!hb.on_probe(late + secs(1)));
     }
 
     #[test]
     fn rtt_window_reports_the_nearest_rank_95th_percentile() {
         let mut window = RttWindow::default();
         assert_eq!(window.p95(), None);
+        assert_eq!(window.patience(secs(1), secs(4)), secs(1));
         for ms in 1..=20u64 {
-            window.add(Duration::from_millis(ms * 10));
+            window.add(Duration::from_millis(ms * 100));
         }
-        // 16 kept (50..=200 ms); rank ceil(0.95 × 16) = 16 → the largest.
-        assert_eq!(window.p95(), Some(Duration::from_millis(200)));
-        assert_eq!(adaptive_deadline(None, secs(10), secs(30)), secs(10));
-        assert_eq!(
-            adaptive_deadline(Some(Duration::from_millis(200)), secs(10), secs(30)),
-            secs(10)
-        );
-        assert_eq!(adaptive_deadline(Some(secs(5)), secs(10), secs(30)), secs(15));
-        assert_eq!(adaptive_deadline(Some(secs(20)), secs(10), secs(30)), secs(30));
+        // 16 kept (500..=2000 ms); rank ceil(0.95 × 16) = 16 → the largest.
+        assert_eq!(window.p95(), Some(secs(2)));
+        assert_eq!(window.patience(secs(1), secs(10)), secs(4));
+        assert_eq!(window.patience(secs(5), secs(10)), secs(5));
+        assert_eq!(window.patience(secs(1), secs(3)), secs(3));
     }
 
-    /// Accept connections and answer each health probe with `response`, or
-    /// never answer when `None` (a server too busy to respond).
-    async fn serve_health(listener: tokio::net::TcpListener, response: Option<&'static str>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(async move {
-                let mut buf = vec![0u8; 4096];
-                let _ = stream.read(&mut buf).await;
-                match response {
-                    Some(text) => {
-                        let _ = stream.write_all(text.as_bytes()).await;
-                        let _ = stream.flush().await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            });
+    // ─── Dialing: how soon a line that comes back is taken ──────────────
+
+    #[test]
+    fn dials_start_close_together_at_first_and_further_apart_later() {
+        let ms = |down: u64, jitter: f64| dial_gap(secs(down), jitter).as_millis();
+        assert_eq!(ms(0, 0.5), 1_500);
+        assert_eq!(ms(59, 0.5), 1_500);
+        assert_eq!(ms(60, 0.5), 5_000);
+        assert_eq!(ms(299, 0.5), 5_000);
+        assert_eq!(ms(300, 0.5), 15_000);
+        assert_eq!(ms(86_400, 0.5), 15_000);
+        // Up to a fifth either way, and a draw outside [0, 1) is clamped.
+        assert_eq!(ms(0, 0.0), 1_200);
+        assert_eq!(ms(0, 1.0), 1_800);
+        assert_eq!(ms(0, -3.0), 1_200);
+        assert_eq!(ms(0, 7.0), 1_800);
+    }
+
+    /// When dials start over an outage in which every packet is lost: each
+    /// takes its whole timeout to fail.
+    fn dial_starts(outage: Duration) -> Vec<Duration> {
+        let t0 = Instant::now();
+        let mut starts = vec![];
+        let mut ends: Vec<Instant> = vec![];
+        let mut next = t0;
+        while next < t0 + outage {
+            ends.retain(|end| *end > next);
+            if ends.len() >= WS_MAX_DIALS {
+                next = *ends.iter().min().unwrap();
+                continue;
+            }
+            starts.push(next - t0);
+            ends.push(next + WS_CONNECT_TIMEOUT);
+            next += dial_gap(next - t0, 0.5).max(WS_MIN_DIAL_GAP);
         }
+        starts
     }
 
-    async fn probe_against(response: Option<&'static str>, timeout: Duration) -> ProbeOutcome {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(serve_health(listener, response));
-        let outcome = probe_remote_health(
-            proxy_http_client_builder().build().unwrap(),
-            format!("http://{addr}/"),
-            "token".into(),
-            HeaderMap::new(),
-            timeout,
-        )
-        .await;
-        server.abort();
-        outcome
+    #[test]
+    fn a_line_that_comes_back_never_waits_long_for_a_dial() {
+        let longest_gap = |outage: u64| {
+            dial_starts(secs(outage))
+                .windows(2)
+                .map(|pair| pair[1] - pair[0])
+                .max()
+                .unwrap()
+        };
+        // In the first minute, and in the first five.
+        assert!(
+            longest_gap(60) <= Duration::from_millis(3_600),
+            "{:?}",
+            longest_gap(60)
+        );
+        assert!(longest_gap(300) <= secs(5));
+        assert!(longest_gap(3_600) <= secs(15));
     }
 
-    #[tokio::test]
-    async fn health_probe_tells_a_live_server_from_a_failing_or_silent_one() {
-        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
-        let down = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let expired = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        assert_eq!(probe_against(Some(ok), secs(5)).await, ProbeOutcome::Alive);
+    #[tokio::test(start_paused = true)]
+    async fn a_check_from_the_window_starts_a_dial_but_not_a_tight_loop() {
+        let t0 = Instant::now();
+        // The first one goes out at once, or a moment after the last one.
+        assert_eq!(Dialer::new(t0, None).next_start(), Some(t0));
         assert_eq!(
-            probe_against(Some(down), secs(5)).await,
-            ProbeOutcome::Unreachable
+            Dialer::new(t0, Some(t0)).next_start(),
+            Some(t0 + WS_MIN_DIAL_GAP)
         );
-        assert_eq!(
-            probe_against(Some(expired), secs(5)).await,
-            ProbeOutcome::Unreachable
-        );
-        assert_eq!(
-            probe_against(None, Duration::from_millis(300)).await,
-            ProbeOutcome::TimedOut
-        );
-        // Nothing listening at all.
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = closed.local_addr().unwrap();
-        drop(closed);
-        let outcome = probe_remote_health(
-            proxy_http_client_builder().build().unwrap(),
-            format!("http://{addr}"),
-            "token".into(),
-            HeaderMap::new(),
-            secs(5),
-        )
-        .await;
-        assert_eq!(outcome, ProbeOutcome::Unreachable);
+        let mut dialer = Dialer::new(t0, None);
+        dialer.start(Box::pin(std::future::pending()), t0, secs(15));
+        assert_eq!(dialer.next_start(), Some(t0 + secs(15)));
+        // Asked for as fast as calls can fail (a server that is down once had
+        // ten attempts a second): still one a second.
+        for ms in [1, 20, 300] {
+            dialer.hurry(t0 + Duration::from_millis(ms), Some(t0));
+            assert_eq!(dialer.next_start(), Some(t0 + WS_MIN_DIAL_GAP));
+        }
+        // With all under way, they were sent into the network that is gone.
+        for _ in 1..WS_MAX_DIALS {
+            dialer.start(Box::pin(std::future::pending()), t0, secs(1));
+        }
+        assert_eq!(dialer.next_start(), None);
+        dialer.hurry(t0 + secs(3), Some(t0));
+        assert_eq!(dialer.next_start(), Some(t0 + secs(1)));
+        assert!(dialer.dials.is_empty());
     }
 
     // ─── Handshake failure classification ───────────────────────────────
@@ -4551,20 +4556,10 @@ mod tests {
 
     fn test_ws_target(url: String) -> WsTarget {
         WsTarget {
-            base_url: test_base_url(&url),
             url,
             token: "private-token-sentinel".into(),
             headers: HeaderMap::new(),
         }
-    }
-
-    /// The HTTP base a test socket URL (`ws://{address}/ws/events`) belongs
-    /// to: where the heartbeat's health probe goes.
-    fn test_base_url(ws_url: &str) -> String {
-        ws_url
-            .replacen("ws://", "http://", 1)
-            .trim_end_matches(WS_EVENTS_PATH)
-            .to_string()
     }
 
     /// A loop whose connection is never edited: every retry dials `url`.
@@ -4587,7 +4582,6 @@ mod tests {
                 target,
                 refresh_target,
                 &loop_entry,
-                &reqwest::Client::new(),
                 &mut shutdown_rx,
                 &mut outbound_rx,
                 |frame| {
@@ -4684,20 +4678,14 @@ mod tests {
             next_test_frame(&mut client.frames).await["channel"],
             WS_READY_CHANNEL
         );
-        let mut disconnects = 0;
-        loop {
-            let frame = next_test_frame(&mut client.frames).await;
-            assert_ne!(frame["channel"], WS_UNAUTHORIZED_CHANNEL);
-            if frame["channel"] == WS_READY_CHANNEL {
-                break;
-            }
-            if frame["channel"] == WS_DISCONNECTED_CHANNEL {
-                disconnects += 1;
-            }
-        }
-        assert!(
-            disconnects >= 4,
-            "the proxy must survive the old three-failure cutoff"
+        // Told once, however many dials fail, and up again after the fourth.
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_DISCONNECTED_CHANNEL
+        );
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
         );
         client
             .outbound
@@ -4747,7 +4735,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ws_loop_recovers_a_half_open_socket_and_cancels_backoff_on_shutdown() {
+    async fn ws_loop_gives_up_a_dead_socket_and_stops_dialing_on_shutdown() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -4770,8 +4758,8 @@ mod tests {
         );
         tokio::time::pause();
         // Past the quiet interval the heartbeat pings. No pong comes back, and
-        // the health probe gets no answer either (the server holds its
-        // listener without serving it), so the socket is presumed dead.
+        // the second line gets no answer either (the server holds its listener
+        // without serving it), so the socket is given up.
         tokio::time::advance(WS_HEARTBEAT_INTERVAL).await;
         assert_eq!(
             next_test_frame(&mut client.frames).await["channel"],
@@ -4782,8 +4770,245 @@ mod tests {
         server.abort();
     }
 
+    /// `__ready__` as a server that numbers its global events sends it.
+    fn ready(instance: &str, seq: u64, resumed: bool) -> Message {
+        let frame = serde_json::json!({
+            "channel": WS_READY_CHANNEL,
+            "payload": { "instance": instance, "seq": seq, "resumed": resumed },
+        });
+        Message::Text(frame.to_string().into())
+    }
+
+    fn global_event(seq: u64) -> Message {
+        let frame = serde_json::json!({ "channel": "app://test", "payload": seq, "seq": seq });
+        Message::Text(frame.to_string().into())
+    }
+
+    /// Accept one socket and note the subprotocols it offered.
+    // tungstenite fixes the handshake callback's error type to an HTTP response.
+    #[allow(clippy::result_large_err)]
+    async fn accept_noting_offer(
+        stream: tokio::net::TcpStream,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        String,
+    ) {
+        let mut offered = String::new();
+        let socket = tokio_tungstenite::accept_hdr_async(
+            stream,
+            |request: &Request,
+             mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                offered = request.headers()["sec-websocket-protocol"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                response.headers_mut().insert(
+                    "sec-websocket-protocol",
+                    HeaderValue::from_static(WS_EVENT_PROTOCOL),
+                );
+                Ok(response)
+            },
+        )
+        .await
+        .unwrap();
+        (socket, offered)
+    }
+
+    /// A connection that is stuck rather than dead: open, but nothing comes any
+    /// more, while a new one is answered at once. It used to be kept for as long
+    /// as health checks passed. Now a second line takes over, the windows are
+    /// never told that anything was lost, and they get what they missed.
+    #[tokio::test]
+    async fn ws_loop_replaces_a_stuck_socket_without_the_windows_noticing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut stuck, offered) = accept_noting_offer(stream).await;
+            assert!(!offered.contains(RESUME_PROTOCOL_PREFIX), "{offered}");
+            stuck.send(ready("run1", 5, false)).await.unwrap();
+            stuck.send(global_event(6)).await.unwrap();
+            // Not read any more, so not even pings are answered.
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut socket, offered) = accept_noting_offer(stream).await;
+            assert!(offered.contains("codeg-resume.run1.6"), "{offered}");
+            socket.send(ready("run1", 8, true)).await.unwrap();
+            for seq in [7, 8, 9] {
+                socket.send(global_event(seq)).await.unwrap();
+            }
+            while let Some(Ok(_)) = socket.next().await {}
+            drop(stuck);
+        });
+        let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+        client.entry.set_subscription_streaming("window", true);
+        let first = next_test_frame(&mut client.frames).await;
+        assert_eq!(first["channel"], WS_READY_CHANNEL);
+        assert_eq!(
+            first["payload"],
+            serde_json::json!({ "resumed": false, "switched": false })
+        );
+        assert_eq!(next_test_frame(&mut client.frames).await["seq"], 6);
+        let silent_since = Instant::now();
+
+        let second = next_test_frame(&mut client.frames).await;
+        assert_eq!(second["channel"], WS_READY_CHANNEL, "{second}");
+        assert_eq!(
+            second["payload"],
+            serde_json::json!({ "resumed": true, "switched": true })
+        );
+        let took = silent_since.elapsed();
+        assert!(
+            took <= WS_STREAM_HEARTBEAT_INTERVAL + WS_PATIENCE_MIN + secs(1),
+            "{took:?}"
+        );
+        for seq in [7, 8, 9] {
+            assert_eq!(next_test_frame(&mut client.frames).await["seq"], seq);
+        }
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.await.unwrap();
+    }
+
+    /// A server that is only slow keeps its line: the second one is dropped as
+    /// soon as the first speaks again.
+    #[tokio::test]
+    async fn ws_loop_keeps_a_slow_socket_that_answers_before_the_second_line() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (dialed_tx, dialed) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            socket.send(ready("run1", 1, false)).await.unwrap();
+            // The second line connects and gets no answer to its handshake,
+            // as from a server too busy for it.
+            let (second, _) = listener.accept().await.unwrap();
+            dialed_tx.send(()).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            socket.send(global_event(2)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            socket.send(global_event(3)).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+            drop(second);
+        });
+        let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+        client.entry.set_subscription_streaming("window", true);
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+        dialed.await.unwrap();
+        for seq in [2, 3] {
+            assert_eq!(next_test_frame(&mut client.frames).await["seq"], seq);
+        }
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.await.unwrap();
+    }
+
+    /// A socket the server closes is replaced before the windows are told.
+    #[tokio::test]
+    async fn ws_loop_says_nothing_of_a_socket_replaced_at_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            socket.send(ready("run1", 1, false)).await.unwrap();
+            tokio::time::sleep(WS_MIN_DIAL_GAP).await;
+            socket.close(None).await.unwrap();
+            // Another server run: nothing to resume.
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut socket, offered) = accept_noting_offer(stream).await;
+            assert!(offered.contains("codeg-resume.run1.1"), "{offered}");
+            socket.send(ready("run2", 0, false)).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+        for switched in [false, true] {
+            let frame = next_test_frame(&mut client.frames).await;
+            assert_eq!(frame["channel"], WS_READY_CHANNEL, "{frame}");
+            assert_eq!(
+                frame["payload"],
+                serde_json::json!({ "resumed": false, "switched": switched })
+            );
+        }
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.await.unwrap();
+    }
+
+    /// Dials overlap: while the first ones hang (sent into a dead network), a
+    /// later one is answered at once. One at a time, it would have waited for
+    /// their timeouts.
+    #[tokio::test]
+    async fn ws_loop_takes_a_line_that_comes_back_while_older_dials_hang() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (back_tx, back) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            // Two dials go unanswered.
+            let first = listener.accept().await.unwrap();
+            let second = listener.accept().await.unwrap();
+            back_tx.send(Instant::now()).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_test_socket(stream).await;
+            socket.send(ready("run1", 1, false)).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+            drop((first, second));
+        });
+        let mut client = start_test_socket_loop(format!("ws://{address}/ws/events"));
+        assert_eq!(
+            next_test_frame(&mut client.frames).await["channel"],
+            WS_READY_CHANNEL
+        );
+        let took = back.await.unwrap().elapsed();
+        assert!(took <= secs(2), "{took:?}");
+        client.shutdown.send(true).unwrap();
+        client.task.await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn a_ready_frame_moves_the_cursor_only_when_the_events_do_not_follow() {
+        let frame = |instance: &str, seq: u64, resumed: bool| {
+            serde_json::json!({
+                "channel": WS_READY_CHANNEL,
+                "payload": { "instance": instance, "seq": seq, "resumed": resumed },
+            })
+        };
+        let at = |instance: &str, seq: u64| {
+            Some(EventCursor {
+                instance: instance.into(),
+                seq,
+            })
+        };
+        let mut cursor = None;
+        assert!(!take_ready(&mut frame("a", 7, false), &mut cursor, false));
+        assert_eq!(cursor, at("a", 7));
+        // Resumed: 8 to 12 are on their way, and only they move it.
+        assert!(take_ready(&mut frame("a", 12, true), &mut cursor, true));
+        assert_eq!(cursor, at("a", 7));
+        assert!(!take_ready(&mut frame("b", 3, false), &mut cursor, true));
+        assert_eq!(cursor, at("b", 3));
+        // A server from before the events were numbered.
+        let mut old = lifecycle_frame(WS_READY_CHANNEL);
+        assert!(!take_ready(&mut old, &mut cursor, true));
+        assert_eq!(cursor, None);
+        assert_eq!(old["payload"]["switched"], true);
+        // Only global events carry a number of their own.
+        assert_eq!(
+            global_event_seq(&serde_json::json!({"channel": "x", "seq": 4})),
+            Some(4)
+        );
+        assert_eq!(
+            global_event_seq(&serde_json::json!({"type": "event", "seq": 4})),
+            None
+        );
+    }
+
     /// Greets one event socket, then sends the first `sent` bytes of `frame` at
-    /// 100 KB/s. Nothing else is served, so a health probe gets no answer, as
+    /// 100 KB/s. Nothing else is served, so a second line gets no answer, as
     /// over a line this full. Resolves with the connection, still open, once
     /// the bytes are out.
     async fn serve_slow_frame(
@@ -4863,8 +5088,8 @@ mod tests {
     }
 
     /// A line that dies in the middle of such a frame is noticed as soon as one
-    /// that dies between frames: a quiet interval, a pong and a health probe
-    /// after the last byte.
+    /// that dies between frames: a quiet interval, a ping and a second line
+    /// that opens no better, after the last byte.
     #[tokio::test]
     async fn ws_loop_drops_a_socket_whose_frame_stops_arriving() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4894,10 +5119,7 @@ mod tests {
             .unwrap();
         assert_eq!(frame["channel"], WS_DISCONNECTED_CHANNEL);
         let took = stopped.await.unwrap().elapsed();
-        let silent = WS_HEARTBEAT_INTERVAL
-            + WS_PONG_TIMEOUT
-            + WS_HEALTH_PROBE_TIMEOUT
-            + WS_HEALTH_PROBE_SLACK;
+        let silent = WS_HEARTBEAT_INTERVAL + WS_PATIENCE_MIN + WS_GIVE_UP;
         assert!(took <= silent + secs(1), "{took:?}");
         client.shutdown.send(true).unwrap();
         client.task.await.unwrap();
@@ -4996,7 +5218,6 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert("x-codeg-target", HeaderValue::from_static(target));
             WsTarget {
-                base_url: test_base_url(&url),
                 url,
                 token: token.into(),
                 headers,
@@ -5222,6 +5443,7 @@ mod tests {
             WS_EVENT_PROTOCOL,
             "private-token-sentinel",
             &HeaderMap::new(),
+            None,
         )
         .await
         .expect("`localhost` reaches a server on 127.0.0.1");
@@ -5240,6 +5462,7 @@ mod tests {
             WS_EVENT_PROTOCOL,
             "private-token-sentinel",
             &HeaderMap::new(),
+            None,
         )
         .await
         .expect("a bracketed IPv6 literal is dialed as that address");
@@ -5260,6 +5483,7 @@ mod tests {
             WS_EVENT_PROTOCOL,
             "private-token-sentinel",
             &HeaderMap::new(),
+            None,
         )
         .await
         .expect_err("nothing listens there any more");
@@ -5333,6 +5557,7 @@ mod tests {
             WS_EVENT_PROTOCOL,
             "private-token-sentinel",
             &HeaderMap::new(),
+            None,
         )
         .await
         .unwrap();
@@ -5492,114 +5717,6 @@ mod tests {
         assert_eq!(result.chars().count(), 255);
     }
 
-    // ─── Reconnect backoff ─────────────────────────────────────────────
-
-    #[test]
-    fn backoff_doubles_from_one_second_up_to_thirty_with_jitter_in_the_upper_half() {
-        let ms = |d: Duration| d.as_millis();
-        // No jitter draw at the bottom of the range: half the step.
-        assert_eq!(ms(ws_backoff_delay(1, 0.0)), 500);
-        assert_eq!(ms(ws_backoff_delay(2, 0.0)), 1_000);
-        assert_eq!(ms(ws_backoff_delay(3, 0.0)), 2_000);
-        assert_eq!(ms(ws_backoff_delay(5, 0.0)), 8_000);
-        // At the top of the range: the whole step.
-        assert_eq!(ms(ws_backoff_delay(1, 1.0)), 1_000);
-        assert_eq!(ms(ws_backoff_delay(5, 1.0)), 16_000);
-        // Capped at 30 s however long the outage, and never below 15 s there.
-        for fail_count in [6, 7, 20, u32::MAX] {
-            for jitter in [0.0, 0.37, 0.999] {
-                let delay = ws_backoff_delay(fail_count, jitter);
-                assert!(
-                    delay >= WS_BACKOFF_MAX / 2,
-                    "{fail_count} {jitter}: {delay:?}"
-                );
-                assert!(delay <= WS_BACKOFF_MAX, "{fail_count} {jitter}: {delay:?}");
-            }
-        }
-        // The first attempts are not a burst: even the shortest wait is half
-        // a second, and a draw outside [0, 1) is clamped.
-        assert_eq!(ms(ws_backoff_delay(0, -3.0)), 500);
-        assert_eq!(ms(ws_backoff_delay(1, 7.0)), 1_000);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_wake_request_cuts_the_backoff_short() {
-        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let wake = Notify::new();
-        // A probe or "Reconnect now" that landed while a connect attempt was
-        // still in flight: kept as a permit, so the next wait ends early —
-        // right away when the last attempt is already a while back.
-        wake.notify_one();
-        let attempt_started = Instant::now() - WS_MIN_RETRY_GAP;
-        let started = Instant::now();
-        let shutdown = backoff_sleep(&mut shutdown_rx, &wake, 6, attempt_started).await;
-        assert!(!shutdown);
-        assert_eq!(started.elapsed(), Duration::ZERO);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_wake_request_never_retries_sooner_than_the_minimum_gap() {
-        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let wake = Notify::new();
-        wake.notify_one();
-        // The attempt that just failed started this very moment (a refused
-        // connection fails in microseconds).
-        let attempt_started = Instant::now();
-        let shutdown = backoff_sleep(&mut shutdown_rx, &wake, 6, attempt_started).await;
-        assert!(!shutdown);
-        assert_eq!(attempt_started.elapsed(), WS_MIN_RETRY_GAP);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn wake_requests_on_every_failed_call_cannot_make_a_tight_reconnect_loop() {
-        // The 2026-10-11 loop: the server down, every failed HTTP call asking
-        // for an early retry, every connect refused at once. Drive the same
-        // shape for a simulated minute and count the attempts.
-        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let wake = Notify::new();
-        let start = Instant::now();
-        let mut attempts = 0u32;
-        let mut fail_count = 0u32;
-        while start.elapsed() < Duration::from_secs(60) {
-            let attempt_started = Instant::now();
-            attempts += 1;
-            fail_count += 1;
-            // A failed call's probe lands while the attempt is "in flight".
-            wake.notify_one();
-            backoff_sleep(&mut shutdown_rx, &wake, fail_count, attempt_started).await;
-        }
-        let ceiling = (60 / WS_MIN_RETRY_GAP.as_secs()) as u32 + 1;
-        assert!(attempts <= ceiling, "{attempts} attempts in a minute");
-    }
-
-    #[tokio::test]
-    async fn backoff_sleep_reports_a_shutdown() {
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let wake = Notify::new();
-        let (shutdown, _) = tokio::join!(
-            backoff_sleep(&mut shutdown_rx, &wake, 6, Instant::now()),
-            async {
-                shutdown_tx.send(true).unwrap();
-            }
-        );
-        assert!(shutdown);
-    }
-
-    #[tokio::test]
-    async fn backoff_sleep_reports_a_shutdown_while_holding_the_retry_gap() {
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
-        let wake = Notify::new();
-        wake.notify_one();
-        let (shutdown, _) = tokio::join!(
-            backoff_sleep(&mut shutdown_rx, &wake, 6, Instant::now()),
-            async {
-                tokio::task::yield_now().await;
-                shutdown_tx.send(true).unwrap();
-            }
-        );
-        assert!(shutdown);
-    }
-
     // ─── Proxy HTTP pool ───────────────────────────────────────────────
 
     /// A bare HTTP/1.1 server that answers every request on a connection
@@ -5714,9 +5831,15 @@ mod tests {
         // nothing ever answers the upgrade — a host that went quiet mid-way.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws/events", listener.local_addr().unwrap());
-        let err = connect_with_subprotocol_auth(&url, WS_EVENT_PROTOCOL, "token", &HeaderMap::new())
-            .await
-            .unwrap_err();
+        let err = connect_with_subprotocol_auth(
+            &url,
+            WS_EVENT_PROTOCOL,
+            "token",
+            &HeaderMap::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert!(matches!(err, WsConnectError::Retryable(_)), "got {err}");
     }
 

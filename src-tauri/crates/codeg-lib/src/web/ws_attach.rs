@@ -18,16 +18,23 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::acp::event_stream::estimate_envelope_size;
 use crate::acp::internal_bus::EventBusMetrics;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::LiveSessionSnapshot;
-use crate::acp::types::EventEnvelope;
+use crate::acp::types::{AcpEvent, EventEnvelope};
 
 /// Maximum number of events delivered in a single `replay` response. Larger
 /// gaps fall through to a `snapshot` even when the ring buffer can satisfy
 /// them — past this many events, snapshot serialization is comparable in
 /// size and avoids forcing the client to apply the events one-by-one.
 pub const REPLAY_BATCH_THRESHOLD: usize = 32;
+
+/// The same for a client that catches up (`catch_up`): it takes a replay of any
+/// length, so its size decides. A turn's snapshot is most of a megabyte after
+/// minutes of work, and a client on a slow line that loses its connection now
+/// and then used to download it again every time.
+pub const CATCH_UP_MAX_BYTES: usize = 256 * 1024;
 
 /// Capacity of the per-WS-connection outbound mpsc channel. Backpressure
 /// from a slow WS write naturally throttles per-subscription forwarders;
@@ -51,6 +58,12 @@ pub enum ClientMsg {
         /// field and sends its one snapshot, as it always did.
         #[serde(default)]
         head_first: bool,
+        /// The client takes a `replay` for whatever it missed since
+        /// `since_seq`: one with no events when that is nothing, and a long one
+        /// with neighbouring text deltas joined. Without it, nothing missed and
+        /// more than [`REPLAY_BATCH_THRESHOLD`] events both bring a snapshot.
+        #[serde(default)]
+        catch_up: bool,
     },
     /// Cancel a prior `attach` by `subscription_id`.
     Detach { subscription_id: String },
@@ -187,6 +200,7 @@ pub async fn handle_attach(
     connection_id: String,
     since_seq: Option<u64>,
     head_first: bool,
+    catch_up: bool,
 ) -> Result<AttachOutcome, DetachReason> {
     let state_arc = manager
         .get_state(&connection_id)
@@ -211,10 +225,29 @@ pub async fn handle_attach(
         head: head_first.then(|| Box::new(s.to_snapshot_head())),
     };
 
+    let replay_msg = |events: Vec<Arc<EventEnvelope>>, high_water_seq: u64| {
+        metrics.replay_count.fetch_add(1, Ordering::Relaxed);
+        metrics
+            .replay_event_total
+            .fetch_add(events.len() as u64, Ordering::Relaxed);
+        ServerMsg::Replay {
+            subscription_id: subscription_id.clone(),
+            connection_id: connection_id.clone(),
+            events,
+            high_water_seq,
+        }
+    };
+
     let initial_msg = match since_seq {
         None => {
             metrics.snapshot_cold_count.fetch_add(1, Ordering::Relaxed);
             snapshot_msg()
+        }
+        // Nothing was missed: say just that. Not at 0, where a client may never
+        // have had a snapshot; and a cursor past the head is a client's
+        // mistake and gets the snapshot below.
+        Some(cursor) if catch_up && cursor > 0 && cursor == s.event_seq => {
+            replay_msg(Vec::new(), cursor)
         }
         Some(cursor) if cursor >= s.event_seq => {
             // Cursor at-or-past head — treat as fresh attach. Doesn't bump
@@ -224,19 +257,13 @@ pub async fn handle_attach(
             snapshot_msg()
         }
         Some(cursor) => match s.recent_events_after(cursor) {
-            Some(events) if events.len() <= REPLAY_BATCH_THRESHOLD && !events.is_empty() => {
-                let event_count = events.len() as u64;
+            Some(events) if catch_up && !events.is_empty() && fits_a_catch_up(&events) => {
                 let high_water_seq = events.last().expect("non-empty checked above").seq;
-                metrics.replay_count.fetch_add(1, Ordering::Relaxed);
-                metrics
-                    .replay_event_total
-                    .fetch_add(event_count, Ordering::Relaxed);
-                ServerMsg::Replay {
-                    subscription_id: subscription_id.clone(),
-                    connection_id: connection_id.clone(),
-                    events,
-                    high_water_seq,
-                }
+                replay_msg(join_text(events), high_water_seq)
+            }
+            Some(events) if events.len() <= REPLAY_BATCH_THRESHOLD && !events.is_empty() => {
+                let high_water_seq = events.last().expect("non-empty checked above").seq;
+                replay_msg(events, high_water_seq)
             }
             // Either too many to batch, or buffer doesn't cover the cursor.
             _ => {
@@ -260,6 +287,80 @@ pub async fn handle_attach(
         initial_msg,
         receiver,
     })
+}
+
+/// Whether these events are small enough to send in place of a snapshot.
+fn fits_a_catch_up(events: &[Arc<EventEnvelope>]) -> bool {
+    let mut bytes = 0usize;
+    events.iter().all(|event| {
+        bytes = bytes.saturating_add(estimate_envelope_size(event));
+        bytes <= CATCH_UP_MAX_BYTES
+    })
+}
+
+/// The text of a delta, whether it is a thought, and whose it is.
+fn text_delta(event: &EventEnvelope) -> Option<(&str, bool, Option<&str>)> {
+    match &event.payload {
+        AcpEvent::ContentDelta {
+            text,
+            parent_tool_use_id,
+        } => Some((text, false, parent_tool_use_id.as_deref())),
+        AcpEvent::Thinking {
+            text,
+            parent_tool_use_id,
+        } => Some((text, true, parent_tool_use_id.as_deref())),
+        _ => None,
+    }
+}
+
+/// `events` with each run of text deltas of one kind and one author as a
+/// single one, under the last one's `seq`: a reply streams a few words per
+/// event, and a client that catches up needs the text, not its pace.
+fn join_text(events: Vec<Arc<EventEnvelope>>) -> Vec<Arc<EventEnvelope>> {
+    let mut joined = Vec::with_capacity(events.len());
+    let mut rest = events.as_slice();
+    while let Some(first) = rest.first() {
+        let run = match text_delta(first) {
+            None => 1,
+            Some((_, thought, author)) => rest
+                .iter()
+                .take_while(|event| {
+                    text_delta(event).is_some_and(|(_, t, a)| t == thought && a == author)
+                })
+                .count(),
+        };
+        let (events, after) = rest.split_at(run);
+        rest = after;
+        let (Some(last), true) = (events.last(), run > 1) else {
+            joined.push(first.clone());
+            continue;
+        };
+        let text: String = events
+            .iter()
+            .filter_map(|event| text_delta(event))
+            .map(|(text, ..)| text)
+            .collect();
+        joined.push(Arc::new(EventEnvelope {
+            seq: last.seq,
+            connection_id: last.connection_id.clone(),
+            payload: match &last.payload {
+                AcpEvent::Thinking {
+                    parent_tool_use_id, ..
+                } => AcpEvent::Thinking {
+                    text,
+                    parent_tool_use_id: parent_tool_use_id.clone(),
+                },
+                AcpEvent::ContentDelta {
+                    parent_tool_use_id, ..
+                } => AcpEvent::ContentDelta {
+                    text,
+                    parent_tool_use_id: parent_tool_use_id.clone(),
+                },
+                other => other.clone(),
+            },
+        }));
+    }
+    joined
 }
 
 /// Spawn a forwarding task that drains the per-connection broadcast receiver
@@ -313,7 +414,8 @@ pub fn spawn_forwarder(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                     tracing::warn!(
                         "[WS attach] subscription {} lagged ({} events dropped); detaching",
-                        subscription_id, n
+                        subscription_id,
+                        n
                     );
                     metrics
                         .forwarder_lagged_count

@@ -158,6 +158,7 @@ describe("remote desktop event recovery", () => {
       connection_id: "session-1",
       since_seq: 10,
       head_first: true,
+      catch_up: true,
     })
     const missed = { seq: 11, event: { content: "during the drop" } }
     emit({
@@ -178,6 +179,97 @@ describe("remote desktop event recovery", () => {
     ready()
     expect(latestSentFrame().since_seq).toBe(12)
     expect(resync).toHaveBeenCalledTimes(2)
+  })
+
+  it("attaches again and changes nothing else when a new socket took over from a silent one", async () => {
+    const t = transport()
+    const h = handlers()
+    const sub = t.eventStream().attach("session-1", {}, h)
+    const reloads = vi.fn()
+    t.onReconnect(reloads)
+    const states: string[] = []
+    t.subscribeConnection(() => states.push(t.getConnectionSnapshot()))
+    await flush()
+    ready()
+    emit({
+      type: "snapshot",
+      subscription_id: sub.subscriptionId,
+      connection_id: "session-1",
+      snapshot: {},
+      event_seq: 40,
+    })
+    expect(sentFrames()).toHaveLength(1)
+    expect(states).toEqual(["connected"])
+
+    // Another window joined: not a new socket.
+    ready()
+    expect(sentFrames()).toHaveLength(1)
+
+    emit({
+      channel: "__ready__",
+      payload: { resumed: true, switched: true },
+    })
+    expect(latestSentFrame()).toMatchObject({
+      subscription_id: sub.subscriptionId,
+      since_seq: 40,
+      catch_up: true,
+    })
+    // Nothing was missed: an empty replay, and the cursor stays.
+    emit({
+      type: "replay",
+      subscription_id: sub.subscriptionId,
+      connection_id: "session-1",
+      events: [],
+      high_water_seq: 40,
+    })
+    expect(h.onReplay).toHaveBeenCalledWith([], 40)
+    expect(h.onSnapshot).toHaveBeenCalledTimes(1)
+    expect(reloads).not.toHaveBeenCalled()
+    expect(states).toEqual(["connected"])
+
+    // The server could not say what was missed: everything reloads.
+    emit({
+      channel: "__ready__",
+      payload: { resumed: false, switched: true },
+    })
+    expect(latestSentFrame()).toMatchObject({ since_seq: 40 })
+    expect(reloads).toHaveBeenCalledTimes(1)
+  })
+
+  it("reloads after a drop only what the server cannot make up for", async () => {
+    const t = transport()
+    const reloads = vi.fn()
+    t.onReconnect(reloads)
+    void t.subscribe("app://test", () => {})
+    await flush()
+    const back = (resumed: boolean) =>
+      emit({ channel: "__ready__", payload: { resumed, switched: false } })
+    back(false)
+    expect(reloads).not.toHaveBeenCalled()
+
+    // The events missed follow: nothing to reload.
+    drop()
+    back(true)
+    expect(reloads).not.toHaveBeenCalled()
+
+    // Something the window asked for meanwhile did not load.
+    drop()
+    ipc.invoke.mockImplementation(async (command: string) => {
+      if (command === "remote_http_call") {
+        throw { code: "network_error", message: "Failed to reach remote" }
+      }
+    })
+    await expect(t.call("list_folders")).rejects.toBeTruthy()
+    back(true)
+    expect(reloads).toHaveBeenCalledTimes(1)
+
+    // A server that restarted, or one that numbers nothing.
+    drop()
+    back(false)
+    expect(reloads).toHaveBeenCalledTimes(2)
+    drop()
+    ready()
+    expect(reloads).toHaveBeenCalledTimes(3)
   })
 
   it("hands over what waits for the user before the snapshot, and asks for the snapshot again if the socket drops between the two", async () => {
