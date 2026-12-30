@@ -256,7 +256,7 @@ describe("remote desktop event recovery", () => {
     drop()
     ipc.invoke.mockImplementation(async (command: string) => {
       if (command === "remote_http_call") {
-        throw { code: "network_error", message: "Failed to reach remote" }
+        throw { code: "network_error", message: "Remote HTTP request failed" }
       }
     })
     await expect(t.call("list_folders")).rejects.toBeTruthy()
