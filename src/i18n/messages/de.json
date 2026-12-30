@@ -5047,6 +5047,12 @@
         "resumedAfterRestartBackgroundHint": "Die Runde war beendet, aber codeg wurde neu gestartet, während von ihr gestartete Hintergrundarbeit noch lief, und hat die Sitzung von selbst fortgesetzt",
         "continuedAfterLimit": "Nach Zurücksetzen des Limits fortgesetzt",
         "continuedAfterLimitHint": "Das Nutzungslimit des Kontos wurde zurückgesetzt und codeg hat die Sitzung von selbst fortgesetzt",
+        "peerMessage": {
+          "from": "Von",
+          "asks": "Frage von",
+          "open": "Diese Sitzung öffnen",
+          "unnamed": "unbenannter Absender"
+        },
         "agentWake": {
           "continued": "Selbstständig fortgesetzt",
           "wokenByQuestion": "geweckt durch die Frage eines Sub-Agenten",

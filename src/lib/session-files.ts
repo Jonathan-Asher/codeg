@@ -1,3 +1,4 @@
+import { readablePeerText } from "@/lib/peer-message"
 import type { ContentBlock, MessageTurn } from "./types"
 import { normalizeToolName } from "./tool-call-normalization"
 import { estimateChangedLineStats } from "./line-change-stats"
@@ -740,7 +741,7 @@ function computeLineDiff(
 function extractUserMessage(turn: MessageTurn): string {
   for (const block of turn.blocks) {
     if (block.type === "text" && block.text) {
-      const text = block.text.trim()
+      const text = readablePeerText(block.text).trim()
       if (text.length > 80) return `${text.slice(0, 77)}...`
       return text
     }

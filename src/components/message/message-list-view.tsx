@@ -221,6 +221,7 @@ import { useModelLabels } from "@/hooks/use-model-labels"
 import { useChatAnimationsEnabled } from "@/hooks/use-appearance"
 import { usePageHandoffName } from "@/lib/browser/use-page-handoff-name"
 import { unescapeComposerText } from "@/lib/composer-copy-text"
+import { readablePeerText } from "@/lib/peer-message"
 import { useStickToBottomContext } from "use-stick-to-bottom"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
@@ -1399,7 +1400,9 @@ const UserMessageCopyButton = memo(function UserMessageCopyButton({
     // path `C:\…` became `C:\\…`); the transcript renders it back through a
     // Markdown renderer, so the copy must reverse that escaping to match what
     // the user sees. Assistant copies (TurnStats below) keep the raw Markdown.
-    const text = unescapeComposerText(extractTextFromParts(parts))
+    const text = readablePeerText(
+      unescapeComposerText(extractTextFromParts(parts))
+    )
     if (!text) return
     const ok = await copyTextToClipboard(text)
     if (!ok) return
@@ -1433,7 +1436,7 @@ const UserMessageTaskButton = memo(function UserMessageTaskButton({
 }) {
   const t = useTranslations("Tasks")
   const getText = useCallback(
-    () => unescapeComposerText(extractTextFromParts(parts)),
+    () => readablePeerText(unescapeComposerText(extractTextFromParts(parts))),
     [parts]
   )
   const createTask = useCreateTaskFromMessage(getText)

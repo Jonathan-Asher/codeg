@@ -5047,6 +5047,12 @@
         "resumedAfterRestartBackgroundHint": "Its turn had finished, but codeg restarted while background work it started was still running, and picked the session back up on its own",
         "continuedAfterLimit": "Continued after limit reset",
         "continuedAfterLimitHint": "The account's usage limit reset and codeg continued the session on its own",
+        "peerMessage": {
+          "from": "From",
+          "asks": "Question from",
+          "open": "Open this session",
+          "unnamed": "unnamed sender"
+        },
         "agentWake": {
           "continued": "Continued on its own",
           "wokenByQuestion": "woken by a sub-agent's question",

@@ -39,7 +39,9 @@ import { PlanMarkdownCard } from "./plan-mode-card"
 import { ProviderErrorNotice } from "./provider-error-notice"
 import { TurnErrorPart } from "./turn-error-part"
 import { AutoModeBlockPart } from "./auto-mode-block-part"
+import { parsePeerMessages } from "@/lib/peer-message"
 import { findTextId } from "./find-in-chat"
+import { PeerMessageText } from "./peer-message-card"
 import { detectProviderError } from "@/lib/provider-errors"
 
 /**
@@ -70,10 +72,19 @@ const TextPart = memo(function TextPart({
   // timeline and the answer each draw a slice of the turn, so where a block
   // sits does not say.
   const findId = useMemo(() => findTextId(text), [text])
+  // What another session wrote into this one, by its name instead of its tag.
+  const peers = useMemo(
+    () => (isUser ? parsePeerMessages(text) : null),
+    [isUser, text]
+  )
   if (isUser) {
     return (
       <div className="break-words text-sm" data-find-text={findId}>
-        <PlainTextWithBadges text={text} />
+        {peers ? (
+          <PeerMessageText segments={peers} />
+        ) : (
+          <PlainTextWithBadges text={text} />
+        )}
       </div>
     )
   }

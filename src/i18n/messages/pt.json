@@ -5047,6 +5047,12 @@
         "resumedAfterRestartBackgroundHint": "O turno já tinha terminado, mas o codeg reiniciou enquanto um trabalho em segundo plano iniciado por ele ainda rodava, e retomou a sessão por conta própria",
         "continuedAfterLimit": "Continuado após o limite ser redefinido",
         "continuedAfterLimitHint": "O limite de uso da conta foi redefinido e o codeg continuou a sessão sozinho",
+        "peerMessage": {
+          "from": "De",
+          "asks": "Pergunta de",
+          "open": "Abrir esta sessão",
+          "unnamed": "remetente sem nome"
+        },
         "agentWake": {
           "continued": "Continuou por conta própria",
           "wokenByQuestion": "acordado pela pergunta de um subagente",

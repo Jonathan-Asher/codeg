@@ -5047,6 +5047,12 @@
         "resumedAfterRestartBackgroundHint": "كان الدور قد انتهى، لكن codeg أُعيد تشغيله بينما كان عمل في الخلفية بدأه لا يزال يعمل، فاستأنف الجلسة من تلقاء نفسه",
         "continuedAfterLimit": "استُؤنفت بعد إعادة تعيين الحد",
         "continuedAfterLimitHint": "أُعيد تعيين حد استخدام الحساب وتابع codeg الجلسة تلقائيًا",
+        "peerMessage": {
+          "from": "من",
+          "asks": "سؤال من",
+          "open": "فتح هذه الجلسة",
+          "unnamed": "مرسِل بلا اسم"
+        },
         "agentWake": {
           "continued": "واصل من تلقاء نفسه",
           "wokenByQuestion": "أُوقظ بسؤال من وكيل فرعي",

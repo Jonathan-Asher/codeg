@@ -5047,6 +5047,12 @@
         "resumedAfterRestartBackgroundHint": "ターンは終わっていましたが、開始したバックグラウンド処理の実行中に codeg が再起動したため、セッションを自動的に再開しました",
         "continuedAfterLimit": "上限リセット後に再開",
         "continuedAfterLimitHint": "アカウントの使用量の上限がリセットされ、codeg がセッションを自動で再開しました",
+        "peerMessage": {
+          "from": "送信元",
+          "asks": "質問元",
+          "open": "このセッションを開く",
+          "unnamed": "名前のない送信元"
+        },
         "agentWake": {
           "continued": "自動で続行",
           "wokenByQuestion": "サブエージェントの質問で再開",

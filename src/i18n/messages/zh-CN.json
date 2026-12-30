@@ -5047,6 +5047,12 @@
         "resumedAfterRestartBackgroundHint": "这一轮已结束，但 codeg 重启时它启动的后台任务仍在运行，已自动恢复此会话",
         "continuedAfterLimit": "额度重置后已继续",
         "continuedAfterLimitHint": "账户的用量额度已重置，codeg 自动继续了此会话",
+        "peerMessage": {
+          "from": "来自",
+          "asks": "提问来自",
+          "open": "打开此会话",
+          "unnamed": "未命名的发送方"
+        },
         "agentWake": {
           "continued": "自行继续",
           "wokenByQuestion": "因子代理的提问而唤醒",

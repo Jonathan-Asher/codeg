@@ -5047,6 +5047,12 @@
         "resumedAfterRestartBackgroundHint": "턴은 끝났지만 시작한 백그라운드 작업이 실행 중일 때 codeg가 재시작되어 세션을 자동으로 재개했습니다",
         "continuedAfterLimit": "한도 초기화 후 계속함",
         "continuedAfterLimitHint": "계정의 사용량 한도가 초기화되어 codeg가 세션을 자동으로 계속했습니다",
+        "peerMessage": {
+          "from": "보낸 세션",
+          "asks": "질문한 세션",
+          "open": "이 세션 열기",
+          "unnamed": "이름 없는 발신자"
+        },
         "agentWake": {
           "continued": "스스로 계속함",
           "wokenByQuestion": "하위 에이전트의 질문으로 재개",
