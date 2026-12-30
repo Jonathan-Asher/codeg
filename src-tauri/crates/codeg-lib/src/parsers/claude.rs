@@ -10952,8 +10952,10 @@ mod tests {
         ));
     }
 
+    /// None of these is the user's. Another session's is a note that names it
+    /// (see `peer_session_message`); the others are for the model alone.
     #[test]
-    fn queued_messages_not_typed_by_the_user_stay_hidden() {
+    fn queued_messages_not_typed_by_the_user_are_not_shown_as_theirs() {
         let turns = queued_turns(&[
             queued_at("q1", "2026-10-28T09:56:37Z", json!({
                 "type": "queued_command", "commandMode": "task-notification",
@@ -10972,7 +10974,11 @@ mod tests {
             assistant_text("a1", "2026-10-28T09:56:49Z", "done"),
         ]);
         let roles: Vec<_> = turns.iter().map(role_name).collect();
-        assert_eq!(roles, vec!["assistant"]);
+        assert_eq!(roles, vec!["system", "assistant"]);
+        assert!(matches!(
+            &turns[0].blocks[0],
+            ContentBlock::Text { text } if text == "Message from another session:\n\nhi"
+        ));
     }
 
     #[test]
