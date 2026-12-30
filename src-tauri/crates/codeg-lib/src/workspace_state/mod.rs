@@ -20,6 +20,9 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 pub const WORKSPACE_STATE_PROTOCOL_VERSION: u16 = 1;
 
 const WATCH_IGNORED_DIRS: &[&str] = &["__pycache__"];
+/// Folders that installs and builds fill with thousands of files at once. See
+/// [`is_inside_bulk_dir`].
+const WATCH_BULK_DIRS: &[&str] = &["node_modules", ".next", ".turbo"];
 const WATCH_DEBOUNCE_MS: u64 = 300;
 const WATCH_MAX_BATCH_WINDOW_MS: u64 = 1_500;
 const WATCH_MAX_CHANGED_PATHS: usize = 2_000;
@@ -614,12 +617,38 @@ fn is_allowed_git_watch_path(relative: &Path) -> bool {
     }
 }
 
+/// Whether `relative` lies inside a folder that a tool rewrites in bulk:
+/// [`WATCH_BULK_DIRS`], or a Cargo `target/debug` / `target/release`. At any
+/// depth, so worktrees nested in the workspace are covered too.
+///
+/// One install or build there can overflow the event channel or a batch, and
+/// an overflow costs a full rescan. The folder itself doesn't count as inside:
+/// the tree still has to show it appear and disappear.
+fn is_inside_bulk_dir(relative: &Path) -> bool {
+    let mut rest = relative.components();
+    while let Some(component) = rest.next() {
+        let mut below = rest.clone();
+        let Some(child) = below.next() else {
+            return false;
+        };
+        let name = component.as_os_str();
+        if WATCH_BULK_DIRS.iter().any(|dir| name == *dir) {
+            return true;
+        }
+        let child = child.as_os_str();
+        if name == "target" && (child == "debug" || child == "release") && below.next().is_some() {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_ignored_watch_path(path: &Path, root: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
 
-    if is_codeg_edit_temp_path(relative) {
+    if is_codeg_edit_temp_path(relative) || is_inside_bulk_dir(relative) {
         return true;
     }
 
@@ -700,6 +729,20 @@ fn classify_watch_path(
         return Some(synthetic);
     }
     None
+}
+
+/// Whether a raw watcher event can matter to a batch: a rescan notice always
+/// does, anything else only when at least one of its paths is kept.
+fn is_relevant_watch_event(
+    event: &notify::Event,
+    root_canonical: &Path,
+    git_watch_dirs: &[GitWatchDir],
+) -> bool {
+    event.need_rescan()
+        || event
+            .paths
+            .iter()
+            .any(|path| classify_watch_path(path, root_canonical, git_watch_dirs).is_some())
 }
 
 /// External git-metadata dirs to watch for a linked worktree so its git status
@@ -1361,11 +1404,20 @@ pub async fn start_workspace_state_stream_core(
     }));
 
     let root_display_for_error = root_path.clone();
-    let root_canonical_for_error = root_canonical.clone();
+    let root_canonical_for_callback = root_canonical.clone();
+    let git_watch_dirs_for_callback = git_watch_dirs.clone();
     let dropped_events_for_callback = Arc::clone(&dropped_events);
     let mut watcher = Some(
         notify::recommended_watcher(
             move |result: Result<notify::Event, notify::Error>| match result {
+                // Dropped here, before the channel, so a burst of irrelevant
+                // events can't fill it and force a rescan.
+                Ok(event)
+                    if !is_relevant_watch_event(
+                        &event,
+                        &root_canonical_for_callback,
+                        &git_watch_dirs_for_callback,
+                    ) => {}
                 Ok(event) => match event_tx.try_send(event) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
@@ -1381,7 +1433,7 @@ pub async fn start_workspace_state_stream_core(
                     // Changes may have been lost: search must not trust its
                     // event-maintained snapshot of this root.
                     crate::commands::workspace_file_search::watch_changed(
-                        &root_canonical_for_error,
+                        &root_canonical_for_callback,
                         &HashSet::new(),
                         &HashSet::new(),
                         true,
@@ -2337,6 +2389,59 @@ mod tests {
                 "{rel} should be filtered out"
             );
         }
+    }
+
+    #[test]
+    fn classify_watch_path_drops_the_contents_of_bulk_dirs() {
+        let root = Path::new("/ws/main");
+        for inside in [
+            "node_modules/react/index.js",
+            "packages/app/node_modules/.bin/tsc",
+            ".next/cache/webpack/0.pack",
+            ".claude/worktrees/fix/node_modules/react/index.js",
+            "src-tauri/target/debug/deps/libcodeg.rlib",
+            "target/release/build/x/output",
+        ] {
+            assert_eq!(classify_watch_path(&root.join(inside), root, &[]), None, "{inside}");
+        }
+        // The folders themselves, look-alikes and sources stay visible.
+        for kept in [
+            "node_modules",
+            "target",
+            "target/debug",
+            "docs/target/audience.md",
+            "node_modules.md",
+            ".claude/worktrees/fix/src/app.rs",
+        ] {
+            assert_eq!(
+                classify_watch_path(&root.join(kept), root, &[]),
+                Some(kept.to_string())
+            );
+        }
+        // A workspace that itself lives under such a folder is watched normally.
+        let nested = Path::new("/ws/node_modules/pkg");
+        assert_eq!(
+            classify_watch_path(&nested.join("index.js"), nested, &[]),
+            Some("index.js".to_string())
+        );
+    }
+
+    #[test]
+    fn only_relevant_events_reach_the_channel() {
+        let root = Path::new("/ws/main");
+        let event = |paths: &[&str]| {
+            paths.iter().fold(
+                notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Any)),
+                |event, path| event.add_path(root.join(path)),
+            )
+        };
+        let relevant = |event: &notify::Event| is_relevant_watch_event(event, root, &[]);
+
+        assert!(!relevant(&event(&["node_modules/a/index.js", ".next/trace"])));
+        assert!(relevant(&event(&["node_modules/a/index.js", "src/app.rs"])));
+        // The OS saying it lost events carries no useful path, and must pass.
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert!(relevant(&rescan));
     }
 
     #[test]
