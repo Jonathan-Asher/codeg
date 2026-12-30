@@ -673,6 +673,33 @@ pub fn opt_out_of_low_swap_suspension() {
     }
 }
 
+/// How often a running app looks whether the mark is back.
+#[cfg(target_os = "macos")]
+const LOW_SWAP_RECHECK: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// [`opt_out_of_low_swap_suspension`] for an app that has finished launching,
+/// and from then on.
+///
+/// macOS marks an app with a Dock icon while its `NSApplication` is created,
+/// 40 ms into the launch (macOS 26, measured), so the call at startup finds
+/// nothing to clear and the mark comes right after it: codeg ran marked, and was
+/// suspended for two hours when a full disk left no room for another swap file.
+/// Cleared once the app is up, it stays off. That is all that was seen, not
+/// something macOS promises, hence the look now and then: one system call.
+#[cfg(target_os = "macos")]
+pub fn stay_out_of_low_swap_suspension() {
+    opt_out_of_low_swap_suspension();
+    let spawned = std::thread::Builder::new()
+        .name("low-swap-action".to_string())
+        .spawn(|| loop {
+            std::thread::sleep(LOW_SWAP_RECHECK);
+            opt_out_of_low_swap_suspension();
+        });
+    if let Err(err) = spawned {
+        tracing::warn!("[memory] no thread to keep codeg from being paused: {err}");
+    }
+}
+
 /// Clear this process's low-swap action. Returns the action it had (`None`
 /// when it could not be read), or why it could not be cleared.
 #[cfg(target_os = "macos")]

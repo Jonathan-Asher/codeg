@@ -3374,6 +3374,9 @@ mod tauri_app {
             .build(context)
             .expect("error while building tauri application")
             .run(|app, event| match event {
+                // The call at startup came before macOS set the mark.
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Ready => process::stay_out_of_low_swap_suspension(),
                 // The last window closed: a windowless codeg goes back to no
                 // window and keeps serving. A real quit (the menu, the tray,
                 // an update's restart) carries an exit code and goes on below.
