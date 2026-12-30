@@ -611,7 +611,7 @@ mod desktop {
         let base = conn.base_url.trim_end_matches('/').to_string();
         let token = conn.token.trim().to_string();
         let headers = conn.headers.to_header_map();
-        let http = proxy.http_client().clone();
+        let http = proxy.http_client();
         let send = |command: &'static str, body: Value| {
             let request = http
                 .post(format!("{base}/api/{command}"))

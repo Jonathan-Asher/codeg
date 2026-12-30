@@ -400,7 +400,8 @@ pub(crate) fn request_error_detail(err: &reqwest::Error) -> String {
 pub struct RemoteProxyState {
     tasks: Mutex<HashMap<i32, Arc<WsTaskEntry>>>,
     destroyed_window_instances: Mutex<HashSet<String>>,
-    http: reqwest::Client,
+    /// Replaced after a lost line ([`RemoteProxyState::renew_http`]).
+    http: std::sync::RwLock<reqwest::Client>,
     workspace_http: reqwest::Client,
 }
 
@@ -415,21 +416,36 @@ fn proxy_http_client_builder() -> reqwest::ClientBuilder {
         .connect_timeout(HTTP_CONNECT_TIMEOUT)
 }
 
+/// The client API calls go through.
+fn api_http_client() -> reqwest::Result<reqwest::Client> {
+    proxy_http_client_builder().timeout(HTTP_TIMEOUT).build()
+}
+
 impl RemoteProxyState {
     /// The proxy's API client (pooled, with the proxy's timeouts), for a call
-    /// the desktop makes to a remote server on its own behalf.
-    pub(crate) fn http_client(&self) -> &reqwest::Client {
-        &self.http
+    /// to a remote server. Take it for each call: it is replaced when a line
+    /// was lost.
+    pub(crate) fn http_client(&self) -> reqwest::Client {
+        self.http.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Start over with no pooled connections. What cut an event socket off
+    /// (sleep, another network, lost packets) did the same to the idle ones in
+    /// the pool, and a call that picked one of those would wait for its whole
+    /// timeout. Calls under way finish on the client they started with.
+    fn renew_http(&self) {
+        if let Ok(client) = api_http_client() {
+            *self.http.write().unwrap_or_else(|e| e.into_inner()) = client;
+        }
     }
 
     pub fn new() -> Self {
         Self {
             tasks: Mutex::new(HashMap::new()),
             destroyed_window_instances: Mutex::new(HashSet::new()),
-            http: proxy_http_client_builder()
-                .timeout(HTTP_TIMEOUT)
-                .build()
-                .expect("failed to build reqwest client for remote proxy"),
+            http: std::sync::RwLock::new(
+                api_http_client().expect("failed to build reqwest client for remote proxy"),
+            ),
             workspace_http: proxy_http_client_builder()
                 .build()
                 .expect("failed to build reqwest workspace client for remote proxy"),
@@ -591,7 +607,7 @@ pub async fn remote_http_call(
 
     send_remote_api_call(&command, || {
         let request = proxy
-            .http
+            .http_client()
             .post(&url)
             .bearer_auth(conn.token.trim())
             .headers(conn.headers.to_header_map())
@@ -1011,7 +1027,7 @@ pub async fn remote_upload_attachment(
         conn.base_url.trim_end_matches('/'),
     );
     let response = proxy
-        .http
+        .http_client()
         .post(&url)
         .bearer_auth(conn.token.trim())
         .headers(conn.headers.to_header_map())
@@ -2704,6 +2720,7 @@ async fn run_ws_task(
     mut shutdown_rx: watch::Receiver<bool>,
     mut outbound_rx: mpsc::Receiver<String>,
 ) {
+    let mut had_a_line = false;
     run_ws_connection(
         target,
         |last_known| stored_ws_target(db.clone(), connection_id, last_known),
@@ -2711,6 +2728,14 @@ async fn run_ws_task(
         &mut shutdown_rx,
         &mut outbound_rx,
         |frame| {
+            if frame.get("channel").and_then(Value::as_str) == Some(WS_READY_CHANNEL) {
+                // Before the windows hear of it: what they ask for next must
+                // not go out on a connection that died with the last line.
+                if had_a_line {
+                    proxy.renew_http();
+                }
+                had_a_line = true;
+            }
             // The server's pending list, for the menu-bar icon and the Dock
             // badge: fresher than their poll while this window is open.
             crate::attention_tray::observe_remote_frame(connection_id, &frame);
