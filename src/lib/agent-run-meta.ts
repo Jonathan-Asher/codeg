@@ -16,9 +16,14 @@
  * the key (or carries a shape it does not know) renders exactly as before.
  */
 
+import type { PeerMessage } from "@/lib/peer-message"
+
 export const SUBAGENT_RUN_META_KEY = "codeg.subagentRun"
 export const BACKGROUND_JOB_META_KEY = "codeg.backgroundJob"
 export const AGENT_WAKE_META_KEY = "codeg.agentWake"
+/** What another session of the machine sent into this one (Rust
+ *  `parsers/claude.rs`, `PEER_MESSAGE_META_KEY`). */
+export const PEER_MESSAGE_META_KEY = "codeg.peerMessage"
 /** A displayed notice no card claims, live (`acp::pi_meta`): drawn as the
  *  System note history shows for it. */
 export const SYSTEM_NOTE_META_KEY = "codeg.systemNote"
@@ -261,6 +266,20 @@ export function parseAgentWake(meta: Meta): AgentWake | null {
     }
   })
   return triggers.length > 0 ? { triggers } : null
+}
+
+/** The message another session sent, off its marker's `_meta`. */
+export function parsePeerMessageMeta(meta: Meta): PeerMessage | null {
+  const message = record(meta?.[PEER_MESSAGE_META_KEY])
+  const body = text(message?.body)
+  if (!body) return null
+  return {
+    from: text(message?.from) ?? null,
+    machine: null,
+    isQuestion: false,
+    link: null,
+    body,
+  }
 }
 
 /** `7921` → `7.9K`: token counts in the rows' compact meta line. */

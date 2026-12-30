@@ -27,6 +27,7 @@ import { ContextCompactionCard } from "./context-compaction-card"
 import { CollapsibleUserMessage } from "./collapsible-user-message"
 import { CollapsibleSystemMessage } from "./collapsible-system-message"
 import { AgentWakeDivider, agentWakeFromParts } from "./agent-wake-divider"
+import { PeerMessageCard, peerMessageFromParts } from "./peer-message-card"
 import { ContentPartsRenderer } from "./content-parts-renderer"
 import {
   contextCompactionPayload,
@@ -1819,6 +1820,9 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
     // between its replies, not a system note.
     const wake = agentWakeFromParts(group.parts)
     if (wake) return <AgentWakeDivider wake={wake} />
+    // What another session wrote into this one, and why it goes on from here.
+    const peer = peerMessageFromParts(group.parts)
+    if (peer) return <PeerMessageCard message={peer} />
     // A failed turn's line is the agent's account of the failure, not a
     // message the system sent: it closes the round in place, unboxed.
     if (isTurnErrorGroup(group)) {

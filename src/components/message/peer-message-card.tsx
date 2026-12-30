@@ -6,6 +6,8 @@ import { ArrowRightLeft } from "lucide-react"
 import remarkBreaks from "remark-breaks"
 
 import { MessageResponse } from "@/components/ai-elements/message"
+import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import { parsePeerMessageMeta } from "@/lib/agent-run-meta"
 import { requestConversationFocus } from "@/lib/conversation-focus"
 import type { PeerMessage, PeerSegment } from "@/lib/peer-message"
 import { notifySessionLink, openSessionLink } from "@/lib/session-link"
@@ -79,6 +81,18 @@ export const PeerMessageCard = memo(function PeerMessageCard({
     </div>
   )
 })
+
+/** The message among a System note's parts, or `null`. */
+export function peerMessageFromParts(
+  parts: AdaptedContentPart[]
+): PeerMessage | null {
+  for (const part of parts) {
+    if (part.type !== "tool-call") continue
+    const message = parsePeerMessageMeta(part.meta)
+    if (message) return message
+  }
+  return null
+}
 
 /** A user message that holds other sessions' messages, around the user's own
  *  words if there are any. */

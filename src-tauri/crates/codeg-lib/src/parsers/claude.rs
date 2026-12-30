@@ -809,6 +809,121 @@ fn stop_hook_feedback_blocks(record_uuid: &str, feedback: &str) -> Vec<ContentBl
     ]
 }
 
+/// `_meta` key on the marker of a message another session of this machine sent
+/// into this one: `{from, body}`, `from` null when the sender has no name. The
+/// frontend draws it as a card (`peerMessageFromParts`).
+pub(crate) const PEER_MESSAGE_META_KEY: &str = "codeg.peerMessage";
+
+/// A message another session sent here (`SendMessage`): its sender and its text.
+#[derive(Debug, PartialEq, Eq)]
+struct PeerMessage<'a> {
+    from: Option<&'a str>,
+    body: &'a str,
+}
+
+/// The message another session sent, read off the record that carries it:
+///
+/// * an `isMeta` user record that starts a turn (`origin.kind: "peer"`, or only
+///   `turnOrigin: "peer"`), with a line for the model in front of the tag and a
+///   paragraph after it;
+/// * the `queued_command` attachment of one that arrived mid-turn
+///   (`origin.kind: "peer"`), the tag alone.
+///
+/// The CLI marks both as not for display, and with them went the reason the
+/// session did anything next. What a session's OWN sub-agents write to it comes
+/// the same way under another tag (`<agent-message>`) and is left out: their
+/// cards show it.
+fn peer_session_message(value: &serde_json::Value) -> Option<PeerMessage<'_>> {
+    let is_peer = |of: &serde_json::Value| {
+        of.pointer("/origin/kind").and_then(|k| k.as_str()) == Some("peer")
+    };
+    let content = match value.get("type").and_then(|t| t.as_str())? {
+        "user" if is_meta_message(value) => {
+            let started_here = value.get("turnOrigin").and_then(|o| o.as_str()) == Some("peer");
+            if !is_peer(value) && !started_here {
+                return None;
+            }
+            value.pointer("/message/content")?
+        }
+        "attachment" => {
+            let attachment = value.get("attachment")?;
+            if attachment.get("type").and_then(|t| t.as_str()) != Some("queued_command")
+                || !is_peer(attachment)
+            {
+                return None;
+            }
+            attachment.get("prompt")?
+        }
+        _ => return None,
+    };
+    let text = match content {
+        serde_json::Value::String(text) => text.as_str(),
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
+            .find(|text| text.contains(PEER_MESSAGE_OPENING))?,
+        _ => return None,
+    };
+    parse_peer_message(text)
+}
+
+const PEER_MESSAGE_OPENING: &str = "<cross-session-message ";
+
+fn parse_peer_message(text: &str) -> Option<PeerMessage<'_>> {
+    let tag = &text[text.find(PEER_MESSAGE_OPENING)? + PEER_MESSAGE_OPENING.len()..];
+    // A session's title may hold quotes and angle brackets, and nothing in the
+    // tag is escaped: it ends with the first `">`.
+    let end = tag.find("\">")?;
+    let (attributes, rest) = (&tag[..end], &tag[end + 2..]);
+    let from = attributes
+        .split_once("from-name=\"")
+        .map(|(_, name)| name.split("\" from-mode=\"").next().unwrap_or(name).trim())
+        .filter(|name| !name.is_empty());
+    let body = rest
+        .split("</cross-session-message>")
+        .next()
+        .unwrap_or(rest)
+        .trim();
+    (!body.is_empty()).then_some(PeerMessage { from, body })
+}
+
+/// The blocks of a peer message's note: its text for clients that only read
+/// text (the phone shows a System turn as a caption), and a settled marker call
+/// carrying `_meta` for the ones that draw the card.
+fn peer_message_blocks(record_uuid: &str, message: &PeerMessage) -> Vec<ContentBlock> {
+    let tool_use_id = format!("peer-message-{record_uuid}");
+    let caption = match message.from {
+        Some(from) => format!("Message from the session \"{from}\":\n\n{}", message.body),
+        None => format!("Message from another session:\n\n{}", message.body),
+    };
+    let mut payload = serde_json::Map::new();
+    payload.insert("from".to_string(), serde_json::Value::from(message.from));
+    payload.insert("body".to_string(), serde_json::Value::from(message.body));
+    let mut meta = serde_json::Map::new();
+    meta.insert(
+        PEER_MESSAGE_META_KEY.to_string(),
+        serde_json::Value::Object(payload),
+    );
+    vec![
+        ContentBlock::Text { text: caption },
+        ContentBlock::ToolUse {
+            tool_use_id: Some(tool_use_id.clone()),
+            tool_name: "peer_message".to_string(),
+            input_preview: None,
+            status: None,
+            meta: Some(serde_json::Value::Object(meta)),
+        },
+        ContentBlock::ToolResult {
+            tool_use_id: Some(tool_use_id),
+            output_preview: None,
+            is_error: false,
+            agent_stats: None,
+            images: Vec::new(),
+            exit_code: None,
+        },
+    ]
+}
+
 /// The bookkeeping records Claude Code appends when a turn is interrupted:
 /// a `user` record whose entire content is `[Request interrupted by user]`
 /// (or `… for tool use` when the interrupt caught a running tool call).
@@ -2529,6 +2644,32 @@ impl ClaudeRecordAccumulator {
                 });
                 return;
             }
+        }
+
+        // What another session wrote into this one, where it took it in: a note
+        // of its own, neither the user's words nor the reply's.
+        if let Some(message) = peer_session_message(&value) {
+            let timestamp = parse_timestamp(&value).unwrap_or_else(Utc::now);
+            let record_uuid = value
+                .get("uuid")
+                .and_then(|u| u.as_str())
+                .filter(|u| !u.is_empty())
+                .map_or_else(|| messages.len().to_string(), str::to_string);
+            let content = peer_message_blocks(&record_uuid, &message);
+            *pending_assistant_message_id = None;
+            messages.push(UnifiedMessage {
+                id: format!("peer-message-{record_uuid}"),
+                role: MessageRole::System,
+                content,
+                timestamp,
+                usage: None,
+                duration_ms: None,
+                model: None,
+                completed_at: Some(timestamp),
+                // Not the user's prompt: nothing to rewind to or fork at.
+                agent_message_id: None,
+            });
+            return;
         }
 
         // Skip system meta messages and interrupt bookkeeping (see the
@@ -11130,6 +11271,95 @@ mod tests {
                            "origin": {"kind": "human"}},
         }))
         .is_none());
+    }
+
+    /// A message another session sent is a note with its sender's name, whether
+    /// it started the turn or came in the middle of one. It is not the user's.
+    #[test]
+    fn a_message_from_another_session_is_a_note_of_its_own() {
+        let mut acc = ClaudeRecordAccumulator::new(PathBuf::from("/nonexistent.jsonl"));
+        let reply = |uuid: &str, text: &str| {
+            json!({"type": "assistant", "uuid": uuid, "timestamp": "2026-12-30T10:00:01Z",
+                   "message": {"id": format!("msg_{uuid}"), "role": "assistant", "model": "claude-opus-5-6",
+                               "content": [{"type": "text", "text": text}]}})
+        };
+        acc.feed_line(
+            &json!({"type": "user", "uuid": "u-1", "timestamp": "2026-12-30T10:00:00Z", "isMeta": true,
+                    "origin": {"kind": "peer", "from": "uds:/tmp/1.sock"}, "turnOrigin": "peer",
+                    "message": {"role": "user", "content": "Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/1.sock\" from-name=\"Plan \"A > B\"\" from-mode=\"bypass\">\nWater the beds.\n- twice\n</cross-session-message>\n\nThis came from another Claude session — not typed by your user."}})
+            .to_string(),
+        );
+        acc.feed_line(&reply("a-1", "On it").to_string());
+        acc.feed_line(
+            &queued(json!({"type": "queued_command", "commandMode": "prompt", "isMeta": true,
+                           "origin": {"kind": "peer", "from": "uds:/tmp/2.sock"},
+                           "prompt": "<cross-session-message from=\"uds:/tmp/2.sock\">\nOnly once.\n</cross-session-message>"}))
+            .to_string(),
+        );
+        acc.feed_line(&reply("a-2", "Once, then").to_string());
+
+        assert!(acc.title.is_none(), "it names nothing");
+        let turns = group_into_turns(acc.messages);
+        let roles: Vec<_> = turns.iter().map(|t| format!("{:?}", t.role)).collect();
+        assert_eq!(roles, ["System", "Assistant", "System", "Assistant"]);
+        let note = |turn: &MessageTurn| match turn.blocks.as_slice() {
+            [ContentBlock::Text { text }, ContentBlock::ToolUse {
+                meta: Some(meta), ..
+            }, ContentBlock::ToolResult { .. }] => {
+                (text.clone(), meta[PEER_MESSAGE_META_KEY].clone())
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            note(&turns[0]),
+            (
+                "Message from the session \"Plan \"A > B\"\":\n\nWater the beds.\n- twice"
+                    .to_string(),
+                json!({"from": "Plan \"A > B\"", "body": "Water the beds.\n- twice"})
+            )
+        );
+        assert_eq!(
+            note(&turns[2]).1,
+            json!({"from": null, "body": "Only once."})
+        );
+    }
+
+    /// Everything else of that kind stays out: a sub-agent's word to its own
+    /// session, other hidden records, and a user's message that quotes the tag.
+    #[test]
+    fn only_another_sessions_message_is_read_as_one() {
+        let tag = "<cross-session-message from=\"uds:/tmp/1.sock\" from-name=\"X\">\nHi\n</cross-session-message>";
+        let user = |extra: serde_json::Value, content: &str| {
+            let mut value =
+                json!({"type": "user", "message": {"role": "user", "content": content}});
+            for (key, item) in extra.as_object().unwrap() {
+                value[key] = item.clone();
+            }
+            value
+        };
+        let peer = json!({"isMeta": true, "origin": {"kind": "peer"}});
+        assert!(peer_session_message(&user(peer.clone(), tag)).is_some());
+        assert!(
+            peer_session_message(&user(json!({"isMeta": true, "turnOrigin": "peer"}), tag))
+                .is_some()
+        );
+        for refused in [
+            user(
+                peer.clone(),
+                "<agent-message from=\"a1\">\nDone\n</agent-message>",
+            ),
+            user(
+                peer,
+                "<cross-session-message from=\"x\">\n\n</cross-session-message>",
+            ),
+            user(json!({"isMeta": true}), tag),
+            user(json!({}), tag),
+            user(json!({"origin": {"kind": "human"}}), tag),
+            queued(json!({"type": "queued_command", "commandMode": "prompt",
+                          "origin": {"kind": "human"}, "prompt": tag})),
+        ] {
+            assert!(peer_session_message(&refused).is_none(), "{refused}");
+        }
     }
 
     /// The text comes from `prompt`, never from `rendered` (the reminder the

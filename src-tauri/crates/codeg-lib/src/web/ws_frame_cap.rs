@@ -165,6 +165,7 @@ const MARKER_META_KEYS: &[&str] = &[
     "codeg.subagentRun",
     "codeg.backgroundJob",
     "codeg.agentWake",
+    "codeg.peerMessage",
     "codeg.systemNote",
     "codeg.compactionSummary",
 ];

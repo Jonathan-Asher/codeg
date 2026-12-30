@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 
+import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+
 import { ContentPartsRenderer } from "./content-parts-renderer"
+import { peerMessageFromParts } from "./peer-message-card"
 
 const spies = vi.hoisted(() => ({ openSessionLink: vi.fn() }))
 vi.mock("@/lib/session-link", async (importOriginal) => ({
@@ -51,6 +54,28 @@ describe("a message from another session", () => {
     expect(container.querySelectorAll("br").length).toBe(1)
     // Without a link the name is only a name.
     expect(screen.queryByRole("button", { name: "Garden plan" })).toBeNull()
+  })
+
+  it("reads the one codeg's transcript keeps as a note", () => {
+    const parts = [
+      { type: "text", text: 'Message from the session "Greenhouse":' },
+      {
+        type: "tool-call",
+        toolCallId: "peer-message-u-1",
+        toolName: "peer_message",
+        meta: {
+          "codeg.peerMessage": { from: "Greenhouse", body: "Heating is on." },
+        },
+      },
+    ] as unknown as AdaptedContentPart[]
+    expect(peerMessageFromParts(parts)).toEqual({
+      from: "Greenhouse",
+      machine: null,
+      isQuestion: false,
+      link: null,
+      body: "Heating is on.",
+    })
+    expect(peerMessageFromParts(parts.slice(0, 1))).toBeNull()
   })
 
   it("leaves an ordinary message as it was typed", () => {
