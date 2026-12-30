@@ -9092,6 +9092,8 @@ export interface PendingOption {
   label: string
   /** A permission option's ACP kind (`allow_once`, `reject_once`, …). */
   kind?: string | null
+  /** What picking a question's option does, when the agent wrote it. */
+  description?: string | null
 }
 
 export interface PendingQuestionDetail {

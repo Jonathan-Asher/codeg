@@ -75,6 +75,8 @@ pub const SCHEDULE_ENV: &str = "CODEG_REMINDER_SCHEDULE";
 const MAX_TEXT_CHARS: usize = 300;
 /// Longest option label an item carries.
 const MAX_OPTION_CHARS: usize = 80;
+/// The same for what an option does.
+const MAX_DESCRIPTION_CHARS: usize = 160;
 
 const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * MINUTE;
@@ -131,6 +133,9 @@ pub struct PendingOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// What picking it does, in the agent's words (a question's option).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// The first question of a question set, beyond its text and options.
@@ -340,7 +345,12 @@ impl ReminderSettings {
     /// The latest reminder, `from` or later, already due at `now` for an item
     /// asked at `asked_at`. Several due at once (the machine slept) collapse
     /// into the latest.
-    pub fn latest_due(&self, asked_at: DateTime<Utc>, from: u32, now: DateTime<Utc>) -> Option<u32> {
+    pub fn latest_due(
+        &self,
+        asked_at: DateTime<Utc>,
+        from: u32,
+        now: DateTime<Utc>,
+    ) -> Option<u32> {
         let elapsed = u64::try_from((now - asked_at).num_seconds()).ok()?;
         let mut latest = None;
         for (i, step) in self.steps_secs.iter().enumerate() {
@@ -509,10 +519,7 @@ fn raw_input_str<'a>(tool_call: &'a Value, key: &str) -> Option<&'a str> {
 
 /// A permission request that is really a plan gate: Claude Code's
 /// ExitPlanMode, or Codex's plan review (`plan-review:<item>` tool call).
-fn is_plan_gate(
-    tool_call: &Value,
-    options: &[crate::acp::types::PermissionOptionInfo],
-) -> bool {
+fn is_plan_gate(tool_call: &Value, options: &[crate::acp::types::PermissionOptionInfo]) -> bool {
     crate::acp::claude_plan_mode::is_plan_approval(tool_call, options)
         || str_at(tool_call, &["toolCallId"]).is_some_and(|id| id.starts_with("plan-review:"))
 }
@@ -569,6 +576,7 @@ pub fn asks_of(state: &SessionState) -> Vec<Ask> {
                     id: o.option_id.clone(),
                     label: clip(&o.name, MAX_OPTION_CHARS),
                     kind: Some(o.kind.clone()),
+                    description: None,
                 })
                 .collect(),
             question: None,
@@ -597,6 +605,9 @@ pub fn asks_of(state: &SessionState) -> Vec<Ask> {
                             id: o.label.clone(),
                             label: clip(&o.label, MAX_OPTION_CHARS),
                             kind: None,
+                            description: Some(o.description.trim())
+                                .filter(|text| !text.is_empty())
+                                .map(|text| clip(text, MAX_DESCRIPTION_CHARS)),
                         })
                         .collect()
                 })

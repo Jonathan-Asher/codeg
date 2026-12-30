@@ -36,6 +36,7 @@ fn opt(label: &str) -> PendingOption {
         id: label.into(),
         label: label.into(),
         kind: None,
+        description: None,
     }
 }
 
@@ -356,7 +357,19 @@ fn asks_are_read_from_what_the_session_holds() {
     );
     assert_eq!(asks[0].queued, 2);
     assert_eq!(asks[0].options[0].kind.as_deref(), Some("allow_once"));
-    assert_eq!(asks[1].options, vec![opt("SQLite"), opt("Postgres")]);
+    let postgres = PendingOption {
+        description: Some("bigger".into()),
+        ..opt("Postgres")
+    };
+    assert_eq!(asks[1].options, vec![opt("SQLite"), postgres]);
+    // Without a description the field is left out.
+    assert_eq!(
+        serde_json::to_value(&asks[1].options).unwrap(),
+        serde_json::json!([
+            {"id": "SQLite", "label": "SQLite"},
+            {"id": "Postgres", "label": "Postgres", "description": "bigger"},
+        ])
+    );
     assert_eq!(asks[1].question.as_ref().unwrap().item_id, "q-1-a");
     assert_eq!(asks[1].asked_at, at(5));
     assert_eq!(asks[2].agent_label, "Claude Code");
@@ -590,7 +603,10 @@ async fn a_burst_in_one_session_buzzes_once() {
         item("q3", 8, 8, t0()),
     ];
     let step = h.step(0, &live, &away()).await;
-    assert_eq!(step.pushes, vec![push("q1", 0, false), push("q3", 0, false)]);
+    assert_eq!(
+        step.pushes,
+        vec![push("q1", 0, false), push("q3", 0, false)]
+    );
     assert!(h.step(2, &live, &away()).await.pushes.is_empty());
     assert_eq!(
         h.step(3, &live, &away()).await.pushes,
@@ -602,7 +618,10 @@ async fn a_burst_in_one_session_buzzes_once() {
 async fn an_item_first_seen_late_skips_the_reminders_already_due() {
     let mut h = Harness::new(ReminderSettings::default());
     let live = [item("q1", 7, 7, at(-40 * MIN))];
-    assert_eq!(h.step(0, &live, &away()).await.pushes, vec![push("q1", 0, false)]);
+    assert_eq!(
+        h.step(0, &live, &away()).await.pushes,
+        vec![push("q1", 0, false)]
+    );
     assert!(h.step(10, &live, &away()).await.pushes.is_empty());
     assert_eq!(
         h.step(80 * MIN, &live, &away()).await.pushes,
@@ -802,7 +821,10 @@ async fn deliver_all(
     sink: &MockApnsSink,
 ) {
     while let Ok(jobs) = rx.try_recv() {
-        run_jobs(sink, jobs, |id, ok| with_engine(|e| e.note_delivery(id, ok))).await;
+        run_jobs(sink, jobs, |id, ok| {
+            with_engine(|e| e.note_delivery(id, ok))
+        })
+        .await;
     }
 }
 

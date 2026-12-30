@@ -581,10 +581,12 @@ API (token auth; `POST /api/<name>` on a server, a command on desktop):
 
 An item: `{id, kind, source, conversation_id, root_conversation_id,
 folder_id, folder_name, title, agent_type, agent_label, connection_id,
-request_id, asked_at, text, options: [{id, label, kind?}], question?:
+request_id, asked_at, text, options: [{id, label, kind?, description?}], question?:
 {item_id, header, multi_select, count, secret?}, queued, reminders_sent,
 last_reminded_at, next_reminder_at, phone_notified}`. `secret` (present only
 when true) marks an answer the card masks; never ask for it as plain text.
+`description` says what picking a question's option does, when the agent wrote
+it.
 `source` says how to answer it: `permission` (`acp_respond_permission`,
 `requestId`, an option's `id`), `question` (`acp_answer_question`,
 `questionId` = `request_id`, a label), `plan_approval`
