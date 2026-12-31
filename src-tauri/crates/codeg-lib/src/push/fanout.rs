@@ -12,6 +12,9 @@
 //! | `error` that breaks the session         | error                       |
 //! | critical alert                          | critical (Ack, Snooze)      |
 //!
+//! A turn that another session's message started ends without a push: nobody
+//! asked for it in person (`crate::acp::turn_owner`).
+//!
 //! The "needs you" rows are pushed by `crate::pending`, which owns what waits
 //! on the user: the first push, the catch-up when the user leaves the desk,
 //! the reminders and the badge. This subscriber sends the rest.
@@ -34,9 +37,12 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::sync::broadcast;
 
 use super::payload::{NeedsKind, PermissionAction, PushKind, PushMessage};
-use super::{deliver, deliver_prefetch, has_devices, load_push_settings, push_lang, wording};
+use super::{
+    deliver, deliver_prefetch, has_devices, load_push_settings, push_lang, wording, DeliveryReport,
+};
 use crate::acp::critical_watch::CriticalAlert;
 use crate::acp::manager::ConnectionManager;
+use crate::acp::turn_owner::TurnOwners;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
 use crate::acp::InternalEventBus;
 use crate::chat_channel::i18n::Lang;
@@ -311,6 +317,8 @@ async fn push_session(
     conversation_id: i32,
     connection_id: String,
     trigger: Trigger,
+    // False for a finished turn that was not the user's.
+    announce: bool,
 ) {
     if !has_devices(&db).await {
         return;
@@ -326,7 +334,16 @@ async fn push_session(
     let lang = push_lang(&db, &settings).await;
     let message = session_message(lang, &info, &trigger, &connection_id);
     let looking = presence::snapshot();
-    let report = deliver(&db, &message, &looking).await;
+    let report = if announce {
+        deliver(&db, &message, &looking).await
+    } else {
+        tracing::info!(
+            "[push] {} for conversation {conversation_id} not sent: another session's message \
+             started the turn",
+            message.kind.as_str()
+        );
+        DeliveryReport::default()
+    };
     if report.delivered > 0 || !report.failed.is_empty() || report.removed > 0 {
         tracing::info!(
             "[push] {} for conversation {conversation_id}: {} delivered, {} removed, {} failed",
@@ -340,7 +357,7 @@ async fn push_session(
     // this turn still gets the reply before it is opened.
     if trigger == Trigger::TurnFinished {
         let shown = presence::shown_on_ios_recently(conversation_id);
-        deliver_prefetch(&db, &message, &looking, shown).await;
+        deliver_prefetch(&db, &message, &looking, shown, announce).await;
     }
 }
 
@@ -370,6 +387,7 @@ pub fn push_event_task(
     async move {
         let mut links: HashMap<String, i32> = HashMap::new();
         let mut throttle = Throttle::default();
+        let mut owners = TurnOwners::default();
         loop {
             let envelope: Arc<EventEnvelope> = match rx.recv().await {
                 Ok(envelope) => envelope,
@@ -379,6 +397,7 @@ pub fn push_event_task(
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             };
+            let peer_turn = owners.observe(&envelope.connection_id, &envelope.payload);
             match &envelope.payload {
                 AcpEvent::ConversationLinked {
                     conversation_id, ..
@@ -407,7 +426,15 @@ pub fn push_event_task(
             else {
                 continue;
             };
-            if !throttle.admit(conversation_id, trigger.kind(), Instant::now()) {
+            let announce = !peer_turn;
+            // A turn nobody is told about must not use up the cooldown of the
+            // user's own turn right behind it.
+            let kind = if announce {
+                trigger.kind()
+            } else {
+                PushKind::Prefetch
+            };
+            if !throttle.admit(conversation_id, kind, Instant::now()) {
                 continue;
             }
             // Off the bus loop: a slow APNs answer must not hold events up.
@@ -416,6 +443,7 @@ pub fn push_event_task(
                 conversation_id,
                 envelope.connection_id.clone(),
                 trigger,
+                announce,
             ));
         }
     }

@@ -874,7 +874,8 @@ pub async fn deliver(
 /// notification: a background push to each device that reads replies in the
 /// background and gets no alert for this turn (its prefs, "only when away"
 /// while someone is at the desk). A device that gets the alert needs none:
-/// the alert carries `content-available` for it.
+/// the alert carries `content-available` for it. With `announced` false
+/// there was no alert for anybody (another session's turn).
 ///
 /// Only for a session an iPhone showed lately (`shown_on_ios`, see
 /// `crate::presence::shown_on_ios_recently`): the one the user left the
@@ -887,6 +888,7 @@ pub async fn deliver_prefetch_with(
     finished: &PushMessage,
     looking: &Looking,
     shown_on_ios: bool,
+    announced: bool,
 ) -> DeliveryReport {
     let mut report = DeliveryReport::default();
     let Some(conversation_id) = finished.conversation_id else {
@@ -902,16 +904,20 @@ pub async fn deliver_prefetch_with(
             return report;
         }
     };
-    let alerted: HashSet<i32> = prefs::choose(
-        &devices,
-        |d| DevicePrefs::from_json(&d.prefs),
-        finished.kind,
-        finished.conversation_id,
-        looking,
-    )
-    .into_iter()
-    .map(|d| d.id)
-    .collect();
+    let alerted: HashSet<i32> = if announced {
+        prefs::choose(
+            &devices,
+            |d| DevicePrefs::from_json(&d.prefs),
+            finished.kind,
+            finished.conversation_id,
+            looking,
+        )
+        .into_iter()
+        .map(|d| d.id)
+        .collect()
+    } else {
+        HashSet::new()
+    };
     let targets: Vec<&push_device::Model> = devices
         .iter()
         .filter(|d| prefetch_from_prefs_json(&d.prefs) && !alerted.contains(&d.id))
@@ -946,6 +952,7 @@ pub async fn deliver_prefetch(
     finished: &PushMessage,
     looking: &Looking,
     shown_on_ios: bool,
+    announced: bool,
 ) -> DeliveryReport {
     if !shown_on_ios || !has_devices(conn).await {
         return DeliveryReport::default();
@@ -961,6 +968,7 @@ pub async fn deliver_prefetch(
         finished,
         looking,
         shown_on_ios,
+        announced,
     )
     .await;
     let prefetch = PushMessage::prefetch_for(finished);

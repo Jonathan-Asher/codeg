@@ -889,8 +889,16 @@ async fn a_finished_turn_without_an_alert_reaches_a_prefetching_device_silently(
         deliver_with(&sender, conn, &setup(), &turn_finished(1), &at_desk).await,
         DeliveryReport::default()
     );
-    let report =
-        deliver_prefetch_with(&sender, conn, &setup(), &turn_finished(1), &at_desk, true).await;
+    let report = deliver_prefetch_with(
+        &sender,
+        conn,
+        &setup(),
+        &turn_finished(1),
+        &at_desk,
+        true,
+        true,
+    )
+    .await;
     assert_eq!(report.delivered, 2);
     let sent = requests(&mock);
     let tokens: Vec<&str> = sent.iter().map(|r| r.0.as_str()).collect();
@@ -910,16 +918,45 @@ async fn a_finished_turn_without_an_alert_reaches_a_prefetching_device_silently(
     // Away: the phone that takes turn alerts gets the alert (which wakes
     // it), so only the quiet one needs the silent push.
     let away = looking(false, &[]);
-    let report =
-        deliver_prefetch_with(&sender, conn, &setup(), &turn_finished(1), &away, true).await;
+    let report = deliver_prefetch_with(
+        &sender,
+        conn,
+        &setup(),
+        &turn_finished(1),
+        &away,
+        true,
+        true,
+    )
+    .await;
     assert_eq!(report.delivered, 1);
     assert_eq!(requests(&mock)[0].0, "bbbb0002");
 
+    // Another session's turn: nobody was alerted, so both need it.
+    let report = deliver_prefetch_with(
+        &sender,
+        conn,
+        &setup(),
+        &turn_finished(1),
+        &away,
+        true,
+        false,
+    )
+    .await;
+    assert_eq!(report.delivered, 2);
+    assert_eq!(requests(&mock).len(), 2);
+
     // A session no iPhone showed lately, or one someone looks at: nothing.
     for (seen_by, shown) in [(away.clone(), false), (looking(true, &[1]), true)] {
-        let report =
-            deliver_prefetch_with(&sender, conn, &setup(), &turn_finished(1), &seen_by, shown)
-                .await;
+        let report = deliver_prefetch_with(
+            &sender,
+            conn,
+            &setup(),
+            &turn_finished(1),
+            &seen_by,
+            shown,
+            true,
+        )
+        .await;
         assert_eq!(report, DeliveryReport::default());
     }
     // Only a finished turn.
@@ -929,6 +966,7 @@ async fn a_finished_turn_without_an_alert_reaches_a_prefetching_device_silently(
         &setup(),
         &question_push(1, false),
         &at_desk,
+        true,
         true,
     )
     .await;
