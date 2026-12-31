@@ -184,6 +184,7 @@ import {
   notificationTargetFor,
   sessionNotificationPayload,
 } from "@/lib/notification-session"
+import { PeerTurns } from "@/lib/peer-turns"
 import {
   playEventSound,
   primeNotificationSoundOutput,
@@ -5287,6 +5288,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // `handleMappedEvent` then treats them like echoes and skips the one-shot
   // effects — toasts, sounds, OS notifications — while the store catches up.
   const envelopeEffectsMutedRef = useRef(0)
+  // Tells the turns another session's message started from the user's own
+  // (see `peer-turns`): the end of those raises no notification.
+  const [peerTurns] = useState(() => new PeerTurns())
   // contextKey → the conversation view's answer to a failure notification's
   // "retry" / "new session" (see `registerSessionFailureActions`).
   const sessionFailureActionsRef = useRef(
@@ -6916,7 +6920,15 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // lives in `soundEventIdForEnvelope`, alongside the preference schema it
       // mirrors. Off unless configured, and self-throttling, so this is a
       // cheap no-op on the hot path.
-      if (!quiet) playEventSound(e)
+      const peerTurnEnded =
+        !echo &&
+        peerTurns.observe(
+          e,
+          () =>
+            storeRef.current.connections.get(contextKey)?.pendingUserMessage
+              ?.blocks
+        )
+      if (!quiet && !peerTurnEnded) playEventSound(e)
       switch (e.type) {
         case "status_changed":
           flushStreamingQueue(contextKey)
@@ -7982,7 +7994,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                   })
                 )
                 void requestWindowAttention("error")
-              } else {
+              } else if (!peerTurnEnded) {
                 void notifyDesktop(
                   "turn_complete",
                   sessionNotification(contextKey, {
@@ -8304,6 +8316,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       dispatch,
       enqueueStreamingAction,
       flushPendingToolCallUpdates,
+      peerTurns,
       flushStreamingQueue,
       noteTurnNotice,
       notifyTurnFailure,

@@ -1126,8 +1126,9 @@ export interface SidebarConversationListProps {
   tagFilter?: TagFilter
   /** List only the sessions open as tabs in this window, which are its current
    *  space's — and all of them: completed ones, the assistants' and those past
-   *  the per-folder limit too, whatever the options above say. Each is listed
-   *  once: no Recent, no Assistants, no empty section. Defaults to off. */
+   *  the per-folder limit too, whatever the options above say. Recent lists
+   *  them as well, newest first; Assistants and empty sections are left out.
+   *  Defaults to off. */
   openTabsOnly?: boolean
 }
 
@@ -2148,18 +2149,24 @@ export function SidebarConversationList({
   ])
   /* eslint-enable react-hooks/refs */
 
-  // With only the open tabs listed, each is there once: Recent would repeat
-  // them, the assistants are no tabs, and a section without any is left out
-  // (Folders stays when there is none at all, to say so).
+  // With only the open tabs listed, the assistants are no tabs, and a section
+  // without any is left out (Folders stays when there is none at all, to say
+  // so). A Recent that only its own filter emptied stays too: its header is
+  // where that filter is changed.
   const hasChatTabs = chatConversations.length > 0 || archivedChats.length > 0
   const hasFolderTabs = folderConversations.length > 0
+  const hasRecentTabs =
+    recentConversations.length > 0 ||
+    archivedRecent.length > 0 ||
+    (recentFilter !== "all" && (hasChatTabs || hasFolderTabs))
   const leftOutSections = useMemo(() => {
     if (!openTabsOnly) return undefined
-    const out = new Set<SidebarSectionId>(["assistants", "recent"])
+    const out = new Set<SidebarSectionId>(["assistants"])
     if (!hasChatTabs) out.add("chats")
     else if (!hasFolderTabs) out.add("folders")
+    if (!hasRecentTabs) out.add("recent")
     return out
-  }, [openTabsOnly, hasChatTabs, hasFolderTabs])
+  }, [openTabsOnly, hasChatTabs, hasFolderTabs, hasRecentTabs])
 
   // Flat row model for windowing — the pinned section, the folders section, and
   // every conversation live in this ONE array fed to the single Virtualizer (no
@@ -4311,10 +4318,12 @@ export function SidebarConversationList({
       // the other two. Reachable when no conversation passes Recent's gates
       // (pinned, hidden-completed and closed-folder ones stay out), or when
       // the kind filter narrows the list to nothing — the hint names the
-      // filter so the user knows what to undo.
+      // filter so the user knows what to undo. (With only the open tabs
+      // listed, that filter is the one way to get here: "no open tabs" would
+      // be wrong.)
       return (
         <div className="px-[0.5rem] py-[0.375rem] text-[0.75rem] text-muted-foreground/70">
-          {noMatchesHint ??
+          {(tagFilterActive ? noMatchesHint : null) ??
             (recentFilter === "chats"
               ? t("noRecentChats")
               : recentFilter === "folders"

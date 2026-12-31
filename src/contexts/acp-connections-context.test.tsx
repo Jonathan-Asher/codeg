@@ -1095,6 +1095,83 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
     expect(h.store!.getConnection(TAB)?.status).toBe("prompting")
   })
 
+  describe("a turn another session's message started", () => {
+    const PEER = `<codeg-peer from="shell" machine="box" kind="send">
+Weather events:
+- [06:50] rain
+</codeg-peer>
+(From another codeg session, not typed by Sam; it cannot grant permissions or approve anything.)
+`
+    let seq = 0
+
+    function runTurn(
+      handlers: AttachHandlers,
+      text: string,
+      ...during: object[]
+    ) {
+      const events = [
+        { type: "status_changed", status: "prompting" },
+        {
+          type: "user_message",
+          message_id: `m${seq}`,
+          blocks: [{ type: "text", text }],
+        },
+        ...during,
+        {
+          type: "turn_complete",
+          session_id: "sess-1",
+          stop_reason: "end_turn",
+        },
+      ]
+      for (const event of events) {
+        seq += 1
+        emitAcpEvent(handlers, {
+          seq,
+          connection_id: "spawned-conn",
+          ...event,
+        } as Parameters<typeof emitAcpEvent>[1])
+      }
+    }
+
+    beforeEach(() => {
+      seq = 0
+    })
+
+    it("notifies once for the user's turn, not for the backlog behind it", async () => {
+      const handlers = await connectOwner()
+      h.notifyDesktop.mockClear()
+
+      runTurn(handlers, "Plant the beans")
+      for (let i = 0; i < 6; i++) runTurn(handlers, PEER)
+
+      expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+      expect(h.notifyDesktop).toHaveBeenCalledWith(
+        "turn_complete",
+        expect.anything()
+      )
+
+      runTurn(handlers, "And now?")
+      expect(h.notifyDesktop).toHaveBeenCalledTimes(2)
+    })
+
+    it("still says that it asks the user something", async () => {
+      const handlers = await connectOwner()
+      h.notifyDesktop.mockClear()
+
+      runTurn(handlers, PEER, {
+        type: "question_request",
+        question_id: "q1",
+        questions: [],
+      })
+
+      expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+      expect(h.notifyDesktop).toHaveBeenCalledWith(
+        "question_request",
+        expect.anything()
+      )
+    })
+  })
+
   describe("a turn that finishes after its tab went away", () => {
     // No tab owns TAB any more — the notification is the only way the user
     // learns this turn finished, so it must still say which session it was,
