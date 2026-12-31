@@ -32,29 +32,47 @@ import type { PreviewTab } from "@/lib/space-swipe/tab-preview"
 /**
  * The next space's color on a surface of the window's frame, under its
  * content (the surface is `isolate`d, so the wash sits between its background
- * and everything on it). Invisible until a transition fades it in.
+ * and everything on it). Invisible until a transition fades it in. Its base,
+ * under it, is the color a chained transition starts from.
  */
 export function SpaceSwipeWash({ surface }: { surface: "sidebar" | "strip" }) {
   const ref = useRef<HTMLDivElement>(null)
+  const baseRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el) return
-    return registerSwipeLayer("wash", el, surface)
+    const base = baseRef.current
+    if (!el || !base) return
+    const offBase = registerSwipeLayer("wash-base", base, surface)
+    const off = registerSwipeLayer("wash", el, surface)
+    return () => {
+      off()
+      offBase()
+    }
   }, [surface])
   return (
-    <div
-      ref={ref}
-      aria-hidden="true"
-      data-space-swipe-wash={surface}
-      className="pointer-events-none absolute inset-0 -z-10"
-      style={{ opacity: 0 }}
-    />
+    <>
+      <div
+        ref={baseRef}
+        aria-hidden="true"
+        data-space-swipe-wash-base={surface}
+        className="pointer-events-none absolute inset-0 -z-10"
+        style={{ opacity: 0 }}
+      />
+      <div
+        ref={ref}
+        aria-hidden="true"
+        data-space-swipe-wash={surface}
+        className="pointer-events-none absolute inset-0 -z-10"
+        style={{ opacity: 0 }}
+      />
+    </>
   )
 }
 
 /**
  * Where a tab strip sits: it clips the strip as it slides out and holds the
- * picture of the next space's strip sliding in.
+ * picture of the next space's strip sliding in — and, in a chained
+ * transition, the picture of the one it starts from.
  */
 export function SpaceSwipeStripHost({
   className,
@@ -77,28 +95,44 @@ export function SpaceSwipeStripHost({
       className={cn("relative overflow-hidden", className)}
     >
       {children}
-      {active && <SpaceSwipePreview />}
+      {active && <SpaceSwipePictures />}
     </div>
   )
 }
 
-/** The next space's strip as it was last seen, each tab drawn as the strip
- *  draws it — its status mark as it is now included — so the real strip
- *  replacing it changes nothing on screen. */
-function SpaceSwipePreview() {
+/** The strips' pictures, each kept with its space: the one a transition slid
+ *  in is the one the next in a row slides out. */
+function SpaceSwipePictures() {
+  const from = useSpaceSwipeView((s) => s.from)
+  const to = useSpaceSwipeView((s) => s.to)
+  const pictured = useSpaceSwipeView((s) => s.pictured)
+  return (
+    <>
+      {pictured && from && <SpaceSwipePicture key={from.key} kind="origin" />}
+      <SpaceSwipePicture key={to?.key ?? ""} kind="preview" />
+    </>
+  )
+}
+
+/** A space's strip as it was last seen, each tab drawn as the strip draws
+ *  it — its status mark as it is now included — so the real strip replacing
+ *  it changes nothing on screen. */
+function SpaceSwipePicture({ kind }: { kind: "origin" | "preview" }) {
   const ref = useRef<HTMLDivElement>(null)
-  const tabs = useSpaceSwipeView((s) => s.preview)
-  const background = useSpaceSwipeView((s) => s.previewBackground)
+  const tabs = useSpaceSwipeView((s) => s[kind])
+  const background = useSpaceSwipeView((s) =>
+    kind === "origin" ? s.originBackground : s.previewBackground
+  )
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    return registerSwipeLayer("preview", el)
-  }, [])
+    return registerSwipeLayer(kind, el)
+  }, [kind])
   return (
     <div
       ref={ref}
       aria-hidden="true"
-      data-space-swipe-preview
+      data-space-swipe-preview={kind}
       className="pointer-events-none absolute inset-0 z-10 flex items-stretch overflow-hidden pt-1.5 pl-2"
       style={{ background: background ?? undefined, opacity: 0 }}
     >

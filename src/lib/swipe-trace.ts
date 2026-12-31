@@ -56,6 +56,8 @@ export interface SwipeStart {
   by?: Element | null
   /** What the busy transition is doing, and for how long (`busy`). */
   busy?: string | null
+  /** The same for one this gesture took over from (`track`). */
+  over?: string | null
 }
 
 const MAX_LINES_PER_MINUTE = 20
@@ -113,6 +115,7 @@ export function swipeStartLine(start: SwipeStart): string {
   ]
   if (start.by) parts.push(`by=${describeElement(start.by)}`)
   if (start.busy) parts.push(`busy=${start.busy}`)
+  if (start.over) parts.push(`over=${start.over}`)
   const region = regionText(start.region)
   if (region) parts.push(`region=${region}`)
   parts.push(`focus=${focusKind()}`)

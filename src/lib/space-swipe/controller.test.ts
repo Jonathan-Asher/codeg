@@ -9,14 +9,28 @@ const h = vi.hoisted(() => ({
     number,
     unknown[]
   >,
+  /** The spaces as a row to walk along, in place of the fixed answers. */
+  row: null as
+    | null
+    | ((
+        delta: number,
+        wrap: boolean,
+        from?: { spaceId?: number }
+      ) => unknown[]),
+  rememberShownTabs: vi.fn(),
   switchToFirstAvailable: vi.fn(),
   setWindowSpaceColor: vi.fn(),
   prefetchTabSetSwitch: vi.fn(),
 }))
 
 vi.mock("@/lib/space-switch", () => ({
-  spaceStepCandidates: (delta: number, { wrap }: { wrap: boolean }) =>
-    (wrap ? h.wrapCandidates : h.candidates)[delta],
+  spaceStepCandidates: (
+    delta: number,
+    { wrap, from }: { wrap: boolean; from?: { spaceId?: number } }
+  ) =>
+    h.row
+      ? h.row(delta, wrap, from)
+      : (wrap ? h.wrapCandidates : h.candidates)[delta],
   switchToFirstAvailable: h.switchToFirstAvailable,
   prefetchTabSetSwitch: h.prefetchTabSetSwitch,
 }))
@@ -32,6 +46,7 @@ vi.mock("@/lib/space-swipe/tab-preview", () => ({
     { title: "Next tab", active: true, anchored: false, transient: false },
   ],
   loadTabPreview: vi.fn(async () => null),
+  rememberShownTabs: h.rememberShownTabs,
 }))
 vi.mock("@/stores/tab-store", async () => {
   const { create } = await import("zustand")
@@ -53,6 +68,7 @@ import {
   beginSwipe,
   endSwipe,
   isSpaceTransitionBusy,
+  isSpaceTransitionLanding,
   moveSwipe,
   registerSwipeLayer,
   requestSpaceStep,
@@ -60,7 +76,10 @@ import {
 } from "./controller"
 import { COMMIT_FRACTION } from "./gesture"
 import { resetSpacesStore, useSpacesStore } from "@/stores/spaces-store"
-import { __resetWorkspaceWindowForTests } from "@/lib/workspace-window"
+import {
+  __resetWorkspaceWindowForTests,
+  currentTabSet,
+} from "@/lib/workspace-window"
 import type { Space } from "@/lib/spaces-api"
 
 const WIDTH = 250
@@ -98,6 +117,9 @@ beforeEach(() => {
   )
   vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id))
   __resetSpaceSwipeForTests()
+  h.row = null
+  h.rememberShownTabs.mockClear()
+  h.prefetchTabSetSwitch.mockClear()
   resetSpacesStore()
   __resetWorkspaceWindowForTests(null, { kind: "space", spaceId: 1 })
   useSpacesStore
@@ -170,12 +192,12 @@ describe("the space transition", () => {
     expect(h.switchToFirstAvailable).not.toHaveBeenCalled()
   })
 
-  it("takes no new gesture while one is settling, and no late moves", async () => {
+  it("takes no moves after the lift, and no second gesture during one", async () => {
     beginSwipe(0, WIDTH)
+    expect(beginSwipe(10, WIDTH)).toBe(false)
     const at = slowSwipe(WIDTH * 0.6)
     endSwipe(at)
-    // Momentum after the lift, or a new stream during the switch.
-    expect(beginSwipe(at + 10, WIDTH)).toBe(false)
+    // Momentum after the lift.
     moveSwipe(500, at + 20)
     expect(endSwipe(at + 30)).toBeNull()
     await settled()
@@ -211,6 +233,161 @@ describe("the space transition", () => {
     endSwipe(slowSwipe(WIDTH * 0.6))
     await settled()
     expect(h.setWindowSpaceColor).toHaveBeenCalledWith("#3b82f6")
+  })
+})
+
+describe("swipes in quick succession", () => {
+  const ids = [1, 2, 3, 4, 5, 6]
+  const ref = (spaceId: number) => ({ kind: "space", spaceId }) as const
+
+  /** Six spaces in a row, the window on the first; a switch moves it. */
+  beforeEach(() => {
+    useSpacesStore
+      .getState()
+      .applyList(ids.map((id) => space(id, { color: `#0000${id}0` })))
+    h.row = (delta, wrap, from) => {
+      const at = ids.indexOf(from?.spaceId ?? shown())
+      const out: unknown[] = []
+      for (let i = at + delta; wrap || ids[i] != null; i += delta) {
+        const id = ids[((i % ids.length) + ids.length) % ids.length]
+        if (id === ids[at]) break
+        out.push(ref(id))
+      }
+      return out
+    }
+    h.switchToFirstAvailable.mockImplementation(async ([to]) => {
+      if (to.spaceId === shown()) return { kind: "same" }
+      __resetWorkspaceWindowForTests(null, to)
+      return { kind: "switched" }
+    })
+  })
+
+  const shown = () => {
+    const set = currentTabSet()
+    return set.kind === "space" ? set.spaceId : -1
+  }
+  const visited = () =>
+    h.switchToFirstAvailable.mock.calls.map(([[to]]) => to.spaceId)
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+  /** A flick: 90 px in 48 ms. */
+  function flick(direction: 1 | -1 = 1) {
+    const at = performance.now()
+    const taken = beginSwipe(at, WIDTH)
+    for (let i = 1; i <= 3; i++) moveSwipe(direction * 30, at + i * 16)
+    endSwipe(at + 50)
+    return taken
+  }
+
+  it("go one space each, and only the last one is switched to", async () => {
+    // (Without an engine's animations here, a pause would end the first.)
+    for (let i = 0; i < 4; i++) expect(flick()).toBe(true)
+    // What is left of the third is still on its way out, then the fourth.
+    expect(useSpaceSwipeView.getState()).toMatchObject({
+      from: { key: "4" },
+      to: { key: "3" },
+      pictured: true,
+    })
+    await vi.waitFor(() =>
+      expect(useSpaceSwipeView.getState().to).toMatchObject({ key: "5" })
+    )
+    await settled()
+    expect(visited()).toEqual([5])
+    expect(shown()).toBe(5)
+    expect(useSpaceSwipeView.getState()).toMatchObject({
+      active: false,
+      pictured: false,
+      origin: null,
+    })
+  })
+
+  it("read ahead only where they come to rest", async () => {
+    flick()
+    h.prefetchTabSetSwitch.mockClear()
+    flick()
+    flick()
+    await settled()
+    expect(h.prefetchTabSetSwitch.mock.calls).toEqual([[ref(4)]])
+  })
+
+  it("go on while the switch of the one before is still under way", async () => {
+    let arrive: (() => void) | undefined
+    h.switchToFirstAvailable.mockImplementationOnce(async ([to]) => {
+      await new Promise<void>((resolve) => (arrive = resolve))
+      __resetWorkspaceWindowForTests(null, to)
+      return { kind: "switched" }
+    })
+    flick()
+    await vi.waitFor(() => expect(arrive).toBeDefined())
+    expect(flick()).toBe(true)
+    // It arrives under the pictures, and changes nothing on screen.
+    arrive?.()
+    await pause(20)
+    expect(useSpaceSwipeView.getState()).toMatchObject({
+      active: true,
+      from: { key: "2" },
+      to: { key: "3" },
+    })
+    await settled()
+    expect(visited()).toEqual([2, 3])
+    await vi.waitFor(() => expect(isSpaceTransitionLanding()).toBe(false))
+  })
+
+  it("stay on a space passed when the last one springs back to it", async () => {
+    flick()
+    const at = performance.now()
+    beginSwipe(at, WIDTH)
+    moveSwipe(20, at + 100)
+    expect(endSwipe(at + 400)?.commit).toBeNull()
+    await settled()
+    expect(shown()).toBe(2)
+  })
+
+  it("can turn round, back to the space the window never left", async () => {
+    flick()
+    flick(-1)
+    await settled()
+    expect(shown()).toBe(1)
+    expect(useSpaceSwipeView.getState().active).toBe(false)
+  })
+
+  it("stop at the last space", async () => {
+    for (let i = 0; i < 8; i++) flick()
+    await settled()
+    expect(shown()).toBe(6)
+  })
+
+  it("set out from where the one before is on screen", async () => {
+    // An engine that plays animations, halfway through this one.
+    const surface = document.createElement("div")
+    const base = document.createElement("div")
+    const wash = document.createElement("div")
+    surface.append(base, wash)
+    const cancel = vi.fn()
+    Object.assign(wash, {
+      animate: () => ({
+        finished: new Promise(() => {}),
+        effect: { getComputedTiming: () => ({ progress: 0.5 }) },
+        cancel,
+      }),
+    })
+    const off = [
+      registerSwipeLayer("wash-base", base, "sidebar"),
+      registerSwipeLayer("wash", wash, "sidebar"),
+    ]
+    beginSwipe(0, WIDTH)
+    // Let go of at 0.6 of the way: halfway through the rest is 0.8.
+    endSwipe(slowSwipe(WIDTH * 0.6))
+    expect(wash.style.opacity).toBe("1")
+    expect(beginSwipe(performance.now(), WIDTH)).toBe(true)
+    expect(cancel).toHaveBeenCalled()
+    // The second space's color under it, the first one's over it, going.
+    expect(base.style.opacity).toBe("1")
+    expect(Number(wash.style.opacity)).toBeCloseTo(0.2, 1)
+    expect(h.rememberShownTabs).toHaveBeenCalledTimes(1)
+    // Fingers at rest: what was left goes away on its own.
+    await vi.waitFor(() => expect(Number(wash.style.opacity)).toBe(0))
+    for (const undo of off) undo()
   })
 })
 
@@ -276,9 +453,38 @@ describe("a step with the transition (keys, mouse buttons)", () => {
     expect(isSpaceTransitionBusy()).toBe(false)
   })
 
-  it("queues a step asked for during a transition", async () => {
+  it("asked for during a transition, goes on from it at once", async () => {
+    // The first one's switch takes its time.
+    let arrive: (() => void) | undefined
+    h.switchToFirstAvailable.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => (arrive = resolve))
+      return { kind: "switched" }
+    })
     requestSpaceStep(1, { wrap: false })
+    await new Promise((r) => setTimeout(r, 100))
     expect(requestSpaceStep(-1, { wrap: false })).toBe(true)
+    expect(useSpaceSwipeView.getState()).toMatchObject({
+      from: { key: "2" },
+      to: { key: "9" },
+    })
+    arrive?.()
+    await settled()
+    expect(h.switchToFirstAvailable.mock.calls).toEqual([[[next]], [[prev]]])
+  })
+
+  it("takes a held key's repeats one at a time", async () => {
+    for (let i = 0; i < 5; i++) {
+      expect(requestSpaceStep(1, { wrap: false })).toBe(true)
+    }
+    expect(useSpaceSwipeView.getState().from).toMatchObject({ key: "1" })
+    await settled()
+    expect(h.switchToFirstAvailable).toHaveBeenCalledTimes(1)
+  })
+
+  it("asked for while the fingers are down, waits for them", async () => {
+    beginSwipe(0, WIDTH)
+    expect(requestSpaceStep(-1, { wrap: false })).toBe(true)
+    endSwipe(slowSwipe(WIDTH * 0.6))
     await vi.waitFor(
       () => expect(h.switchToFirstAvailable).toHaveBeenCalledTimes(2),
       { timeout: 3000 }

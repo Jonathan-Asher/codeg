@@ -12,8 +12,13 @@
 export type SwipeLayerKind =
   /** A frame surface's tint, fading from the space shown to the next one. */
   | "wash"
+  /** Under it, the tint of the space a chained transition starts from, which
+   *  the window itself is not on (`FrameGeometry.pictured`). */
+  | "wash-base"
   /** The tab strip on screen, sliding out. */
   | "strip"
+  /** The picture that stands in for it in a chained transition. */
+  | "origin"
   /** The picture of the next space's tab strip, sliding in. */
   | "preview"
   /** The ring over the space bar's dots, moving from one to the next. */
@@ -24,6 +29,9 @@ export type SwipeLayerKind =
   | "label-to"
 
 export interface FrameGeometry {
+  /** The transition starts from a space the window has not switched to: its
+   *  strip and its color are pictures, over the window's own. */
+  pictured?: boolean
   /** Reduced motion: nothing slides, things fade. */
   reduced: boolean
   /** How far the strip slides for a whole step, px. */
@@ -39,6 +47,12 @@ export interface FrameGeometry {
 export interface LayerStyle {
   transform: string
   opacity: string
+}
+
+/** How far along a motion is at `x` of its time (0 … 1), for what is moved
+ *  frame by frame: quick at first, easing into its place. */
+export function settleCurve(x: number): number {
+  return 1 - (1 - Math.max(0, Math.min(1, x))) ** 3
 }
 
 /** How far a name slides as it goes or comes, px. */
@@ -60,7 +74,13 @@ export function layerStyle(
   switch (kind) {
     case "wash":
       return { transform: "none", opacity: op(hasTarget ? amount : 0) }
+    case "wash-base":
+      return { transform: "none", opacity: g.pictured ? "1" : "0" }
     case "strip":
+    case "origin":
+      if ((kind === "strip") === (g.pictured === true)) {
+        return { transform: "none", opacity: "0" }
+      }
       if (g.reduced) {
         return { transform: "none", opacity: op(hasTarget ? 1 - amount : 1) }
       }

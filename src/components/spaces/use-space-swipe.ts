@@ -75,7 +75,8 @@ function traceStart(
     x?: number | null
     y?: number | null
     by?: Element | null
-  }
+  },
+  under?: string | null
 ) {
   traceSwipeStart({
     surface: "sidebar",
@@ -83,12 +84,13 @@ function traceStart(
     decision,
     ...info,
     region: source === "native" ? lastNativeSwipeRegion() : undefined,
-    busy: decision === "busy" ? describeSpaceTransition() : null,
+    busy: decision === "busy" ? under : null,
+    over: decision === "track" ? under : null,
   })
 }
 
 /** Begin the transition for a gesture read as sideways, and say how it went
- *  (`busy`: a transition was under way; `refused`: no spaces). */
+ *  (`busy`: another one was being tracked; `refused`: no spaces). */
 function beginTraced(
   source: SwipeSource,
   at: number,
@@ -100,9 +102,14 @@ function beginTraced(
     y?: number | null
   }
 ): boolean {
-  const busy = describeSpaceTransition() != null
+  const before = describeSpaceTransition()
   const taken = beginSwipe(at, width)
-  traceStart(source, taken ? "track" : busy ? "busy" : "refused", info)
+  traceStart(
+    source,
+    taken ? "track" : before ? "busy" : "refused",
+    info,
+    before
+  )
   return taken
 }
 
