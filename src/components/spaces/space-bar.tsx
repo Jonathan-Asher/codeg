@@ -189,6 +189,9 @@ export function SpaceBar() {
   // spaces itself.
   const transition = useSpaceSwipeView((s) => s.active)
   const transitionLabels = useSpaceSwipeView((s) => s.labels)
+  // A flash still showing when one starts is over, not put off until after it:
+  // it would name a space left since.
+  if (transitionLabels && flash) setFlash(null)
   const [barEl, setBar] = useState<HTMLDivElement | null>(null)
   useEffect(() => {
     if (!barEl) return

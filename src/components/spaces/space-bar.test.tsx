@@ -50,7 +50,11 @@ import { SpaceBar } from "./space-bar"
 import { moveItem, neighbourShift, reorderIndex } from "./use-space-reorder"
 import type { Space } from "@/lib/spaces-api"
 import { resetSpacesStore, useSpacesStore } from "@/stores/spaces-store"
-import { __resetWorkspaceWindowForTests } from "@/lib/workspace-window"
+import { useSpaceSwipeView } from "@/lib/space-swipe/controller"
+import {
+  __resetWorkspaceWindowForTests,
+  setCurrentTabSet,
+} from "@/lib/workspace-window"
 
 function spaceRow(id: number, over: Partial<Space> = {}): Space {
   return {
@@ -153,6 +157,17 @@ describe("the space bar", () => {
     expect(screen.getByRole("button", { name: "New space" })).toBeTruthy()
     // A primary window has no untitled set.
     expect(document.querySelector('[data-space-dot="loose"]')).toBeNull()
+  })
+
+  it("names the space just switched to, but not again after a swipe on from it", () => {
+    renderBar()
+    const flash = () => document.querySelector("[data-space-flash]")
+    act(() => void setCurrentTabSet({ kind: "space", spaceId: 3 }))
+    expect(flash()?.textContent).toContain("Clients")
+    act(() => useSpaceSwipeView.setState({ active: true, labels: true }))
+    expect(flash()).toBeNull()
+    act(() => useSpaceSwipeView.setState({ active: false, labels: false }))
+    expect(flash()).toBeNull()
   })
 
   it("switches the window on a click", () => {
