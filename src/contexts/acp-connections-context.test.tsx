@@ -1164,9 +1164,11 @@ Weather events:
         questions: [],
       })
 
-      expect(h.notifyDesktop.mock.calls.map((call) => call[0])).toEqual([
+      expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+      expect(h.notifyDesktop).toHaveBeenCalledWith(
         "question_request",
-      ])
+        expect.anything()
+      )
     })
   })
 
