@@ -2706,12 +2706,29 @@ describe("SidebarConversationList — only the open tabs", () => {
     title: `Session ${id}`,
     isPinned: true,
   })
-  const shownIds = (container: HTMLElement) =>
-    [...container.querySelectorAll("[data-conversation-id]")]
-      .map((el) => Number(el.getAttribute("data-conversation-id")))
-      .sort()
+  const { sectionRecent, noRecentChats } = enMessages.Folder.sidebar
+  const FILTER_KEY = "workspace:sidebar-recent-filter"
+  // The sessions listed in their own section, and those Recent (the last
+  // section) lists again, in its order.
+  const listed = (container: HTMLElement) => {
+    const own: number[] = []
+    const recent: number[] = []
+    let inRecent = false
+    for (const el of container.querySelectorAll(
+      "button[aria-expanded], [data-conversation-id]"
+    )) {
+      const id = el.getAttribute("data-conversation-id")
+      if (id) (inRecent ? recent : own).push(Number(id))
+      else if (el.textContent?.startsWith(sectionRecent)) inRecent = true
+    }
+    return { own: own.sort(), recent, hasRecent: inRecent }
+  }
+  const shownIds = (container: HTMLElement) => listed(container).own
+
+  afterEach(() => localStorage.removeItem(FILTER_KEY))
 
   beforeEach(() => {
+    localStorage.clear()
     store.activeTabId = null
     const folders = [folder(1, "Folder 1"), folder(2, "Folder 2")]
     useAppWorkspaceStore.setState({
@@ -2731,25 +2748,71 @@ describe("SidebarConversationList — only the open tabs", () => {
   it("lists every open tab, past the folder limit and the other options", () => {
     store.tabSpec = [tab(12), tab(13), tab(14)]
     const { container, queryByText } = render(ui())
-    // Each once: Recent, which would repeat them, is left out.
     expect(shownIds(container)).toEqual([12, 13, 14])
     expect(container.querySelector('[data-folder-id="2"]')).toBeNull()
-    expect(queryByText("Recent")).toBeNull()
-    // Nor does a section without tabs take room to say so.
+    // A section without tabs takes no room to say so.
     expect(queryByText("No open tabs here")).toBeNull()
   })
 
-  it("shows the Chat section alone when only chats are open", () => {
+  it("lists the open tabs, and only them, in Recent, newest first", () => {
+    const at = (minutesAgo: number) => ({
+      updated_at: new Date(FIXED - minutesAgo * MINUTE).toISOString(),
+    })
+    useAppWorkspaceStore.setState({
+      conversations: [
+        conv(11, 1, at(0)),
+        conv(12, 1, at(3)),
+        conv(13, 1, { status: "completed", ...at(1) }),
+        conv(31, 9, { kind: "chat", ...at(2) }),
+      ],
+    })
+    store.tabSpec = [tab(12), tab(13), tab(31)]
+    const { container } = render(ui())
+    expect(listed(container).recent).toEqual([13, 31, 12])
+  })
+
+  it("leaves Recent out when no open tab belongs in it", () => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        conv(11, 1),
+        conv(12, 1, { pinned_at: new Date(FIXED).toISOString() }),
+      ],
+    })
+    store.tabSpec = [tab(12)]
+    const { container } = render(ui())
+    expect(listed(container)).toEqual({
+      own: [12],
+      recent: [],
+      hasRecent: false,
+    })
+  })
+
+  it("keeps Recent's heading when its own filter hides every open tab", () => {
+    localStorage.setItem(FILTER_KEY, "chats")
+    store.tabSpec = [tab(12)]
+    const { container, queryByText } = render(ui())
+    expect(listed(container)).toEqual({
+      own: [12],
+      recent: [],
+      hasRecent: true,
+    })
+    // It names the filter: there are open tabs.
+    expect(queryByText(noRecentChats)).not.toBeNull()
+    expect(queryByText("No open tabs here")).toBeNull()
+  })
+
+  it("shows no Folders section when only chats are open", () => {
     store.tabSpec = [tab(31)]
     const { container, queryByText } = render(ui())
     expect(shownIds(container)).toEqual([31])
+    expect(listed(container).recent).toEqual([31])
     expect(queryByText("No open tabs here")).toBeNull()
   })
 
   it("says once that nothing is open", () => {
     store.tabSpec = []
     const { container, getAllByText } = render(ui())
-    expect(shownIds(container)).toEqual([])
+    expect(listed(container)).toEqual({ own: [], recent: [], hasRecent: false })
     expect(getAllByText("No open tabs here")).toHaveLength(1)
   })
 
